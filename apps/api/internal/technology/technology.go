@@ -161,6 +161,34 @@ func anyBreak(breaks map[int]bool, from, to int) bool {
 	return false
 }
 
+// withoutLongerTerm blanks each whole-word occurrence of term, so an alias
+// that begins it ("node" in "node.js") is not counted there a second time.
+func withoutLongerTerm(haystack, term string) string {
+	var out []byte
+	for offset := 0; offset < len(haystack); {
+		index := strings.Index(haystack[offset:], term)
+		if index < 0 {
+			break
+		}
+		start := offset + index
+		end := start + len(term)
+		offset = start + 1
+		if start == 0 || endsInWord(haystack[:start]) || startsInWord(haystack[end:]) {
+			continue
+		}
+		if out == nil {
+			out = []byte(haystack)
+		}
+		for i := start; i < end; i++ {
+			out[i] = ' '
+		}
+	}
+	if out == nil {
+		return haystack
+	}
+	return string(out)
+}
+
 func endsWithWord(s string, words []string) bool {
 	for _, word := range words {
 		if strings.HasSuffix(s, word) && !endsInWord(s[:len(s)-len(word)]) {
@@ -613,6 +641,10 @@ func Mentions(texts ...string) map[string]int {
 					// Line breaks are only needed here, so only read here.
 					_, breaks := scanHaystack(strings.ToLower(texts[t]), true)
 					text = withoutNeighbours(text, term, breaks)
+				}
+				// Counted after the neighbours are read, so they see the words as written.
+				if full := Canonical(term); IsAlias(term) && strings.HasPrefix(full, term) && len(full) > len(term) && !isWordByte(full[len(term)]) {
+					text = withoutLongerTerm(text, full)
 				}
 				n = Count(text, term)
 			}

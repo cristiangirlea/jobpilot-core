@@ -54,7 +54,7 @@ func TestCVImportUnknownYearsAgainstPostgres(t *testing.T) {
 	}{
 		{"I build reliable services for product teams.", 8},
 		{"I have 0 years of experience.", 8}, // Import retains its non-empty-only policy.
-		{"I have 13 years overall experience.", 13},
+		{"I have 9 years overall experience.", 9},
 	} {
 		parsed := cv.Parse("JANE EXAMPLE\nPlatform Engineer\njane@example.test\nSUMMARY\n" + tc.summary)
 		raw, err := json.Marshal(parsed)
