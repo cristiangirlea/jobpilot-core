@@ -57,6 +57,42 @@ func TestScoreSkillsSkipTheClusterNode(t *testing.T) {
 	}
 }
 
+// The filters joined title and description with a space, so a phrase could
+// start at the end of the title and finish at the start of the description.
+func TestTechnologyFiltersDoNotReadAPhraseAcrossFields(t *testing.T) {
+	split := models.JobInput{Title: "Engineer for GitHub", Description: "Actions improve delivery. Temporal Cloud planning follows."}
+	whole := models.JobInput{Title: "Engineer", Description: "We run GitHub Actions."}
+	included := &models.FilterPreset{IncludedTechnologies: []string{"GitHub Actions"}}
+	if got := Evaluate(sampleProfile(), nil, included, split, time.Now()); !got.Rejected {
+		t.Error("a phrase split across title and description is not mentioned, so the included filter rejects")
+	}
+	if got := Evaluate(sampleProfile(), nil, included, whole, time.Now()); got.Rejected {
+		t.Errorf("a phrase inside one field is mentioned: %v", got.RejectionReasons)
+	}
+	excluded := &models.FilterPreset{ExcludedTechnologies: []string{"GitHub Actions"}}
+	if got := Evaluate(sampleProfile(), nil, excluded, split, time.Now()); got.Rejected {
+		t.Errorf("a phrase split across title and description does not trigger an exclusion: %v", got.RejectionReasons)
+	}
+	if got := Evaluate(sampleProfile(), nil, excluded, whole, time.Now()); !got.Rejected {
+		t.Error("a phrase inside one field triggers the exclusion")
+	}
+	// The same for a technology outside the vocabulary.
+	custom := models.JobInput{Title: "Senior Temporal", Description: "Cloud migrations."}
+	if got := Evaluate(sampleProfile(), nil, &models.FilterPreset{ExcludedTechnologies: []string{"Temporal Cloud"}}, custom, time.Now()); got.Rejected {
+		t.Errorf("an unknown phrase split across fields does not trigger an exclusion: %v", got.RejectionReasons)
+	}
+	// The phrase and the vocabulary must agree in one field: a cluster's node in
+	// the title and Node.js in the description do not add up to an excluded Node.
+	node := &models.FilterPreset{ExcludedTechnologies: []string{"Node"}}
+	mixed := models.JobInput{Title: "Cluster node engineer", Description: "We build with Node.js."}
+	if got := Evaluate(sampleProfile(), nil, node, mixed, time.Now()); got.Rejected {
+		t.Errorf("no single field names Node, yet the exclusion rejected: %v", got.RejectionReasons)
+	}
+	if got := Evaluate(sampleProfile(), nil, node, models.JobInput{Title: "Engineer", Description: "React and Node services."}, time.Now()); !got.Rejected {
+		t.Error("a field naming Node triggers the exclusion")
+	}
+}
+
 func sampleProfile() models.Profile {
 	return models.Profile{DesiredTitles: []string{"Backend Engineer"}, Seniorities: []string{"senior"}, WorkPreference: []string{"remote"}, SalaryExpectation: 90000, Experiences: []models.WorkExperience{{Company: "Acme Inc.", Current: true}}, Skills: []models.Skill{{Name: "Go"}, {Name: "PostgreSQL"}}}
 }

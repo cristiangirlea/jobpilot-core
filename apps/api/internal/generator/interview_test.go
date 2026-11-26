@@ -217,6 +217,43 @@ func TestInterviewRequirementsSkipTheClusterNode(t *testing.T) {
 	}
 }
 
+// Evidence fields were joined before matching, so a requirement could start in
+// one field and finish in the next.
+func TestInterviewEvidenceReadsEachFieldApart(t *testing.T) {
+	posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "GitHub Actions and Temporal Cloud."}}, Match: models.Evaluation{MatchedSkills: []string{"GitHub Actions", "Temporal Cloud"}}}
+	split := models.Profile{
+		Experiences: []models.WorkExperience{{Title: "Platform engineer, GitHub", Description: "Actions we took: weekly releases."}},
+		Projects:    []models.Project{{Name: "Temporal", Description: "Cloud costs halved."}, {Name: "Ledger", Skills: []string{"Temporal", "Cloud"}}},
+	}
+	pack, err := PrepareInterview(models.Application{Status: "interview"}, split, posting, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pack.STARPrompts) != 0 {
+		t.Errorf("no single field names either requirement, got %+v", pack.STARPrompts)
+	}
+	whole := models.Profile{
+		Experiences: []models.WorkExperience{{Title: "Platform engineer", Description: "Moved CI to GitHub Actions."}},
+		Projects:    []models.Project{{Name: "Ledger", Skills: []string{"Temporal Cloud"}}},
+	}
+	pack, err = PrepareInterview(models.Application{Status: "interview"}, whole, posting, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pack.STARPrompts) != 2 {
+		t.Errorf("each requirement named in one field is evidence, got %+v", pack.STARPrompts)
+	}
+}
+
+// A requirement that opens or closes the text is a whole word too.
+func TestInterviewMentionsAtTheEdgesOfTheText(t *testing.T) {
+	for _, text := range []string{"Playwright automation", "We test with Playwright", "Playwright"} {
+		if !interviewMentions(text, "Playwright") {
+			t.Errorf("interviewMentions(%q, Playwright) = false, want true", text)
+		}
+	}
+}
+
 func TestInterviewMentionsSkipGoInEverydayPhrases(t *testing.T) {
 	if interviewMentions("Led the go-to-market rollout", "Go") {
 		t.Error("go-to-market does not mention Go")

@@ -225,12 +225,12 @@ func applyHardFilters(e *models.Evaluation, f models.FilterPreset, j models.JobI
 	if equalFoldAny(j.Industry, f.ExcludedIndustries) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Industry is excluded")
 	}
-	jobText := j.Title + " " + j.Description
 	if len(f.IncludedTechnologies) > 0 && !anyTechnology(j, f.IncludedTechnologies) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Job does not mention any required technology: "+strings.Join(f.IncludedTechnologies, ", "))
 	}
 	for _, technology := range f.ExcludedTechnologies {
-		if containsPhrase(jobText, technology) && mentionsTechnology(technology, j.Title, j.Description) {
+		// Title and description are read apart, so no phrase starts in one and ends in the other.
+		if fieldNames(j.Title, technology, containsPhrase) || fieldNames(j.Description, technology, containsPhrase) {
 			e.RejectionReasons = appendUnique(e.RejectionReasons, "Job mentions an excluded technology: "+technology)
 		}
 	}
@@ -484,10 +484,17 @@ func containsPhrase(text, phrase string) bool {
 	phrase = strings.Join(splitWords(strings.ToLower(phrase)), " ")
 	return phrase != "" && strings.Contains(phraseText(text), " "+phrase+" ")
 }
+
+// fieldNames reports whether one field names a technology: found by contains
+// and read as the technology by the vocabulary, both in that same field.
+func fieldNames(field, technology string, contains func(string, string) bool) bool {
+	return contains(field, technology) && mentionsTechnology(technology, field)
+}
+
 func anyTechnology(j models.JobInput, list []string) bool {
-	text := j.Title + " " + j.Description
+	anyOne := func(text, x string) bool { return anyContains(text, []string{x}) }
 	for _, x := range list {
-		if anyContains(text, []string{x}) && mentionsTechnology(x, j.Title, j.Description) {
+		if fieldNames(j.Title, x, anyOne) || fieldNames(j.Description, x, anyOne) {
 			return true
 		}
 	}

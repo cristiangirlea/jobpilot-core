@@ -105,15 +105,15 @@ func PrepareInterview(app models.Application, profile models.Profile, posting mo
 			Result:      "What was the real outcome? Supply only results you can substantiate; leave unknown results blank.",
 		}
 		for _, experience := range profile.Experiences {
-			// Fields join on line breaks, so one field's last word is not read with the next one's first.
-			if interviewMentions(experience.Title+"\n"+experience.Description, requirement) {
+			// Each field is read on its own, so no requirement starts in one and ends in the next.
+			if anyFieldMentions(requirement, experience.Title, experience.Description) {
 				p := prompt
 				p.Experience = &experience
 				pack.STARPrompts = append(pack.STARPrompts, p)
 			}
 		}
 		for _, project := range profile.Projects {
-			if interviewMentions(project.Name+"\n"+project.Description+"\n"+strings.Join(project.Skills, "\n"), requirement) {
+			if anyFieldMentions(requirement, append([]string{project.Name, project.Description}, project.Skills...)...) {
 				p := prompt
 				p.Project = &project
 				pack.STARPrompts = append(pack.STARPrompts, p)
@@ -158,6 +158,15 @@ func interviewRequirements(posting models.JobWithMatch) []string {
 	}
 	sort.Strings(terms)
 	return terms
+}
+
+func anyFieldMentions(requirement string, fields ...string) bool {
+	for _, field := range fields {
+		if interviewMentions(field, requirement) {
+			return true
+		}
+	}
+	return false
 }
 
 func interviewMentions(text, requirement string) bool {
