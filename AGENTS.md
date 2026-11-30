@@ -101,6 +101,10 @@ is one per clone, shared by every worktree: check `make staging-status` before `
   merged is the commit all of that ran on. What could not be tested is said in the PR and waits
   for a maintainer. Never auto-merge (`--auto`) or `--admin`, never push to `master`, never tag or
   deploy. Each merge needs a maintainer's yes first.
+- `CHANGELOG.md`: a PR that changes what the app does adds one line under **Unreleased**, its
+  title and PR number (`- Area: what changed (#N)`). A release moves only the Unreleased lines
+  the deployed commit includes under a new heading ``## YYYY-MM-DD (`<deployed commit>`)``, newest
+  first; releases are not tagged.
 - Commit messages and PR text: plain sentences, optionally an area first (`Migrations: ...`,
   `CI: ...`). No conventional-commit prefixes, no emoji, no AI attribution lines. Commit under
   a GitHub no-reply address (check `git config user.email`).

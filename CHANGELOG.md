@@ -1,0 +1,94 @@
+# Changelog
+
+What each production release changed, newest first. A release is the commit the release
+script deployed; it is named by that commit, since releases are not tagged. Each line is a
+merged pull request.
+
+Every pull request that changes what the app does adds its line under **Unreleased**; a release
+moves those lines under a new heading with the date and the deployed commit.
+
+## Unreleased
+
+- Answers: skill suggestions read a posting's title and description apart (#285)
+- Technology: a comparison sign is text, not the start of a tag (#284)
+- CV: highlight a skill that is also an ordinary word only where the vocabulary reads it (#283)
+- Matching: technology filters join a spelling and its alias (#282)
+- Matching and interview: read each field on its own when looking for a phrase (#281)
+- Technology: count Node.js once, not again through its alias (#280)
+- Technology: a cluster's node is not Node.js (#279)
+- Technology: the verb "go" before its usual words is not the Go language (#274)
+- Web: move Next.js to 16.4.6 and postcss to 8.5.32 for published advisories (#273)
+- Compose: an Ollama service for the backup AI provider (#269)
+
+## 2026-11-24 (`5d61e1f`)
+
+- Extraction summary: show which part of the score the differences come from (#268)
+- AI: a backup provider whose drafts are flagged and need the user's approval (#266)
+- API: an image with the claude and codex CLIs, run with no tools, files or secrets (#265)
+
+## 2026-11-23 (`3f5e0c3`)
+
+- Matching: make a full re-score fit its deadline with shadow scoring on, and say when it does not (#261)
+- CV: preserve wrapped experience bullets and section boundaries (#258)
+
+## 2026-11-23 (`c5f40aa`)
+
+- Technology: stop reading go-to-market and go live as the Go language (#257)
+- Matching: count only technologies and held skills in the extraction's skill share (#256)
+- Profile: show skill details and experience periods as stored (#253)
+
+## 2026-11-20 (`6e0e935`)
+
+- AI drafting: fence employer text in prompts and tell the model it is data, not instructions (#250)
+- Extraction: score in shadow beside the rules and count the differences (#249)
+- Extraction: a batch command that asks the local model about pending postings and posts the answers (#247)
+- Extraction: store verified answers and add the admin routes for pending postings and answers (#245)
+
+## 2026-11-19 (`e47bf08`)
+
+- Extraction: drop an item that fails verification and keep the rest (#243)
+- Matching: score with a verified extraction when a job has one (#241)
+- Extraction: verify a model's reading of a posting against its text (#240)
+
+## 2026-11-18 (`c7894d3`)
+
+- Go: Move to 1.27.4 for GO-2026-6859 (#234)
+- Applications: a filter rule for companies and roles already applied to (#232)
+- Matching: warn on a citizenship requirement followed by a definition or the role (#230)
+- Technology: count a term only as a whole word, inside one text (#229)
+- Profile: reviewed repair of the profile from one stored base CV (#220)
+- Matching: read a skill of several words only where its words are together (#223)
+- Applications: private external application history with preview and conflict checks (#218)
+
+## 2026-11-06 (`7b51dea`)
+
+- Config: read secrets from files named by *_FILE variables (#217)
+- Dependencies: golang.org/x/net v0.62.0 for GO-2026-6860 (#216)
+- Go: Move to 1.27.3 for GO-2026-6809 (#199)
+- Sender: record which CV version was read, so a later edit is never reported as sent (#195)
+- CI: keep a failed artifact upload from failing publish (#194)
+
+## 2026-10-19 (`16241f7`)
+
+- Applications: surface quiet applications and save follow-up drafts (#191)
+- Interview: a prep pack from the posting and the documents the interviewer read (#190)
+- Matching: eligibility and language gates, quoted as warnings, rejecting only on an opt-in rule (#189)
+- CV: check the generated PDF text layer as a parser reads it (#188)
+- MCP: blacklist, discovery settings, source edits and find-jobs tools (#163)
+- MCP: upload_cv refuses the file of an approved CV (#166)
+- MCP: upgrade golang.org/x/sys to v0.44.0 (#167)
+- MCP: upload_cv refuses pipes before opening, says links must be relative, and needs an absolute folder (#164)
+- MCP: raise the tool catalog budget to 40 KB on purpose (#161)
+- Staging on demand: make staging-up REF=... and make staging-down (#159)
+
+## 2026-10-16 (`f24e1b8`)
+
+- Accounts: email verification and password reset (#146)
+- Check skill: integration step on a stack of its own per run (#148)
+- CV: read PDF text with the full text state, and prefer the contact line's place (#153)
+- MCP: upload a CV from one allowed folder (#157)
+- Go: move both modules to Go 1.27.2, upgrade pgx, x/text and x/net, run govulncheck in CI (#141)
+
+## 2026-10-15 (`c755941`)
+
+The first release this log records. Earlier history is in `git log`.
