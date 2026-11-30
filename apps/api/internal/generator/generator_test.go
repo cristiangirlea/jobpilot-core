@@ -63,6 +63,9 @@ func TestStripMarkupKeepsComparisonTextAndRemovesTags(t *testing.T) {
 		{"<a <b>", "<a <b>"},
 		{"Go and <b", "Go and <b"},
 		{"if a<b then</p><p>more</p>", "if a <b then</p><p>more</p>"},
+		// A letter after "<" opens a tag only when a space, "/" or ">" ends its name.
+		{"For i<n, use Python when throughput > 500.", "For i<n, use Python when throughput > 500."},
+		{`<job-card.v2 title="x">Apply</job-card.v2>`, "Apply"},
 	} {
 		if got := stripMarkup(tc.posting); got != tc.want {
 			t.Errorf("stripMarkup(%q) = %q, want %q", tc.posting, got, tc.want)

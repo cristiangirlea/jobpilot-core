@@ -381,7 +381,8 @@ func scanHaystack(text string, markBreaks bool) (string, map[int]bool) {
 	var breaks map[int]bool
 	for i := 0; i < len(text); i++ {
 		c := text[i]
-		if c == '<' {
+		// Only a real tag is markup; any other "<" is a comparison sign ("< 50 ms").
+		if c == '<' && StartsTag(text[i+1:]) {
 			if end := strings.IndexByte(text[i:], '>'); end >= 0 {
 				if markBreaks && blockTag(text[i+1:i+end]) {
 					lineBreak = true
@@ -415,6 +416,34 @@ func scanHaystack(text string, markBreaks bool) (string, map[int]bool) {
 		b.WriteByte(' ')
 	}
 	return b.String(), breaks
+}
+
+// StartsTag reports whether the text after a "<" opens a markup tag: "/", "!"
+// or "?", or a name of letters, digits, "-", ":", "." or "_" that a space,
+// "/", ">" or the end of the text closes. "< 50 ms" and "i<n, then" are
+// comparisons.
+func StartsTag(rest string) bool {
+	if rest == "" {
+		return false
+	}
+	switch c := rest[0]; {
+	case c == '/' || c == '!' || c == '?':
+		return true
+	case !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'):
+		return false
+	}
+	i := 1
+	for i < len(rest) && (rest[i] >= 'a' && rest[i] <= 'z' || rest[i] >= 'A' && rest[i] <= 'Z' || rest[i] >= '0' && rest[i] <= '9' || rest[i] == '-' || rest[i] == ':' || rest[i] == '.' || rest[i] == '_') {
+		i++
+	}
+	if i == len(rest) {
+		return true
+	}
+	switch rest[i] {
+	case ' ', '\t', '\n', '\r', '\f', '/', '>':
+		return true
+	}
+	return false
 }
 
 // blockTag reports whether a tag's contents name an element that starts a new
