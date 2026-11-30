@@ -128,14 +128,19 @@ func (s *profileStore) Skills(ctx context.Context, u string) ([]models.Skill, er
 }
 
 // MatchTexts returns the title and description of the user's best matches,
-// accepted ones first, for counting which technologies postings ask for.
-func (s *Store) MatchTexts(ctx context.Context, u string, limit int) ([]string, error) {
+// accepted ones first, as two texts each, for counting which technologies
+// postings ask for: apart, no phrase is read across them.
+func (s *Store) MatchTexts(ctx context.Context, u string, limit int) ([][]string, error) {
 	// Text sampling uses the stored score; history does not change the posting text.
-	rows, err := s.DB.Query(ctx, `SELECT j.title||' '||j.description FROM job_matches m JOIN jobs j ON j.id=m.job_id WHERE m.user_id=$1 ORDER BY m.rejected ASC,m.score DESC,j.created_at DESC LIMIT $2`, u, limit)
+	rows, err := s.DB.Query(ctx, `SELECT j.title, COALESCE(j.description,'') FROM job_matches m JOIN jobs j ON j.id=m.job_id WHERE m.user_id=$1 ORDER BY m.rejected ASC,m.score DESC,j.created_at DESC LIMIT $2`, u, limit)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]string, error) {
+		var title, description string
+		err := row.Scan(&title, &description)
+		return []string{title, description}, err
+	})
 }
 func (s *profileStore) AddSkill(ctx context.Context, u string, x models.Skill) (models.Skill, error) {
 	err := s.DB.QueryRow(ctx, `INSERT INTO skills(user_id,name,level,years) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,name) DO UPDATE SET level=EXCLUDED.level,years=EXCLUDED.years RETURNING id`, u, x.Name, x.Level, x.Years).Scan(&x.ID)
