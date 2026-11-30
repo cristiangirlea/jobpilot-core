@@ -82,14 +82,45 @@ func TestTechnologyFiltersDoNotReadAPhraseAcrossFields(t *testing.T) {
 		t.Errorf("an unknown phrase split across fields does not trigger an exclusion: %v", got.RejectionReasons)
 	}
 	// The phrase and the vocabulary must agree in one field: a cluster's node in
-	// the title and Node.js in the description do not add up to an excluded Node.
+	// the title and a worker node in the description do not add up to an excluded Node.
 	node := &models.FilterPreset{ExcludedTechnologies: []string{"Node"}}
-	mixed := models.JobInput{Title: "Cluster node engineer", Description: "We build with Node.js."}
+	mixed := models.JobInput{Title: "Cluster node engineer", Description: "Debug every worker node."}
 	if got := Evaluate(sampleProfile(), nil, node, mixed, time.Now()); got.Rejected {
 		t.Errorf("no single field names Node, yet the exclusion rejected: %v", got.RejectionReasons)
 	}
+	// Node and Node.js are one technology, so a description naming Node.js names an excluded Node.
+	if got := Evaluate(sampleProfile(), nil, node, models.JobInput{Title: "Cluster node engineer", Description: "We build with Node.js."}, time.Now()); !got.Rejected {
+		t.Error("Node.js in the description is the excluded Node")
+	}
 	if got := Evaluate(sampleProfile(), nil, node, models.JobInput{Title: "Engineer", Description: "React and Node services."}, time.Now()); !got.Rejected {
 		t.Error("a field naming Node triggers the exclusion")
+	}
+}
+
+// A filter naming a technology by one spelling missed postings that use another:
+// excluding Go let "Golang" through, including Golang rejected "Go".
+func TestTechnologyFiltersJoinASpellingAndItsAlias(t *testing.T) {
+	golang := models.JobInput{Title: "Senior Golang Engineer", Description: "Backend services."}
+	goTitle := models.JobInput{Title: "Senior Go Engineer", Description: "Backend services."}
+	sales := models.JobInput{Title: "Account Executive", Description: "Own the go-to-market strategy."}
+	for _, c := range []struct {
+		name   string
+		filter models.FilterPreset
+		job    models.JobInput
+		reject bool
+	}{
+		{"exclude Go, posting says Golang", models.FilterPreset{ExcludedTechnologies: []string{"Go"}}, golang, true},
+		{"exclude Golang, posting says Go", models.FilterPreset{ExcludedTechnologies: []string{"Golang"}}, goTitle, true},
+		{"include Golang, posting says Go", models.FilterPreset{IncludedTechnologies: []string{"Golang"}}, goTitle, false},
+		{"include Go, posting says Golang", models.FilterPreset{IncludedTechnologies: []string{"Go"}}, golang, false},
+		{"include Node, posting says NodeJS", models.FilterPreset{IncludedTechnologies: []string{"Node"}}, models.JobInput{Title: "NodeJS developer"}, false},
+		{"exclude Go, posting only says go-to-market", models.FilterPreset{ExcludedTechnologies: []string{"Go"}}, sales, false},
+		{"include Golang, posting only says go-to-market", models.FilterPreset{IncludedTechnologies: []string{"Golang"}}, sales, true},
+	} {
+		filter := c.filter
+		if got := Evaluate(sampleProfile(), nil, &filter, c.job, time.Now()); got.Rejected != c.reject {
+			t.Errorf("%s: rejected %v (%v), want %v", c.name, got.Rejected, got.RejectionReasons, c.reject)
+		}
 	}
 }
 

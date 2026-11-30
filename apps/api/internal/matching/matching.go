@@ -225,12 +225,13 @@ func applyHardFilters(e *models.Evaluation, f models.FilterPreset, j models.JobI
 	if equalFoldAny(j.Industry, f.ExcludedIndustries) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Industry is excluded")
 	}
-	if len(f.IncludedTechnologies) > 0 && !anyTechnology(j, f.IncludedTechnologies) {
+	fields := &postingFields{texts: [2]string{j.Title, j.Description}}
+	if len(f.IncludedTechnologies) > 0 && !anyTechnology(fields, f.IncludedTechnologies) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Job does not mention any required technology: "+strings.Join(f.IncludedTechnologies, ", "))
 	}
 	for _, technology := range f.ExcludedTechnologies {
 		// Title and description are read apart, so no phrase starts in one and ends in the other.
-		if fieldNames(j.Title, technology, containsPhrase) || fieldNames(j.Description, technology, containsPhrase) {
+		if fields.names(technology, containsPhrase) {
 			e.RejectionReasons = appendUnique(e.RejectionReasons, "Job mentions an excluded technology: "+technology)
 		}
 	}
@@ -485,16 +486,43 @@ func containsPhrase(text, phrase string) bool {
 	return phrase != "" && strings.Contains(phraseText(text), " "+phrase+" ")
 }
 
-// fieldNames reports whether one field names a technology: found by contains
-// and read as the technology by the vocabulary, both in that same field.
-func fieldNames(field, technology string, contains func(string, string) bool) bool {
-	return contains(field, technology) && mentionsTechnology(technology, field)
+// postingFields reads a posting's title and description apart, each through
+// the vocabulary at most once.
+type postingFields struct {
+	texts  [2]string
+	counts [2]map[string]int
 }
 
-func anyTechnology(j models.JobInput, list []string) bool {
+// names reports whether one field names a technology: found by contains and
+// read as the technology by the vocabulary in that same field, or, for a
+// technology the vocabulary knows, counted there under any of its spellings
+// ("Golang" for Go).
+func (p *postingFields) names(technologyName string, contains func(string, string) bool) bool {
+	key := technology.Canonical(technologyName)
+	everyday, known := technology.HasEverydayUses(key), technology.Name(key) != ""
+	for i, text := range p.texts {
+		// The literal check as mentionsTechnology does it, from the same counts.
+		if contains(text, technologyName) && (!everyday || p.counted(i, key)) {
+			return true
+		}
+		if known && p.counted(i, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *postingFields) counted(i int, key string) bool {
+	if p.counts[i] == nil {
+		p.counts[i] = technology.Mentions(p.texts[i])
+	}
+	return p.counts[i][key] > 0
+}
+
+func anyTechnology(p *postingFields, list []string) bool {
 	anyOne := func(text, x string) bool { return anyContains(text, []string{x}) }
 	for _, x := range list {
-		if fieldNames(j.Title, x, anyOne) || fieldNames(j.Description, x, anyOne) {
+		if p.names(x, anyOne) {
 			return true
 		}
 	}

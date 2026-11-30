@@ -186,6 +186,20 @@ func BenchmarkEvaluate(b *testing.B) {
 	b.ReportMetric(float64(len(description)), "chars/job")
 }
 
+// The same posting with technology filters, whose alias reading costs one
+// vocabulary pass per field.
+func BenchmarkEvaluateWithTechnologyFilters(b *testing.B) {
+	p := sampleProfile()
+	description := strings.Repeat("Build reliable Golang services with PostgreSQL and Kubernetes for our customers across Europe. Own the go-to-market of new APIs with product. ", 23)
+	j := models.JobInput{Title: "Senior Backend Engineer", Company: "Example Systems", RemoteType: "remote", Description: description}
+	f := &models.FilterPreset{IncludedTechnologies: []string{"Go", "Python", "TypeScript"}, ExcludedTechnologies: []string{"PHP", "Node", "Ruby"}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Evaluate(p, nil, f, j, time.Time{})
+	}
+}
+
 // A definition in brackets after "citizen", or "to fill this position" where
 // "to apply" was expected, hid the requirement. It warns, with or without the
 // filter; rejecting stays with the smaller strict grammar.
