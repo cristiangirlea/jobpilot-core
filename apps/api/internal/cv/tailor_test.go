@@ -2,6 +2,7 @@ package cv
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"testing"
 
@@ -180,5 +181,41 @@ func TestRenderedPDFIsMachineReadable(t *testing.T) {
 	}
 	if len(parsed.Experiences) != 2 {
 		t.Errorf("re-parsed %d roles, want 2: %+v", len(parsed.Experiences), parsed.Experiences)
+	}
+}
+
+// A skill the vocabulary also reads as an ordinary word was highlighted from
+// the raw word: Go for a sales posting's "go-to-market", Node for a worker node.
+func TestTailorHighlightsOnlyWhatTheVocabularyReads(t *testing.T) {
+	profile := models.Profile{Skills: []models.Skill{{Name: "Go", Years: 6}, {Name: "Node", Years: 3}, {Name: "Salesforce", Years: 2}}}
+	for _, c := range []struct {
+		description string
+		want        string
+	}{
+		{"Own the go-to-market strategy in Salesforce. Debug every worker node.", "Salesforce"},
+		{"Golang services and Node.js tooling, tracked in Salesforce.", "Go,Node,Salesforce"},
+		{"We go live in May.", ""},
+	} {
+		job := models.Job{JobInput: models.JobInput{Title: "Engineer", Description: c.description}}
+		tailored := Tailor(context.Background(), llm.New(nil, nil, 0, 0), profile, job, models.Evaluation{}, "")
+		got := append([]string(nil), tailored.Highlighted...)
+		sort.Strings(got)
+		if strings.Join(got, ",") != c.want {
+			t.Errorf("%q: highlighted %v, want %s", c.description, tailored.Highlighted, c.want)
+		}
+	}
+	// An all-capitals Go named only in the title, and Go beyond the 20 technologies a signature keeps.
+	long := strings.Repeat("Python Java Rust Ruby PHP Kotlin Scala Elixir Swift Dart TypeScript JavaScript React Vue Angular Svelte Django Flask Rails Laravel ", 2) + "Golang too."
+	for _, c := range []struct {
+		skill string
+		job   models.JobInput
+	}{
+		{"GO", models.JobInput{Title: "Golang Engineer"}},
+		{"Go", models.JobInput{Title: "Engineer", Description: long}},
+	} {
+		tailored := Tailor(context.Background(), llm.New(nil, nil, 0, 0), models.Profile{Skills: []models.Skill{{Name: c.skill, Years: 4}}}, models.Job{JobInput: c.job}, models.Evaluation{}, "")
+		if strings.Join(tailored.Highlighted, ",") != c.skill {
+			t.Errorf("skill %q for %q: highlighted %v, want it", c.skill, c.job.Title, tailored.Highlighted)
+		}
 	}
 }
