@@ -9,6 +9,8 @@ moves those lines under a new heading with the date and the deployed commit.
 
 ## Unreleased
 
+## 2026-12-01 (`6fedd1d`)
+
 - Answers: skill suggestions read a posting's title and description apart (#285)
 - Technology: a comparison sign is text, not the start of a tag (#284)
 - CV: highlight a skill that is also an ordinary word only where the vocabulary reads it (#283)
