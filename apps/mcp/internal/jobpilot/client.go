@@ -63,6 +63,9 @@ const filterGatesContract = 12
 
 const historyPolicyContract = 15
 
+// An older API ignores applied and would list every job.
+const appliedFilterContract = 17
+
 // contractUnknown means no health check has succeeded yet. Unknown counts as
 // compatible: an API that is unreachable at startup must not disable tools
 // that will work once it is up.
@@ -348,6 +351,7 @@ type JobQuery struct {
 	OpenOnly bool
 	Limit    int
 	Summary  bool
+	Applied  string // only, hide, or empty for every job
 }
 
 // Jobs lists the user's evaluated jobs, best first. An API that pages applies
@@ -375,6 +379,9 @@ func (c *Client) Jobs(ctx context.Context, q JobQuery) (jobs []JobWithMatch, tot
 	}
 	if q.Summary {
 		values.Set("fields", "summary")
+	}
+	if q.Applied != "" {
+		values.Set("applied", q.Applied)
 	}
 	if encoded := values.Encode(); encoded != "" {
 		path += "?" + encoded

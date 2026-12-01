@@ -44,6 +44,8 @@ type HistoryCV struct {
 
 type Job struct {
 	ApplicationHistory *ApplicationHistory `json:"application_history,omitempty"`
+	// AppliedHere is set when the user's application to this job here counts as made.
+	AppliedHere bool `json:"applied_here,omitempty"`
 
 	ID             string     `json:"id"`
 	Title          string     `json:"title"`
@@ -111,6 +113,7 @@ type JobWithMatch struct {
 
 type JobSummary struct {
 	ApplicationHistory *ApplicationHistory `json:"application_history,omitempty"`
+	AppliedHere        bool                `json:"applied_here,omitempty"`
 
 	ID             string     `json:"id"`
 	Title          string     `json:"title"`
@@ -139,7 +142,7 @@ func summarizeJob(j Job) JobSummary {
 	case source == "":
 		source = j.SourceProvider
 	}
-	return JobSummary{ApplicationHistory: j.ApplicationHistory, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason}
+	return JobSummary{ApplicationHistory: j.ApplicationHistory, AppliedHere: j.AppliedHere, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason}
 }
 
 type MatchSummary struct {

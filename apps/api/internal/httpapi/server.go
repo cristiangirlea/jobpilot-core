@@ -77,6 +77,10 @@ import (
 //	   filter presets carry history_mode, history_lookback and history_since, which POST
 //	   and PUT honour, and PUT keeps the stored values when they are absent.
 //	16: backup-generated drafts carry ai_backup and require the same approval as ai.
+//	17: job lists take applied=only or applied=hide (422 otherwise): only or
+//	   without the jobs applied to, here or in history inside the lookback;
+//	   jobs in lists and on their pages carry applied_here when an
+//	   application here counts as made.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -86,7 +90,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 16
+const Contract = 17
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -878,7 +882,7 @@ func (s *Server) respondJobs(w http.ResponseWriter, r *http.Request, fixedState 
 }
 
 // jobQuery reads a job list's optional parameters: state, min_score, open, q,
-// fields=summary, limit and offset. Without any, the list is whole, as it was
+// applied, fields=summary, limit and offset. Without any, the list is whole, as it was
 // before they existed. A listing of every job was 14.4 MB on a full account,
 // most of it descriptions, so a client that pages should also ask for the
 // summary and fetch one job for its text.
@@ -934,6 +938,11 @@ func jobQuery(r *http.Request, fixedState string) (store.JobQuery, string) {
 		q.OpenOnly = true
 	default:
 		return q, "open must be true or false."
+	}
+	switch q.Applied = values.Get("applied"); q.Applied {
+	case "", "only", "hide":
+	default:
+		return q, "applied must be only or hide, or left out for every job."
 	}
 	return q, ""
 }

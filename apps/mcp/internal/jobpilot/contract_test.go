@@ -129,3 +129,43 @@ func TestHistoryPolicyContract(t *testing.T) {
 		}
 	}
 }
+
+func TestListJobsAppliedContract(t *testing.T) {
+	for _, version := range []int{0, 16, 17} {
+		for _, applied := range []string{"only", "hide"} {
+			t.Run(fmt.Sprintf("%d/%s", version, applied), func(t *testing.T) {
+				cs, fake := sessionUnchecked(t, false)
+				fake.apiContract = version
+				fake.noContract = version == 0
+				fake.pages.Store(true)
+				res, message := call(t, cs, "list_jobs", map[string]any{"state": "all", "applied": applied})
+				if res.IsError != (version < appliedFilterContract) {
+					t.Fatal(message)
+				}
+				if version < appliedFilterContract {
+					if fake.lastJobQuery() != "" || !strings.Contains(message, "update the API to contract 17") || !strings.Contains(message, "applied") {
+						t.Fatal(message, fake.lastJobQuery())
+					}
+					return
+				}
+				if want := "/api/jobs?applied=" + applied + "&fields=summary&limit=20&open=true&state=all"; fake.lastJobQuery() != want {
+					t.Fatalf("asked for %s, want %s", fake.lastJobQuery(), want)
+				}
+			})
+		}
+	}
+	// A failed health check leaves the contract unknown, which must refuse too.
+	down, downFake := sessionUnchecked(t, false)
+	downFake.healthDown = true
+	downFake.pages.Store(true)
+	if res, message := call(t, down, "list_jobs", map[string]any{"state": "all", "applied": "hide"}); !res.IsError || downFake.lastJobQuery() != "" {
+		t.Fatal(message, downFake.lastJobQuery())
+	}
+	// Without applied, an older API is asked as before.
+	cs, fake := sessionUnchecked(t, false)
+	fake.apiContract = 16
+	fake.pages.Store(true)
+	if res, message := call(t, cs, "list_jobs", map[string]any{"state": "all"}); res.IsError || strings.Contains(fake.lastJobQuery(), "applied") {
+		t.Fatal(message, fake.lastJobQuery())
+	}
+}

@@ -40,6 +40,8 @@ type fakeAPI struct {
 	// endpoint reported a contract version.
 	noContract  bool
 	apiContract int
+	// healthDown makes the health check fail, so the contract stays unknown.
+	healthDown bool
 	// pages makes the job lists behave like an API that pages: it records
 	// the query, answers with one job, and reports a total of 42.
 	pages      atomic.Bool
@@ -66,7 +68,7 @@ func (f *fakeAPI) lastJobQuery() string {
 }
 
 const acceptedJob = `{"job":{"id":"job-a","title":"Senior Backend Engineer","company":"Fresh Systems GmbH","location":"Bucharest, Romania","remote_type":"remote","salary_min":95000,"salary_max":110000,"currency":"EUR","employment_type":"full-time","industry":"Software","description":"Long description A about Go and PostgreSQL.","apply_url":"https://example.test/apply-a","posted_at":"2026-09-10T00:00:00Z","created_at":"2026-09-11T00:00:00Z","source_name":"Remotive feed","source_provider":"remotive"},"match":{"rejected":false,"rejection_reasons":[],"warnings":["No salary band"],"score":82,"reasons":["The job title aligns with a desired role."],"matched_skills":["Go","PostgreSQL"],"missing_skills":["Kafka"],"red_flags":[],"breakdown":{"title_match":25,"skill_match":30}},"match_id":"m-a"}`
-const rejectedJob = `{"job":{"id":"job-b","title":"Backend Engineer","company":"CurrentCo LLC","location":"Romania","remote_type":"remote","description":"Long description B.","apply_url":"https://example.test/apply-b","created_at":"2026-09-11T00:00:00Z"},"match":{"rejected":true,"rejection_reasons":["Company matches your current employer."],"warnings":[],"score":40,"reasons":[],"matched_skills":[],"missing_skills":[],"red_flags":[],"breakdown":{}},"match_id":"m-b"}`
+const rejectedJob = `{"job":{"id":"job-b","applied_here":true,"title":"Backend Engineer","company":"CurrentCo LLC","location":"Romania","remote_type":"remote","description":"Long description B.","apply_url":"https://example.test/apply-b","created_at":"2026-09-11T00:00:00Z"},"match":{"rejected":true,"rejection_reasons":["Company matches your current employer."],"warnings":[],"score":40,"reasons":[],"matched_skills":[],"missing_skills":[],"red_flags":[],"breakdown":{}},"match_id":"m-b"}`
 const closedJob = `{"job":{"id":"job-d","title":"Staff Backend Engineer","company":"Gone GmbH","location":"Remote","remote_type":"remote","description":"Long description D.","apply_url":"https://example.test/apply-d","created_at":"2026-09-11T00:00:00Z","closed_at":"2026-09-20T00:00:00Z","closed_reason":"its link now returns 404 Not Found"},"match":{"rejected":false,"rejection_reasons":[],"warnings":[],"score":90,"reasons":[],"matched_skills":["Go"],"missing_skills":[],"red_flags":[],"breakdown":{}},"match_id":"m-d"}`
 const weakJob = `{"job":{"id":"job-c","title":"Platform Engineer","company":"Other Ltd","location":"Remote","remote_type":"remote","description":"Long description C.","apply_url":"https://example.test/apply-c","created_at":"2026-09-11T00:00:00Z"},"match":{"rejected":false,"rejection_reasons":[],"warnings":[],"score":65,"reasons":[],"matched_skills":["Go"],"missing_skills":[],"red_flags":[],"breakdown":{}},"match_id":"m-c"}`
 const application = `{"id":"app-1","job_id":"job-a","status":"ready","notes":"keep me","created_at":"2026-09-12T00:00:00Z","updated_at":"2026-09-12T00:00:00Z","job":{"id":"job-a","title":"Senior Backend Engineer","company":"Fresh Systems GmbH","location":"Bucharest, Romania","remote_type":"remote","description":"Long description A about Go and PostgreSQL.","apply_url":"https://example.test/apply-a","created_at":"2026-09-11T00:00:00Z"}}`
@@ -263,6 +265,10 @@ func (f *fakeAPI) handler() http.Handler {
 	f.notificationRoutes(m, send)
 	f.appRoutes(m, send)
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		if f.healthDown {
+			send(w, 500, `{"error":"down"}`)
+			return
+		}
 		if f.noContract {
 			send(w, 200, `{"status":"ok"}`)
 			return
@@ -457,6 +463,11 @@ func TestListJobsFiltersAndSummarizes(t *testing.T) {
 		t.Fatalf("invalid state must be a tool error: %s", text)
 	}
 
+	res, text = call(t, cs, "list_jobs", map[string]any{"applied": "maybe"})
+	if !res.IsError || !strings.Contains(text, "applied must be only or hide") {
+		t.Fatalf("invalid applied must be a tool error: %s", text)
+	}
+
 	// A closed posting cannot be applied to, so it is left out unless asked
 	// for, and then says it is closed.
 	res, text = call(t, cs, "list_jobs", map[string]any{"state": "all", "include_closed": true})
@@ -489,6 +500,9 @@ func TestListJobsAsksTheServerForOnePage(t *testing.T) {
 	got := structured[listing](t, res)
 	if got.Total != 42 || len(got.Jobs) != 1 || got.Jobs[0].Job.ID != "job-b" {
 		t.Fatalf("the page and the server's total should come back as served, got %s", text)
+	}
+	if !got.Jobs[0].Job.AppliedHere || !strings.Contains(text, `"applied_here":true`) {
+		t.Fatalf("applied_here should reach the summary: %s", text)
 	}
 	if want := "/api/jobs?fields=summary&limit=5&min_score=30&open=true&state=rejected"; fake.lastJobQuery() != want {
 		t.Fatalf("asked for %s, want %s", fake.lastJobQuery(), want)

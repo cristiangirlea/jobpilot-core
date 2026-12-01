@@ -9,6 +9,8 @@ moves those lines under a new heading with the date and the deployed commit.
 
 ## Unreleased
 
+- Jobs: show only the jobs applied to, or hide them (#289)
+
 ## 2026-12-01 (`6fedd1d`)
 
 - Answers: skill suggestions read a posting's title and description apart (#285)

@@ -61,7 +61,8 @@ type listJobsInput struct {
 	MinScore int    `json:"min_score,omitempty" jsonschema:"Only return jobs whose match score is at or above this value, 0 to 100"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"Maximum jobs to return: default 20, maximum 100. The total before the cap is always reported"`
 	// IncludeClosed also lists postings that have closed.
-	IncludeClosed bool `json:"include_closed,omitempty" jsonschema:"Also list postings that have closed; they can no longer be applied to"`
+	IncludeClosed bool   `json:"include_closed,omitempty" jsonschema:"Also list postings that have closed; they can no longer be applied to"`
+	Applied       string `json:"applied,omitempty" jsonschema:"only or hide applied jobs"`
 }
 
 type jobInput struct {
@@ -153,7 +154,7 @@ func NewServer(c *Client, version string, logger *slog.Logger) *mcp.Server {
 	addTool(s, &mcp.Tool{
 		Name:        "list_jobs",
 		Title:       "List evaluated jobs",
-		Description: "List jobs evaluated for the user as summaries, sorted by match score. By default only accepted matches are returned; ask for rejected or all to see jobs a hard rule excluded, together with the rejection reasons. Descriptions are omitted; call get_job for the full posting and score breakdown. Closed postings are left out unless include_closed, and then are marked closed. total counts the matching jobs before the limit; score is 0 to 100 and a rejection always wins over it.",
+		Description: "List jobs evaluated for the user as summaries, sorted by match score. By default only accepted matches are returned; ask for rejected or all to see jobs a hard rule excluded, with their reasons. Descriptions are omitted; call get_job for the full posting and score breakdown. Closed postings are left out unless include_closed, and then are marked closed. total counts the matching jobs before the limit; score is 0 to 100 and a rejection always wins over it.",
 		Annotations: readOnly("List evaluated jobs"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listJobsInput) (*mcp.CallToolResult, JobList, error) {
 		state := strings.ToLower(strings.TrimSpace(in.State))
@@ -166,7 +167,14 @@ func NewServer(c *Client, version string, logger *slog.Logger) *mcp.Server {
 		if in.MinScore < 0 || in.MinScore > 100 {
 			return nil, JobList{}, fmt.Errorf("min_score must be between 0 and 100, not %d", in.MinScore)
 		}
-		jobs, total, counted, err := c.Jobs(ctx, JobQuery{State: state, MinScore: in.MinScore, OpenOnly: !in.IncludeClosed, Limit: pageSize(in.Limit), Summary: true})
+		applied := strings.ToLower(strings.TrimSpace(in.Applied))
+		if applied != "" && applied != "only" && applied != "hide" {
+			return nil, JobList{}, fmt.Errorf("applied must be only or hide, or omitted, not %q", in.Applied)
+		}
+		if applied != "" && !c.supports(ctx, appliedFilterContract) {
+			return nil, JobList{}, errors.New("this API predates applied, or its version could not be confirmed, and would ignore it; omit applied or update the API to contract 17 or later")
+		}
+		jobs, total, counted, err := c.Jobs(ctx, JobQuery{State: state, MinScore: in.MinScore, OpenOnly: !in.IncludeClosed, Limit: pageSize(in.Limit), Summary: true, Applied: applied})
 		if err != nil {
 			return nil, JobList{}, toolError(err)
 		}

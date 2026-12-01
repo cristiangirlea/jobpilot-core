@@ -749,6 +749,9 @@ type JobQuery struct {
 	// Search keeps jobs whose title, description or skills contain it as a
 	// whole word, ignoring case.
 	Search string
+	// Applied is "only" for the jobs the user applied to, "hide" for the
+	// others, or "" for both.
+	Applied string
 }
 
 // searchPattern is a whole-word, lower-case POSIX pattern for term. Plus and
@@ -759,9 +762,17 @@ func searchPattern(term string) string {
 	return `(^|[^a-z0-9+#.])` + regexp.QuoteMeta(strings.ToLower(term)) + `([^a-z0-9+#]|$)`
 }
 
+// appliedHereColumn is whether this user has an application here that counts
+// as made; the history report leaves that one out as the job's own.
+const appliedHereColumn = `EXISTS(SELECT 1 FROM application_history_recorded r WHERE r.user_id=m.user_id AND r.job_id=j.id)`
+
+// appliedCondition is a job applied to here, or one whose history has an
+// entry inside the lookback, which is what the job card's chip shows.
+const appliedCondition = `(` + appliedHereColumn + ` OR EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(m.application_history->'entries','[]'::jsonb)) e WHERE e->>'in_window'='true'))`
+
 const (
-	jobMatchColumns        = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history`
-	jobMatchSummaryColumns = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,'',j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history`
+	jobMatchColumns        = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn
+	jobMatchSummaryColumns = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,'',j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn
 )
 
 // Jobs returns the user's evaluated jobs that match q, and how many match
@@ -786,6 +797,12 @@ func (s *Store) Jobs(ctx context.Context, u string, q JobQuery) ([]models.JobWit
 	if q.OpenOnly {
 		// Open for this user: not closed, and not reported gone by them.
 		where += ` AND j.closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM job_reports r WHERE r.job_id=j.id AND r.user_id=$1)`
+	}
+	switch q.Applied {
+	case "only":
+		where += ` AND ` + appliedCondition
+	case "hide":
+		where += ` AND NOT ` + appliedCondition
 	}
 	columns := jobMatchColumns
 	if q.Summary {
@@ -845,7 +862,7 @@ func jobByRef(ctx context.Context, db extractionDB, u, ref string) (models.JobWi
 }
 
 func (s *Store) Match(ctx context.Context, u, id string) (models.JobWithMatch, error) {
-	row := s.DB.QueryRow(ctx, `SELECT j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history FROM jobs j JOIN effective_job_matches m ON m.job_id=j.id WHERE m.user_id=$1 AND m.id=$2`, u, id)
+	row := s.DB.QueryRow(ctx, `SELECT j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,`+appliedHereColumn+` FROM jobs j JOIN effective_job_matches m ON m.job_id=j.id WHERE m.user_id=$1 AND m.id=$2`, u, id)
 	return scanJobMatch(row)
 }
 
@@ -854,7 +871,7 @@ type scanner interface{ Scan(...any) error }
 func scanJobMatch(row scanner) (models.JobWithMatch, error) {
 	var x models.JobWithMatch
 	var rejection, warnings, reasons, matched, missing, red, breakdown, history []byte
-	err := row.Scan(&x.Job.ID, &x.Job.Title, &x.Job.Company, &x.Job.CompanyNormalized, &x.Job.CompanyDomain, &x.Job.Location, &x.Job.RemoteType, &x.Job.SalaryMin, &x.Job.SalaryMax, &x.Job.Currency, &x.Job.EmploymentType, &x.Job.Industry, &x.Job.Description, &x.Job.ApplyURL, &x.Job.PostedAt, &x.Job.CreatedAt, &x.Job.SourceID, &x.Job.ExternalID, &x.Job.DiscoveredAt, &x.Job.ReferralPartner, &x.Job.ReferralDisclosure, &x.Job.SourceName, &x.Job.SourceProvider, &x.MatchID, &x.Match.Rejected, &x.Match.Score, &rejection, &warnings, &reasons, &matched, &missing, &red, &breakdown, &x.Job.Slug, &x.Job.ClosedAt, &x.Job.ClosedReason, &x.Job.EmployerURL, &history)
+	err := row.Scan(&x.Job.ID, &x.Job.Title, &x.Job.Company, &x.Job.CompanyNormalized, &x.Job.CompanyDomain, &x.Job.Location, &x.Job.RemoteType, &x.Job.SalaryMin, &x.Job.SalaryMax, &x.Job.Currency, &x.Job.EmploymentType, &x.Job.Industry, &x.Job.Description, &x.Job.ApplyURL, &x.Job.PostedAt, &x.Job.CreatedAt, &x.Job.SourceID, &x.Job.ExternalID, &x.Job.DiscoveredAt, &x.Job.ReferralPartner, &x.Job.ReferralDisclosure, &x.Job.SourceName, &x.Job.SourceProvider, &x.MatchID, &x.Match.Rejected, &x.Match.Score, &rejection, &warnings, &reasons, &matched, &missing, &red, &breakdown, &x.Job.Slug, &x.Job.ClosedAt, &x.Job.ClosedReason, &x.Job.EmployerURL, &history, &x.Job.AppliedHere)
 	if err != nil {
 		return x, err
 	}

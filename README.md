@@ -879,7 +879,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 | `GET` | `/api/matches` | List accepted matches |
 | `GET` | `/api/matches/{id}` | Read one match |
 
-Both job lists take optional parameters: `state` (`accepted`, `rejected` or `all`; `/api/matches` is accepted only), `min_score` (0 to 100), `open=true` to leave out closed postings and ones the user reported gone, `q` (up to 60 characters) to keep jobs whose title, description or skills contain it as a whole word, ignoring case (plus and hash belong to a word, so `c` is not `c#`; a final dot is a full stop), `fields=summary` to leave descriptions out, and `limit` (1 to 500) with `offset`. A bad value is a `422` naming the parameter. Without any, the list is whole, as clients built before the parameters expect. Every response carries `X-Total-Count`, the number of jobs matching before `limit` and `offset`. A whole list is large: it was 14.4 MB on a full account, mostly descriptions, so a client that pages should ask for the summary and read one job for its text.
+Both job lists take optional parameters: `state` (`accepted`, `rejected` or `all`; `/api/matches` is accepted only), `min_score` (0 to 100), `open=true` to leave out closed postings and ones the user reported gone, `q` (up to 60 characters) to keep jobs whose title, description or skills contain it as a whole word, ignoring case (plus and hash belong to a word, so `c` is not `c#`; a final dot is a full stop), `applied=only` or `applied=hide` to keep or leave out the jobs the user applied to (an application made here, or an application-history entry inside the filter's lookback), `fields=summary` to leave descriptions out, and `limit` (1 to 500) with `offset`. Jobs in the lists and on their pages carry `applied_here` when the user's application to that job here counts as made (contract 17). A bad value is a `422` naming the parameter. Without any, the list is whole, as clients built before the parameters expect. Every response carries `X-Total-Count`, the number of jobs matching before `limit` and `offset`. A whole list is large: it was 14.4 MB on a full account, mostly descriptions, so a client that pages should ask for the summary and read one job for its text.
 
 ### Discovery endpoints
 
@@ -1024,7 +1024,7 @@ The transport is stdio, so the binary logs to stderr only. Each tool call is log
 
 On startup the server reads `GET /api/health`. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the one the server was written against is also a warning, and the one tool where the difference would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly.
 
-The catalog an agent host downloads at the start of every session is 40,344 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,955 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1033,7 +1033,7 @@ The catalog an agent host downloads at the start of every session is 40,344 byte
 | `get_profile` | read | Candidate facts the agent may use when writing |
 | `propose_profile_repair` | write | Propose refreshing the profile from one stored base CV. Changes nothing until the user applies it in the web app; returns the warnings and a summary of the changes |
 | `get_profile_repairs` | read | The newest 100 repair proposals with their status, or one proposal's warnings and changes by `proposal_id` |
-| `list_jobs` | read | Accepted (default), rejected, or all evaluated jobs as summaries, with `min_score` and `limit`; one page is fetched from the API. Closed postings only with `include_closed`, marked closed |
+| `list_jobs` | read | Accepted (default), rejected, or all evaluated jobs as summaries, with `min_score` and `limit`; one page is fetched from the API. Closed postings only with `include_closed`, marked closed. `applied` (`only` or `hide`) keeps or leaves out the jobs applied to, refused against an API below contract 17; summaries carry `applied_here` |
 | `get_job` | read | Full posting plus score breakdown, reasons, warnings, and rejection reasons |
 | `list_pending_decisions` | read | Everything waiting for the user, oldest first, each with `how_to_resolve`; `include_resolved` adds the history, and `after` the following page |
 | `report_job_unavailable` | write | Report a posting as no longer available when the user says so; the link is checked at once, and the result says whether it closed for everyone or is hidden from this user until a second report. Taking a report back is web-only |
