@@ -9,6 +9,8 @@ moves those lines under a new heading with the date and the deployed commit.
 
 ## Unreleased
 
+## 2026-12-02 (`8e40770`)
+
 - Matching: extraction scoring counts the team's stack and examples of a general ask (#292)
 
 ## 2026-12-01 (`9906473`)
