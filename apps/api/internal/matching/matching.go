@@ -21,6 +21,24 @@ import (
 // ("熟悉go和python") is still found.
 func splitWords(s string) []string {
 	var out []string
+	eachWord(s, func(start, end int) { out = append(out, s[start:end]) })
+	return out
+}
+
+// eachWord calls f with the byte span of each word of s, as splitWords reads
+// them. A word's trailing dots are dropped, which are a sentence's full stop
+// or an ellipsis: "aws." at the end of a sentence is the word "aws". Dots
+// inside a word stay, as in "node.js", and so do leading ones, because ".NET"
+// is a name and "net" is a word postings use for pay.
+func eachWord(s string, f func(start, end int)) {
+	word := func(start, end int) {
+		for end > start && s[end-1] == '.' {
+			end--
+		}
+		if end > start {
+			f(start, end)
+		}
+	}
 	start := -1
 	for i := 0; i < len(s); {
 		c, size := s[i], 1
@@ -35,26 +53,14 @@ func splitWords(s string) []string {
 		if inWord && start < 0 {
 			start = i
 		} else if !inWord && start >= 0 {
-			out = appendWord(out, s[start:i])
+			word(start, i)
 			start = -1
 		}
 		i += size
 	}
 	if start >= 0 {
-		out = appendWord(out, s[start:])
+		word(start, len(s))
 	}
-	return out
-}
-
-// appendWord drops the dots a word ends with, which are a sentence's full stop
-// or an ellipsis: "aws." at the end of a sentence is the word "aws". Dots
-// inside a word stay, as in "node.js", and so do leading ones, because ".NET"
-// is a name and "net" is a word postings use for pay.
-func appendWord(out []string, word string) []string {
-	if word = strings.TrimRight(word, "."); word != "" {
-		out = append(out, word)
-	}
-	return out
 }
 
 func Evaluate(profile models.Profile, blacklist []models.BlacklistEntry, filter *models.FilterPreset, job models.JobInput, now time.Time) models.Evaluation {

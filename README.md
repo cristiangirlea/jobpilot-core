@@ -487,10 +487,18 @@ can lack a comparison until the next scoring pass, and the summary counts only s
 from the job's current answer. The background write changes only the shadow column and prepares
 nothing. No trigger reads `job_matches`, so it opens, resolves and changes no notification.
 
-With an extraction, the skill match is the share of the posting's required entries (weight 2) and
-nice-to-have entries (weight 1) that the profile holds, where an entry is met by any of its
-alternatives. As with the rules, the share counts entries that name a technology from the
-vocabulary and entries the profile holds; ways of working are left out. Any other requirement,
+With an extraction, the skill match is the share of the posting's required entries (weight 2),
+nice-to-have entries and the team's stack (weight 1 each) that the profile holds, where an entry
+is met by any of its alternatives. A general entry that names no technology itself, such as
+"cloud providers such as AWS", is also met by a vocabulary technology its quote gives as an
+example: after "such as", "e.g.", "for example", "for instance", "including", "like" or an
+opening parenthesis that follows the entry's own words in the same list item (no comma,
+semicolon, line break, "and" or "or" in between, except a comma right before the marker), up to
+the end of the clause, the sentence or the parentheses. When another entry with the same quote names one of those technologies, the
+model split that list into entries and the general entry takes no examples, so a list is never
+credited to its neighbours. As with the rules, the
+share counts entries that name a technology from the vocabulary, general entries with such
+examples, and entries the profile holds; ways of working are left out. Any other requirement,
 such as years of pre-sales work or communication skills, is listed among the missing skills when
 it is required, but it does not lower the score. A posting with nothing left to count scores the
 neutral 15. A stored comparison keeps the formula it was made with: after an upgrade that changes
