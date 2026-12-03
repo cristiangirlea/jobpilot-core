@@ -56,7 +56,7 @@ func TestExtractionSummaryUsesSignedInAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ setting, want string }{{"", "off"}, {"shadow", "shadow"}} {
+	for _, tc := range []struct{ setting, want string }{{"", "off"}, {"shadow", "shadow"}, {"on", "on"}} {
 		t.Run(tc.want, func(t *testing.T) {
 			s := &Server{Secret: secret, ExtractionModel: "example-model", ExtractionScoring: tc.setting}
 			calls := 0

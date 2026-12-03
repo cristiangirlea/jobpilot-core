@@ -9,6 +9,8 @@ moves those lines under a new heading with the date and the deployed commit.
 
 ## Unreleased
 
+- Matching: score with the extraction when `EXTRACTION_SCORING` is on, and show what it read on the job page and in `get_job` (#299)
+
 ## 2026-12-02 (`8e40770`)
 
 - Matching: extraction scoring counts the team's stack and examples of a general ask (#292)

@@ -65,6 +65,8 @@ type ShadowEvaluation struct {
 	// RulesParts is nil on a comparison stored before it existed.
 	RulesParts *RulesParts `json:"rules_parts,omitempty"`
 	Evaluation Evaluation  `json:"evaluation"`
+	// Shown is set when the match the user sees is this evaluation, not the rules'.
+	Shown bool `json:"shown,omitempty"`
 }
 
 // RulesParts keeps what an extraction can change in the rules' result, so the summary can say where a difference comes from.

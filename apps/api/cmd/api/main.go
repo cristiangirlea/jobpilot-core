@@ -104,7 +104,8 @@ func main() {
 	slog.Info("AI adapter configured", "provider", aiClient.Describe())
 	discoveryService := discovery.NewService(dataStore)
 	discoveryService.ExtractionModel = cfg.ExtractionModel
-	discoveryService.ShadowScoring = cfg.ExtractionScoring == "shadow"
+	discoveryService.ShadowScoring = cfg.ExtractionScoring == "shadow" || cfg.ExtractionScoring == "on"
+	discoveryService.UseExtraction = cfg.ExtractionScoring == "on"
 	discoveryService.VerifiedOnly = mails.Enabled()
 	discoveryService.Fetcher.UseGreenhouseOrigin(cfg.ATSGreenhouseURL)
 	google, err := googleSignIn(ctx, cfg)

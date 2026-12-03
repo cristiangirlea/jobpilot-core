@@ -178,7 +178,7 @@ func (s extractionSummary) write(out io.Writer, token string) error {
 		breakdown = append(breakdown, fmt.Sprintf("%s %d", reason, reasons[reason]))
 	}
 
-	if s.Scoring != "off" && s.Scoring != "shadow" {
+	if s.Scoring != "off" && s.Scoring != "shadow" && s.Scoring != "on" {
 		s.Scoring = "unknown"
 	}
 	var lines strings.Builder

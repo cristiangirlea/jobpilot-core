@@ -505,6 +505,24 @@ neutral 15. A stored comparison keeps the formula it was made with: after an upg
 how the extraction scores, saving the profile, an exclusion or the active filter re-scores every
 match of that account before its summary is read.
 
+### Scoring with the extraction
+
+In `on` mode, a job with a current extraction is scored with it, and the user sees that
+evaluation: the skill match above, the extracted seniority level, and the extraction's warnings
+(years of experience, conditions). The comparison with the rules is still stored beside the match,
+so the summary keeps working. A job without a current extraction (new since the last batch, a
+changed description, a rejected answer, a server without a model) is scored by the rules as
+before. What changes for a posting is that a profile skill it only names in passing no longer
+counts: a sales posting that says "go farther" asks for no Go. Rejections do not change: the
+filters, exclusions and eligibility gates read the posting either way, and an evaluation that
+disagrees with the rules about a rejection is never shown. Storing an answer re-scores the
+visible match of every account that has one, in the background under its matching lock, and
+prepares nothing. The job page and `get_job` show the entries the score read, the seniority, the
+years and the conditions, each with the posting's own words as its quote, as the employer's text;
+they show them only for a match that was scored with that answer. Matches stored before the
+switch keep the rules' result until they are re-scored: saving the profile, an exclusion or the
+active filter once re-scores every match of that account.
+
 ## Application generation
 
 Generation is deterministic and requires no API key. It produces:
@@ -1042,7 +1060,7 @@ The catalog an agent host downloads at the start of every session is 40,955 byte
 | `propose_profile_repair` | write | Propose refreshing the profile from one stored base CV. Changes nothing until the user applies it in the web app; returns the warnings and a summary of the changes |
 | `get_profile_repairs` | read | The newest 100 repair proposals with their status, or one proposal's warnings and changes by `proposal_id` |
 | `list_jobs` | read | Accepted (default), rejected, or all evaluated jobs as summaries, with `min_score` and `limit`; one page is fetched from the API. Closed postings only with `include_closed`, marked closed. `applied` (`only` or `hide`) keeps or leaves out the jobs applied to, refused against an API below contract 17; summaries carry `applied_here` |
-| `get_job` | read | Full posting plus score breakdown, reasons, warnings, and rejection reasons |
+| `get_job` | read | Full posting plus score breakdown, reasons, warnings, and rejection reasons; with extraction scoring on, the requirements the score read, with their quotes |
 | `list_pending_decisions` | read | Everything waiting for the user, oldest first, each with `how_to_resolve`; `include_resolved` adds the history, and `after` the following page |
 | `report_job_unavailable` | write | Report a posting as no longer available when the user says so; the link is checked at once, and the result says whether it closed for everyone or is hidden from this user until a second report. Taking a report back is web-only |
 | `get_filters` | read | Filter presets, so the agent can explain exactly why a job was rejected |
@@ -1191,7 +1209,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `029_profile_repairs.sql` | Retained source-bound profile repair proposals and reversible snapshots |
 | `030_application_history_policy.sql` | The application-history rule on filter presets, the names an imported employer was stated under, and the views that apply the rule when a match is read |
 | `031_job_extractions.sql` | Stores extraction results for discovered postings by model and prompt version. |
-| `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself. |
+| `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself; in `on` mode it also names the extraction the visible score used. |
 
 Core entities:
 
@@ -1250,7 +1268,7 @@ Set either the value or its file path, never both; files must be non-empty and a
 | `GOOGLE_ALLOW_SIGNUP` | `true` lets a Google account create a JobPilot account when no account has its email and `REGISTRATION=open`; unset, Google signs in only accounts it was linked to under Settings |
 | `ATS_RECRUITEE_URL` | One origin for every Recruitee careers site's offer API; unset, each site's own host is used. Point it at a fake as above |
 | `EXTRACTION_MODEL` | Model name for posting extraction. Empty by default, which turns extraction off. |
-| `EXTRACTION_SCORING` | Empty or `off` (the default) stores extractions without reading them for scoring. In `shadow`, each scoring pass also scores the job with its current extraction and stores that evaluation beside the match. Users still see the rules' score, warnings and rejections. The API refuses any other value at startup. |
+| `EXTRACTION_SCORING` | Empty or `off` (the default) stores extractions without reading them for scoring. In `shadow`, each scoring pass also scores the job with its current extraction and stores that evaluation beside the match. Users still see the rules' score, warnings and rejections. In `on`, users see the extraction's evaluation where a job has a current one ("Scoring with the extraction"), and the comparison is still stored. The API refuses any other value at startup. |
 | `OUTBOX_SENDER_ENABLED` | `true` sends approved outbox entries through the employer's form ("Sending approved applications"); anything else, the default, leaves them queued. `GET /api/health` reports it as `sending` |
 | `OUTBOX_SEND_DELAY_SECONDS` | How long an approval waits before it is sent, so it can still be removed; defaults to `120` |
 

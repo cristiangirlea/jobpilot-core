@@ -220,6 +220,9 @@ type JobWithMatch struct {
 	// Reported is set on one job's detail when this user reported the posting
 	// as no longer available.
 	Reported bool `json:"reported,omitempty"`
+	// Extraction is set on one job's detail when the score used the model's
+	// reading of the posting; its entries quote the employer's text.
+	Extraction *Extraction `json:"extraction,omitempty"`
 }
 
 type Application struct {

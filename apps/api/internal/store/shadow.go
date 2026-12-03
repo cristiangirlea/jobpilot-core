@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
 
 	"jobpilot/core/api/internal/models"
 )
@@ -72,6 +75,24 @@ func shadowValue(shadow *models.ShadowEvaluation) any {
 		return nil
 	}
 	return shadow
+}
+
+// ShownExtraction names the answer this user's match of the job was scored with, by its ID, text hash and
+// answer time (a replaced answer keeps its ID), or nil when the match shows the rules' evaluation.
+func (s *Store) ShownExtraction(ctx context.Context, u, jobID string) (*models.ShadowEvaluation, error) {
+	return shownExtraction(ctx, s.DB, u, jobID)
+}
+
+func shownExtraction(ctx context.Context, db extractionDB, u, jobID string) (*models.ShadowEvaluation, error) {
+	var out models.ShadowEvaluation
+	err := db.QueryRow(ctx, `SELECT shadow_evaluation->>'extraction_id', shadow_evaluation->>'text_hash',
+			(shadow_evaluation->>'answered_at')::timestamptz
+		FROM job_matches WHERE user_id=$1 AND job_id=$2 AND shadow_evaluation->>'shown'='true'`, u, jobID).
+		Scan(&out.ExtractionID, &out.TextHash, &out.AnsweredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &out, err
 }
 
 // SaveShadowEvaluation writes only the shadow, so the match the user sees keeps its score and date.

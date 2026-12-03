@@ -120,12 +120,14 @@ type Server struct {
 	FrontendURL string
 	// ExtractionModel is empty when posting extraction is off.
 	ExtractionModel string
-	// ExtractionScoring is shadow or empty.
+	// ExtractionScoring is shadow, on or empty.
 	ExtractionScoring string
 	// rescoreTimeout replaces the one minute a re-score may take, in tests.
 	rescoreTimeout time.Duration
 	// pendingJobs replaces the store's pending list in tests.
 	pendingJobs func(ctx context.Context, model, promptVersion string, limit int) ([]models.PendingExtraction, error)
+	// extractionShown replaces reading the extraction a match was scored with, in tests.
+	extractionShown func(ctx context.Context, userID, jobID string) (*models.Extraction, error)
 	// extractionCounts replaces the store's summary in tests.
 	extractionCounts func(ctx context.Context, userID, model, promptVersion string) (models.ExtractionSummary, error)
 	// Google is nil unless sign-in with Google is configured. GoogleSignup
@@ -746,9 +748,9 @@ func (s *Server) rescore(ctx context.Context, uid string) error {
 	err = onEveryCore(ctx, len(jobs), func(i int) {
 		job := jobs[i].Job
 		rules := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
+		shadow := matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now)
 		evaluations[i] = store.JobEvaluation{
-			JobID: job.ID, Evaluation: rules,
-			Shadow: matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now),
+			JobID: job.ID, Evaluation: matching.Visible(rules, shadow, s.ExtractionScoring == "on"), Shadow: shadow,
 		}
 	})
 	if err != nil {
@@ -839,13 +841,14 @@ func (s *Server) importJob(w http.ResponseWriter, r *http.Request) {
 	}
 	item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
 	getErr = func() error {
-		if found && s.ExtractionScoring == "shadow" {
+		if found && s.comparesExtractions() {
 			defer s.Discovery.LockMatching(uid)()
 			answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
 			if err != nil {
 				return err
 			}
 			item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
+			item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
 		}
 		_, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item)
 		return err
@@ -953,7 +956,38 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		x.Reported, e = s.Store.HasReported(ctx, uid, x.Job.ID)
 	}
+	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
+		shown := s.extractionShown
+		if shown == nil {
+			shown = s.shownExtraction
+		}
+		var err error
+		// The extraction only explains the score, so the job is served without it when it cannot be read.
+		if x.Extraction, err = shown(ctx, uid, x.Job.ID); err != nil {
+			slog.Error("read the extraction a match was scored with", "job_id", x.Job.ID, "error", err)
+			x.Extraction = nil
+		}
+	}
 	respond(w, x, e)
+}
+
+// shownExtraction is the job's current answer when the user's match was scored with it.
+func (s *Server) shownExtraction(ctx context.Context, uid, jobID string) (*models.Extraction, error) {
+	shown, err := s.Store.ShownExtraction(ctx, uid, jobID)
+	if err != nil || shown == nil {
+		return nil, err
+	}
+	answers, err := s.Discovery.CurrentExtractions(ctx, jobID)
+	a := answers[jobID]
+	if err == nil && a.Status == "ok" && a.ID == shown.ExtractionID && a.TextHash == shown.TextHash && a.CreatedAt.Equal(shown.AnsweredAt) {
+		return a.Extraction, nil
+	}
+	return nil, err
+}
+
+// comparesExtractions is true when scoring evaluates jobs with their current extraction, to compare or to show.
+func (s *Server) comparesExtractions() bool {
+	return s.ExtractionScoring == "shadow" || s.ExtractionScoring == "on"
 }
 func (s *Server) listMatches(w http.ResponseWriter, r *http.Request) {
 	s.respondJobs(w, r, "accepted")

@@ -29,6 +29,8 @@ type Service struct {
 	ExtractionModel string
 	// ShadowScoring stores an evaluation with the current extraction beside the rules' match.
 	ShadowScoring bool
+	// UseExtraction shows that evaluation instead of the rules' one; it needs ShadowScoring.
+	UseExtraction bool
 	// VerifiedOnly skips scheduled runs for accounts whose email is not
 	// verified; it is set while the API sends email.
 	VerifiedOnly bool
@@ -432,9 +434,9 @@ func (s *Service) ScoreCatalog(ctx context.Context, userID string) (int, error) 
 		evaluations := make([]store.JobEvaluation, 0, len(jobs))
 		for _, job := range jobs {
 			rules := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
+			shadow := matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now)
 			evaluations = append(evaluations, store.JobEvaluation{
-				JobID: job.ID, Evaluation: rules,
-				Shadow: matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now),
+				JobID: job.ID, Evaluation: matching.Visible(rules, shadow, s.UseExtraction), Shadow: shadow,
 			})
 		}
 		// Saving gives each job a match, so the next read moves on.
