@@ -42,7 +42,7 @@ func (p *Parsed) parseExperience(lines []string) {
 				inOtherSection, inProjects = false, false
 			case "projects":
 				inProjects = true
-			case "education", "certifications":
+			case "education", "education_languages", "certifications":
 				inOtherSection = true
 			case "skills", "languages", "contact":
 				sidebar = true

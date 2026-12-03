@@ -53,11 +53,23 @@ func fixtureFonts() string {
 // buildPDF writes a one-page PDF around a content stream, with a correct
 // cross-reference table so the reader takes the normal path.
 func buildPDF(content string) []byte {
+	return buildPDFPages(content)
+}
+
+// buildPDFPages writes one page per content stream.
+func buildPDFPages(contents ...string) []byte {
+	var kids strings.Builder
+	for i := range contents {
+		fmt.Fprintf(&kids, "%d 0 R ", 3+2*i)
+	}
 	objects := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
-		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << " + fixtureFonts() + " >> >> /Contents 4 0 R >>",
-		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content)+1, content),
+		fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.TrimSpace(kids.String()), len(contents)),
+	}
+	for i, content := range contents {
+		objects = append(objects,
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << %s >> >> /Contents %d 0 R >>", fixtureFonts(), 4+2*i),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content)+1, content))
 	}
 	var out bytes.Buffer
 	out.WriteString("%PDF-1.4\n")

@@ -81,6 +81,8 @@ import (
 //	   without the jobs applied to, here or in history inside the lookback;
 //	   jobs in lists and on their pages carry applied_here when an
 //	   application here counts as made.
+//	18: a newly parsed CV reports years_experience as null when it states no
+//	   overall years, never a technology's years or zero, and warns about it.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -90,7 +92,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 17
+const Contract = 18
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and

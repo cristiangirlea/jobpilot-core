@@ -144,8 +144,8 @@ func withCV(profile models.Profile, baseText string) (models.Profile, []string) 
 			*field.into = field.from
 		}
 	}
-	if merged.YearsExperience == 0 {
-		merged.YearsExperience = fromCV.YearsExperience
+	if merged.YearsExperience == 0 && fromCV.YearsExperience != nil {
+		merged.YearsExperience = *fromCV.YearsExperience
 	}
 	if len(merged.Skills) == 0 {
 		merged.Skills = fromCV.Skills

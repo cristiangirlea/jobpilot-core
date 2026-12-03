@@ -26,7 +26,13 @@ func TestRepairCandidateKeepsAbsentFactsAndLogistics(t *testing.T) {
 	if before.Profile.Summary != "" {
 		t.Fatal("mutated before snapshot")
 	}
-	// The parser reports unknown overall years as zero; only a positive value replaces.
+	// Older parses report unknown overall years as zero, newer ones as null;
+	// neither replaces the profile's value, only a positive one does.
+	source.Parsed = map[string]any{"summary": "Source summary", "years_experience": nil}
+	after, _, e = repairCandidate(before, source)
+	if e != nil || after.Profile.YearsExperience != 7 {
+		t.Fatalf("unknown parsed years replaced the profile's: %v %v", after.Profile.YearsExperience, e)
+	}
 	source.Parsed = map[string]any{"years_experience": 12}
 	after, _, e = repairCandidate(before, source)
 	if e != nil || after.Profile.YearsExperience != 12 || before.Profile.YearsExperience != 7 {

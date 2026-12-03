@@ -125,7 +125,7 @@ func TestParseReadsContactDetails(t *testing.T) {
 			t.Errorf("%s = %q, want %q", field, got[field], want)
 		}
 	}
-	if parsed.YearsExperience != 12 {
+	if parsed.YearsExperience == nil || *parsed.YearsExperience != 12 {
 		t.Errorf("years = %v, want 12", parsed.YearsExperience)
 	}
 }
@@ -195,7 +195,7 @@ func TestParseWarnsAboutMissingFacts(t *testing.T) {
 
 func TestParseInventsNothing(t *testing.T) {
 	parsed := Parse("OCTAVIAN EXAMPLE\nSenior Backend Engineer\n")
-	if parsed.Email != "" || parsed.Phone != "" || len(parsed.Experiences) != 0 || parsed.YearsExperience != 0 {
+	if parsed.Email != "" || parsed.Phone != "" || len(parsed.Experiences) != 0 || parsed.YearsExperience != nil {
 		t.Fatalf("absent facts must stay absent, got %+v", parsed)
 	}
 }
