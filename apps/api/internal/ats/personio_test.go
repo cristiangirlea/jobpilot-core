@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -143,16 +145,182 @@ func TestPersonioJobGoneIsNotFound(t *testing.T) {
 }
 
 // Personio sends a company it no longer hosts to personio.com: no postings.
+// The home page itself is not requested; the redirect says enough.
 func TestPersonioCompanyGoneIsNotFound(t *testing.T) {
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("<html>personio.com</html>"))
+	for _, home := range []string{"https://www.personio.com/", "https://personio.de/de/"} {
+		hops := 0
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			hops++
+			if r.URL.Path == "/job/42/apply" {
+				http.Redirect(w, r, "/careers", http.StatusFound)
+				return
+			}
+			http.Redirect(w, r, home, http.StatusTemporaryRedirect)
+		})
+		if _, err := reader.Fetch(context.Background(), "https://gone-gmbh.jobs.personio.de/job/42"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: a career site redirected to Personio's home page should be ErrNotFound, got %v", home, err)
+		}
+		if hops != 2 {
+			t.Errorf("%s: the hop within the career site should be followed, got %d requests", home, hops)
+		}
+	}
+}
+
+// A redirect off Personio's career sites is never requested, even when the
+// page there carries a form, and leaves the form unread rather than the job
+// closed.
+func TestPersonioRedirectOffTheCareerSiteIsNotFollowed(t *testing.T) {
+	requests := 0
+	forbidden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Write([]byte(personioPage(t, personioFormJSON)))
 	}))
-	defer elsewhere.Close()
+	defer forbidden.Close()
+	for _, target := range []string{forbidden.URL + "/job/42/apply", forbidden.URL + "/", "https://www.personio.com/pricing/"} {
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target, http.StatusFound)
+		})
+		form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+			t.Errorf("%s: want the form unread, got %v (%d fields)", target, err, len(form.Fields))
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("the forbidden target received %d requests, want 0", requests)
+	}
+}
+
+// A redirect within the career site is followed and the form read there.
+func TestPersonioRedirectWithinTheCareerSiteIsFollowed(t *testing.T) {
 	reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, elsewhere.URL+"/", http.StatusTemporaryRedirect)
+		if r.URL.Path == "/job/42/apply" {
+			http.Redirect(w, r, "/job/42/apply/en", http.StatusMovedPermanently)
+			return
+		}
+		w.Write([]byte(personioPage(t, personioFormJSON)))
 	})
-	if _, err := reader.Fetch(context.Background(), "https://gone-gmbh.jobs.personio.de/job/42"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a career site redirected away should be ErrNotFound, got %v", err)
+	form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+	if err != nil || len(form.Fields) == 0 {
+		t.Fatalf("the form behind a redirect within the site should be read, got %v (%+v)", err, form)
+	}
+}
+
+// Only the statuses Go's client follows can be a redirect the guard stopped.
+// Any other 3xx pointing at Personio's home page leaves the form unread, not
+// the job closed, and its body is never read as a form.
+func TestPersonioUnfollowedRedirectStatusIsUnread(t *testing.T) {
+	for _, status := range []int{http.StatusMultipleChoices, http.StatusNotModified, http.StatusUseProxy, 306, 399} {
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "https://www.personio.com/")
+			w.WriteHeader(status)
+			w.Write([]byte(personioPage(t, personioFormJSON)))
+		})
+		form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+			t.Errorf("%d: want the form unread, got %v (%d fields)", status, err, len(form.Fields))
+		}
+	}
+}
+
+// A stopped redirect's body is no form, even when it carries one.
+func TestPersonioRedirectBodyIsNotParsed(t *testing.T) {
+	reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://elsewhere.example/job/42/apply")
+		w.WriteHeader(http.StatusFound)
+		w.Write([]byte(personioPage(t, personioFormJSON)))
+	})
+	form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+	if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+		t.Fatalf("want the form unread, got %v (%d fields)", err, len(form.Fields))
+	}
+}
+
+// Personio's home page counts only over HTTPS on the default port.
+func TestPersonioHomepageOtherSchemeOrPortIsUnread(t *testing.T) {
+	for _, home := range []string{
+		"ftp://www.personio.com/", "http://www.personio.com/", "https://www.personio.com:8443/",
+		"https://www.personio.com:443/", "https://user@www.personio.com/",
+	} {
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, home, http.StatusFound)
+		})
+		_, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: want the form unread, got %v", home, err)
+		}
+	}
+}
+
+// A hop within the career site is followed, and a later hop off it is still
+// never requested.
+func TestPersonioForbiddenHopAfterAllowedHopIsNotRequested(t *testing.T) {
+	requests := 0
+	forbidden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Write([]byte(personioPage(t, personioFormJSON)))
+	}))
+	defer forbidden.Close()
+	hops := 0
+	reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+		hops++
+		if r.URL.Path == "/job/42/apply" {
+			http.Redirect(w, r, "/job/42/apply/en", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, forbidden.URL+"/job/42/apply", http.StatusFound)
+	})
+	form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+	if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+		t.Errorf("want the form unread, got %v (%d fields)", err, len(form.Fields))
+	}
+	if hops != 2 {
+		t.Errorf("the hop within the career site should be followed, got %d requests", hops)
+	}
+	if requests != 0 {
+		t.Fatalf("the forbidden target received %d requests, want 0", requests)
+	}
+}
+
+// The guard is set on a copy: the reader's own client keeps its policy.
+func TestPersonioGuardLeavesTheReaderClientAlone(t *testing.T) {
+	reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
+	})
+	own := errors.New("the reader's own policy")
+	reader.client.CheckRedirect = func(*http.Request, []*http.Request) error { return own }
+	if _, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42"); errors.Is(err, own) {
+		t.Fatalf("the Personio read used the reader's own redirect policy: %v", err)
+	}
+	if reader.client.CheckRedirect == nil || reader.client.CheckRedirect(nil, nil) != own {
+		t.Fatal("the reader's client lost its own redirect policy")
+	}
+}
+
+func TestPersonioSiteIsTheRedirectBoundary(t *testing.T) {
+	reader := NewReader()
+	for link, want := range map[string]bool{
+		"https://acme.jobs.personio.de/job/42/apply":  true,
+		"https://Acme-GmbH.jobs.personio.com/job/1":   true,
+		"http://acme.jobs.personio.de/job/42/apply":   false,
+		"https://acme.jobs.personio.de:8443/job/42":   false,
+		"https://acme.jobs.personio.de:443/job/42":    false,
+		"https://user@acme.jobs.personio.de/job/42":   false,
+		"https://user:pw@acme.jobs.personio.de/":      false,
+		"https://acme.jobs.personio.de./job/42":       false,
+		"https://\u212Aatz.jobs.personio.de/job/42":   false, // Kelvin sign folds to "k"
+		"https://acme.jobs.person\u0130o.de/job/42":   false, // dotted capital I
+		"https://acme.jobs.pers\u043Enio.de/job/42":   false, // Cyrillic o
+		"https://www.personio.com/":                   false,
+		"https://acme.jobs.personio.de.evil.example/": false,
+		"http://127.0.0.1/job/42/apply":               false,
+	} {
+		parsed, err := url.Parse(link)
+		if err != nil {
+			t.Fatalf("%s: %v", link, err)
+		}
+		if got := reader.personioSite(parsed); got != want {
+			t.Errorf("personioSite(%s) = %v, want %v", link, got, want)
+		}
 	}
 }
 
@@ -264,6 +432,191 @@ func TestPersonioOptionsKeepTheirOrder(t *testing.T) {
 	for raw, want := range cases {
 		if got := strings.Join(personioOptions(json.RawMessage(raw)), "|"); got != want {
 			t.Errorf("personioOptions(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// Nine redirects within the career site are followed to the form; the tenth
+// hop is refused before it is requested.
+func TestPersonioRedirectCutoff(t *testing.T) {
+	for _, chain := range []int{9, 10} {
+		requests := map[string]int{}
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			requests[r.URL.Path]++
+			hop := 0
+			if r.URL.Path != "/job/42/apply" {
+				if _, err := fmt.Sscanf(r.URL.Path, "/r/%d", &hop); err != nil {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			if hop < chain {
+				http.Redirect(w, r, fmt.Sprintf("/r/%d", hop+1), http.StatusFound)
+				return
+			}
+			w.Write([]byte(personioPage(t, personioFormJSON)))
+		})
+		form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if requests["/r/9"] != 1 {
+			t.Errorf("chain of %d: the ninth hop should be requested once, got %d", chain, requests["/r/9"])
+		}
+		if chain == 9 {
+			if err != nil || len(form.Fields) == 0 {
+				t.Errorf("nine redirects within the site should reach the form, got %v (%d fields)", err, len(form.Fields))
+			}
+			continue
+		}
+		if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+			t.Errorf("a tenth redirect should leave the form unread, got %v (%d fields)", err, len(form.Fields))
+		}
+		if requests["/r/10"] != 0 {
+			t.Errorf("the tenth hop's target received %d requests, want 0", requests["/r/10"])
+		}
+	}
+}
+
+// A redirect whose Location is missing, empty or unparseable leaves the form
+// unread and is not followed anywhere.
+func TestPersonioRedirectWithoutAUsableLocationIsUnread(t *testing.T) {
+	for name, location := range map[string][]string{
+		"missing":    nil,
+		"empty":      {""},
+		"bad escape": {"https://acme.jobs.personio.de/job/%zz"},
+		"bad port":   {"https://acme.jobs.personio.de:port/job/42/apply"},
+	} {
+		requests := 0
+		reader := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			if location != nil {
+				w.Header()["Location"] = location
+			}
+			w.WriteHeader(http.StatusFound)
+			w.Write([]byte(personioPage(t, personioFormJSON)))
+		})
+		form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+			t.Errorf("%s: want the form unread, got %v (%d fields)", name, err, len(form.Fields))
+		}
+		if requests != 1 {
+			t.Errorf("%s: want only the first request, got %d", name, requests)
+		}
+	}
+}
+
+// Every status the client follows is judged the same way: Personio's home page
+// means the company is gone, and a forbidden host is never requested.
+func TestPersonioEveryFollowedStatusIsGuarded(t *testing.T) {
+	requests := 0
+	forbidden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Write([]byte(personioPage(t, personioFormJSON)))
+	}))
+	defer forbidden.Close()
+	statuses := []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect}
+	for _, status := range statuses {
+		home := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://www.personio.com/", status)
+		})
+		if _, err := home.Fetch(context.Background(), "https://gone-gmbh.jobs.personio.de/job/42"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%d to Personio's home page: want ErrNotFound, got %v", status, err)
+		}
+		away := personioReader(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, forbidden.URL+"/job/42/apply", status)
+		})
+		form, err := away.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+			t.Errorf("%d to a forbidden host: want the form unread, got %v (%d fields)", status, err, len(form.Fields))
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("the forbidden target received %d requests, want 0", requests)
+	}
+}
+
+// personioTransport answers for real hostnames inside the process and records
+// every request it is given, so the production boundary (no test origin) is
+// exercised without a request leaving the machine.
+type personioTransport struct {
+	page     string
+	answers  map[string]string // host+path to a Location, or "" for the form
+	requests []*url.URL
+}
+
+func (p *personioTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	p.requests = append(p.requests, request.URL)
+	response := &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: request}
+	location, ok := p.answers[request.URL.Host+request.URL.Path]
+	switch {
+	case ok && location != "":
+		response.StatusCode = http.StatusFound
+		response.Header.Set("Location", location)
+	case ok:
+		response.StatusCode = http.StatusOK
+		response.Body = io.NopCloser(strings.NewReader(p.page))
+	}
+	return response, nil
+}
+
+// Without a test origin, the guard judges each hop on its resolved URL: a hop
+// between two career sites is followed, relative Locations resolve against the
+// page, and neither Personio's home page nor another host is ever requested.
+func TestPersonioProductionRedirectBoundary(t *testing.T) {
+	const start = "acme.jobs.personio.de/job/42/apply"
+	cases := []struct {
+		name, location string
+		want           string // "form", "gone" or "unread"
+		reached        string // host+path that serves the form
+	}{
+		{"cross-host career site", "https://acme-gmbh.jobs.personio.com/job/42/apply", "form", "acme-gmbh.jobs.personio.com/job/42/apply"},
+		{"protocol-relative career site", "//acme-gmbh.jobs.personio.de/job/42/apply", "form", "acme-gmbh.jobs.personio.de/job/42/apply"},
+		{"path-relative", "apply/en", "form", "acme.jobs.personio.de/job/42/apply/en"},
+		{"root-relative", "/job/42/apply/en", "form", "acme.jobs.personio.de/job/42/apply/en"},
+		{"protocol-relative elsewhere", "//evil.example/x", "unread", "evil.example/x"},
+		{"protocol-relative home page", "//www.personio.com/", "gone", ""},
+		{"home page", "https://www.personio.com/", "gone", ""},
+		{"localised home page", "https://personio.de/de/", "gone", ""},
+		{"home page over http", "http://www.personio.de/", "unread", ""},
+	}
+	for _, c := range cases {
+		fake := &personioTransport{page: personioPage(t, personioFormJSON), answers: map[string]string{
+			start: c.location, "www.personio.com/": "", "personio.de/de/": "", "www.personio.de/": "",
+		}}
+		if c.reached != "" {
+			fake.answers[c.reached] = ""
+		}
+		reader := &Reader{client: &http.Client{Transport: fake}}
+		form, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42")
+		switch c.want {
+		case "form":
+			if err != nil || len(form.Fields) == 0 {
+				t.Errorf("%s: the form should be read, got %v (%d fields)", c.name, err, len(form.Fields))
+			}
+		case "gone":
+			if !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: want ErrNotFound, got %v", c.name, err)
+			}
+		default:
+			if err == nil || errors.Is(err, ErrNotFound) || len(form.Fields) != 0 {
+				t.Errorf("%s: want the form unread, got %v (%d fields)", c.name, err, len(form.Fields))
+			}
+		}
+		var seen []string
+		for _, requested := range fake.requests {
+			seen = append(seen, requested.Host+requested.Path)
+			switch strings.ToLower(requested.Hostname()) {
+			case "personio.com", "www.personio.com", "personio.de", "www.personio.de", "evil.example":
+				t.Errorf("%s: %s was requested", c.name, requested)
+			}
+			if requested.Scheme != "https" {
+				t.Errorf("%s: %s was requested without HTTPS", c.name, requested)
+			}
+		}
+		want := []string{start}
+		if c.want == "form" {
+			want = append(want, c.reached)
+		}
+		if strings.Join(seen, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: requested %v, want %v", c.name, seen, want)
 		}
 	}
 }

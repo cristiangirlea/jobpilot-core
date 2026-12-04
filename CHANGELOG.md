@@ -11,6 +11,7 @@ moves those lines under a new heading with the date and the deployed commit.
 
 - Matching: score with the extraction when `EXTRACTION_SCORING` is on, and show what it read on the job page and in `get_job` (#299)
 - CV: an unheaded introduction is read as the summary, overall years stay unknown unless the CV states them, and page numbers and a combined Education & Languages section no longer end up in education (#293)
+- ATS: the Personio reader checks each redirect before following it, and never requests a target off Personio's career sites (#203)
 
 ## 2026-12-02 (`8e40770`)
 
