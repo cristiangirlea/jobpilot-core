@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
 - Matching: an imported job is scored after a running re-score finishes, so it never saves a score from the profile, exclusions or filter that re-score replaced (#305)
 - CV: an unheaded introduction is read as the summary, overall years stay unknown unless the CV states them, and page numbers and a combined Education & Languages section no longer end up in education (#293)
 - ATS: the Personio reader checks each redirect before following it, and never requests a target off Personio's career sites (#203)
@@ -114,4 +116,5 @@ deployed commit.
 
 The first release this log records. Earlier history is in `git log`.
 
-[Unreleased]: https://github.com/cristiangirlea/jobpilot-core/commits/master
+[Unreleased]: https://github.com/cristiangirlea/jobpilot-core/compare/v0.1.0...master
+[0.1.0]: https://github.com/cristiangirlea/jobpilot-core/compare/4a35dd7...v0.1.0
