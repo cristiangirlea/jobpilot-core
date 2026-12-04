@@ -2,7 +2,7 @@
 
 JobPilot Core is a self-hosted job discovery, matching, application-writing, and application-tracking MVP. It discovers jobs from supported public APIs, stores each vacancy once in a shared catalog, evaluates that vacancy independently for every user, blocks applications to excluded employers, generates factual application materials without an LLM, and tracks the application lifecycle.
 
-This repository is a public copy of the project. It carries the project's commit history, with personal details replaced by invented ones; its issues and pull requests stayed in the private repository it is exported from, and numbers such as `#128` in the text and in commit messages refer to those. Names, employers and contact details in the test fixtures are invented, and the CV fixtures follow the layout of a real CV; the question labels and posting addresses in the form-reader tests were read from public job boards.
+Since 2026-12-04 this is the project's repository. Its earlier history was carried over from a previous repository with personal details replaced by invented ones; numbers such as `#128` in that history and in text written before that date refer to the previous repository's issues and pull requests. Names, employers and contact details in the test fixtures are invented, and the CV fixtures follow the layout of a real CV; the question labels and posting addresses in the form-reader tests were read from public job boards.
 
 This README is the canonical continuation document for the project. A future developer or Codex session should be able to read this file, inspect only the files named here, and resume work without rediscovering the architecture.
 
@@ -1318,7 +1318,7 @@ Both run as non-root numeric users with read-only root filesystems. An overlay s
 - an Ingress sending `/api` to `jobpilot-api` without stripping the prefix, and the rest to `jobpilot-web`;
 - the images, pinned by digest.
 
-This copy's workflow stops at building the images. The rest of this section describes how the private repository deploys: its workflow has two more jobs, `publish` and `infra bump PR`, and `scripts/infra-bump.sh` is the second one's script, tested here.
+This repository's workflow stops at building the images. The rest of this section describes the lab deploy the previous repository ran: its workflow had two more jobs, `publish` and `infra bump PR`, and `scripts/infra-bump.sh` is the second one's script, still tested here.
 
 The lab cluster's overlay lives in the infra repository (`apps/jobpilot`). For that single origin, the web image is built with `NEXT_PUBLIC_API_URL=/api`. CI renders `deploy/base` and validates it with kubeconform.
 
