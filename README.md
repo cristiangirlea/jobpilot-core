@@ -87,7 +87,7 @@ On first startup, Compose builds the API and web images, waits for PostgreSQL, a
 
 ### Staging on demand
 
-Before a release, try the exact commit in a throwaway copy with invented data:
+Before a deploy, try the exact commit in a throwaway copy with invented data:
 
 ```bash
 make staging-up REF=master    # or a branch on origin, pr/123, or a commit

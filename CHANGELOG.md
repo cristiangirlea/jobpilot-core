@@ -1,13 +1,12 @@
 # Changelog
 
-What each production release changed, newest first. A release is the commit the release
-script deployed; it is named by that commit, since releases are not tagged. Each line is a
-merged pull request.
+What each production release changed, newest first, in the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format, without groups. Each line is a
+merged pull request. A release is a `vX.Y.Z` tag with its section `## [X.Y.Z] - YYYY-MM-DD`
+(`AGENTS.md`, Working rules); releases before 2026-12-04 were not tagged and are named by the
+deployed commit.
 
-Every pull request that changes what the app does adds its line under **Unreleased**; a release
-moves those lines under a new heading with the date and the deployed commit.
-
-## Unreleased
+## [Unreleased]
 
 ## 2026-12-03 (`3e927ca`)
 
@@ -108,3 +107,5 @@ moves those lines under a new heading with the date and the deployed commit.
 ## 2026-10-15 (`c755941`)
 
 The first release this log records. Earlier history is in `git log`.
+
+[Unreleased]: https://github.com/cristiangirlea/jobpilot-core/commits/master
