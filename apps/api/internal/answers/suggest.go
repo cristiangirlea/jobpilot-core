@@ -23,8 +23,9 @@ type SkillSuggestion struct {
 // SuggestSkills lists the vocabulary minus what the user already has: first
 // what their CV mentions, then what the most postings ask for, then the rest
 // alphabetically. held are skill names as the user wrote them, fromCV are
-// vocabulary terms, and jobTexts are the postings to count demand in.
-func SuggestSkills(held, fromCV, jobTexts []string) []SkillSuggestion {
+// vocabulary terms, and jobs are the postings to count demand in, each as its
+// texts (title, description), read apart and counted once per posting.
+func SuggestSkills(held, fromCV []string, jobs [][]string) []SkillSuggestion {
 	has := map[string]bool{}
 	for _, name := range held {
 		has[technology.Canonical(name)] = true
@@ -34,8 +35,8 @@ func SuggestSkills(held, fromCV, jobTexts []string) []SkillSuggestion {
 		inCV[technology.Canonical(term)] = true
 	}
 	demand := map[string]int{}
-	for _, text := range jobTexts {
-		for _, term := range TechnologySignature(len(technology.Terms()), text) {
+	for _, texts := range jobs {
+		for _, term := range TechnologySignature(len(technology.Terms()), texts...) {
 			demand[term]++
 		}
 	}

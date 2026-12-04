@@ -51,6 +51,7 @@ type employer struct {
 	location string
 	posts    []*http.Request
 	parts    map[string]string
+	values   map[string][]string
 	files    map[string]string
 	agent    string
 	server   *httptest.Server
@@ -72,6 +73,7 @@ func newEmployer(t *testing.T) *employer {
 			return
 		}
 		e.parts, e.files = map[string]string{}, map[string]string{}
+		e.values = r.MultipartForm.Value
 		for name, values := range r.MultipartForm.Value {
 			e.parts[name] = values[0]
 		}
@@ -185,6 +187,127 @@ func TestInterviewAnswersMatchSentForm(t *testing.T) {
 	}
 }
 
+// languagesPage adds a "select all that apply" languages question to formPage,
+// as a multiple select or a group of checkboxes.
+func languagesPage(open, close string) string {
+	options := `<option value="501">English</option><option value="502">Romanian</option><option value="503">German</option>`
+	if !strings.HasPrefix(open, "<select") {
+		options = `<input type="checkbox" name="languages" value="English"><input type="checkbox" name="languages" value="Romanian"><input type="checkbox" name="languages" value="German">`
+	}
+	return strings.Replace(formPage, `<textarea name="cover_letter">`, open+options+close+`<textarea name="cover_letter">`, 1)
+}
+
+// withLanguage adds one more option, after German, to a multiple-select
+// languagesPage.
+func withLanguage(label string) string {
+	page := languagesPage(`<select name="languages" multiple>`, `</select>`)
+	return strings.Replace(page, `German</option>`, `German</option><option value="504">`+label+`</option>`, 1)
+}
+
+func languages(answer string) models.OutboxAnswer {
+	return models.OutboxAnswer{Field: "languages", Label: "Which languages do you speak?", Type: "multiselect", Answer: answer, Source: "profile"}
+}
+
+func TestSubmitSendsEachMultiSelectSelection(t *testing.T) {
+	for _, c := range []struct {
+		name, page, answer string
+		want               []string
+	}{
+		{name: "a multiple select", page: languagesPage(`<select name="languages" multiple>`, `</select>`), answer: "English, Romanian", want: []string{"501", "502"}},
+		{name: "a checkbox group", page: languagesPage(`<div>`, `</div>`), answer: "English, Romanian", want: []string{"English", "Romanian"}},
+		{name: "a single selection", page: languagesPage(`<select name="languages" multiple>`, `</select>`), answer: "German", want: []string{"503"}},
+		{name: "an option with a comma in it", page: withLanguage("English, fluent"), answer: "English, fluent", want: []string{"504"}},
+		{name: "an option with a comma in it and another", page: withLanguage("English, fluent"), answer: "German, English, fluent", want: []string{"503", "504"}},
+		{name: "a selection named twice", page: languagesPage(`<select name="languages" multiple>`, `</select>`), answer: "English, Romanian, english", want: []string{"501", "502"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEmployer(t)
+			e.page = c.page
+			before := 0
+			sub := submission(&before)
+			sub.Answers = append(sub.Answers, languages(c.answer))
+			if err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub); err != nil {
+				t.Fatalf("a multi-select answer the form offers should send: %v", err)
+			}
+			if got := e.values["languages"]; strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Fatalf("each selection is its own value under the field's name: got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A selection that is one option's label and another option's value names two
+// options: the entry is handed back and nothing reaches the employer.
+func TestSubmitHandsBackALabelThatIsAnotherOptionsValue(t *testing.T) {
+	e := newEmployer(t)
+	e.page = withLanguage("501")
+	before := 0
+	sub := submission(&before)
+	sub.Answers = append(sub.Answers, languages("German, 501"))
+	err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub)
+	var hand HandBack
+	if !errors.As(err, &hand) || e.posted() != 0 {
+		t.Fatalf("an ambiguous selection should be handed back unsent, got %v and %d posts", err, e.posted())
+	}
+}
+
+// A blank multi-select answer is not sent (models.SendsFormValue): an optional
+// question is left empty, and one the form requires is handed back by the
+// form's own required check.
+func TestSubmitLeavesABlankMultiSelectAnswer(t *testing.T) {
+	for _, answer := range []string{"", "  "} {
+		e := newEmployer(t)
+		e.page = languagesPage(`<select name="languages" multiple>`, `</select>`)
+		before := 0
+		sub := submission(&before)
+		sub.Answers = append(sub.Answers, languages(answer))
+		if err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub); err != nil {
+			t.Fatalf("an optional blank multi-select answer %q should be skipped: %v", answer, err)
+		}
+		if got, sent := e.values["languages"]; sent {
+			t.Fatalf("an optional blank multi-select answer %q should send nothing, got %q", answer, got)
+		}
+
+		e = newEmployer(t)
+		e.page = languagesPage(`<select name="languages" multiple required>`, `</select>`)
+		before = 0
+		sub = submission(&before)
+		required := languages(answer)
+		required.Required = true
+		sub.Answers = append(sub.Answers, required)
+		err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub)
+		var hand HandBack
+		if !errors.As(err, &hand) || !strings.Contains(err.Error(), `"languages"`) || e.posted() != 0 {
+			t.Fatalf("a required blank multi-select answer %q should be handed back unsent, got %v and %d posts", answer, err, e.posted())
+		}
+	}
+}
+
+// Answers that are not multi-selects post exactly the one value they did
+// before: commas in free text are kept and a single select sends one id.
+func TestSubmitSendsOtherAnswersWhole(t *testing.T) {
+	e := newEmployer(t)
+	e.page = strings.Replace(formPage, `<textarea name="cover_letter">`, `<input name="city"><textarea name="notes"></textarea><textarea name="cover_letter">`, 1)
+	before := 0
+	sub := submission(&before)
+	sub.Answers = append(sub.Answers,
+		models.OutboxAnswer{Field: "city", Label: "City", Type: "text", Answer: "Bucharest, Romania", Source: "profile"},
+		models.OutboxAnswer{Field: "notes", Label: "Notes", Type: "textarea", Answer: "Go, SQL, and Kubernetes", Source: "profile"},
+	)
+	if err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub); err != nil {
+		t.Fatalf("plain answers should send: %v", err)
+	}
+	for field, want := range map[string][]string{
+		"city":       {"Bucharest, Romania"},
+		"notes":      {"Go, SQL, and Kubernetes"},
+		"question_9": {"902"},
+	} {
+		if got := e.values[field]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("field %s: got %q, want %q", field, got, want)
+		}
+	}
+}
+
 func TestSubmitHandsBackWhatItMayNotOrCannotFill(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -198,6 +321,23 @@ func TestSubmitHandsBackWhatItMayNotOrCannotFill(t *testing.T) {
 		{name: "a script-built form", page: `<html><body><div id="app"></div><script src="/app.js"></script></body></html>`, wantIn: "not a plain web form"},
 		{name: "a question the form no longer has", page: strings.Replace(formPage, `name="email"`, `name="email_address"`, 1), wantIn: `"Email"`},
 		{name: "an answer the select does not offer", edit: func(s *Submission) { s.Answers[2].Answer = "Maybe" }, wantIn: "as a choice"},
+		{name: "a multi-select answer with a selection the form does not offer", page: languagesPage(`<select name="languages" multiple>`, `</select>`), edit: func(s *Submission) {
+			s.Answers = append(s.Answers, languages("English, Klingon"))
+		}, wantIn: "as a choice"},
+		{name: "a multi-select answer the form's options read two ways", page: withLanguage("English, Romanian"), edit: func(s *Submission) {
+			s.Answers = append(s.Answers, languages("English, Romanian"))
+		}, wantIn: "as a choice"},
+		{name: "several selections for a radio group", page: strings.Replace(formPage, `<textarea name="cover_letter">`, `<input type="radio" name="languages" value="English"><input type="radio" name="languages" value="Romanian"><textarea name="cover_letter">`, 1), edit: func(s *Submission) {
+			s.Answers = append(s.Answers, languages("English, Romanian"))
+		}, wantIn: "as a choice"},
+		{name: "several selections in an answer that is not a multi-select", page: languagesPage(`<div>`, `</div>`), edit: func(s *Submission) {
+			answer := languages("English, Romanian")
+			answer.Type = "select"
+			s.Answers = append(s.Answers, answer)
+		}, wantIn: "as a choice"},
+		{name: "several selections for a single-choice select", page: languagesPage(`<select name="languages">`, `</select>`), edit: func(s *Submission) {
+			s.Answers = append(s.Answers, languages("English, Romanian"))
+		}, wantIn: "as a choice"},
 		{name: "a required field the entry does not carry", page: strings.Replace(formPage, `<textarea name="cover_letter">`, `<input name="phone" required><textarea name="cover_letter">`, 1), wantIn: `"phone"`},
 		{name: "a form posting to another site", page: strings.Replace(formPage, `action="/fakeco/jobs/1/applications"`, `action="https://elsewhere.example/collect"`, 1), wantIn: "another site"},
 		{name: "no CV to attach", edit: func(s *Submission) { s.CV = nil }, wantIn: "CV"},

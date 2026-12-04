@@ -21,6 +21,24 @@ import (
 // ("熟悉go和python") is still found.
 func splitWords(s string) []string {
 	var out []string
+	eachWord(s, func(start, end int) { out = append(out, s[start:end]) })
+	return out
+}
+
+// eachWord calls f with the byte span of each word of s, as splitWords reads
+// them. A word's trailing dots are dropped, which are a sentence's full stop
+// or an ellipsis: "aws." at the end of a sentence is the word "aws". Dots
+// inside a word stay, as in "node.js", and so do leading ones, because ".NET"
+// is a name and "net" is a word postings use for pay.
+func eachWord(s string, f func(start, end int)) {
+	word := func(start, end int) {
+		for end > start && s[end-1] == '.' {
+			end--
+		}
+		if end > start {
+			f(start, end)
+		}
+	}
 	start := -1
 	for i := 0; i < len(s); {
 		c, size := s[i], 1
@@ -35,26 +53,14 @@ func splitWords(s string) []string {
 		if inWord && start < 0 {
 			start = i
 		} else if !inWord && start >= 0 {
-			out = appendWord(out, s[start:i])
+			word(start, i)
 			start = -1
 		}
 		i += size
 	}
 	if start >= 0 {
-		out = appendWord(out, s[start:])
+		word(start, len(s))
 	}
-	return out
-}
-
-// appendWord drops the dots a word ends with, which are a sentence's full stop
-// or an ellipsis: "aws." at the end of a sentence is the word "aws". Dots
-// inside a word stay, as in "node.js", and so do leading ones, because ".NET"
-// is a name and "net" is a word postings use for pay.
-func appendWord(out []string, word string) []string {
-	if word = strings.TrimRight(word, "."); word != "" {
-		out = append(out, word)
-	}
-	return out
 }
 
 func Evaluate(profile models.Profile, blacklist []models.BlacklistEntry, filter *models.FilterPreset, job models.JobInput, now time.Time) models.Evaluation {
@@ -225,12 +231,13 @@ func applyHardFilters(e *models.Evaluation, f models.FilterPreset, j models.JobI
 	if equalFoldAny(j.Industry, f.ExcludedIndustries) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Industry is excluded")
 	}
-	jobText := j.Title + " " + j.Description
-	if len(f.IncludedTechnologies) > 0 && !anyTechnology(j, f.IncludedTechnologies) {
+	fields := &postingFields{texts: [2]string{j.Title, j.Description}}
+	if len(f.IncludedTechnologies) > 0 && !anyTechnology(fields, f.IncludedTechnologies) {
 		e.RejectionReasons = appendUnique(e.RejectionReasons, "Job does not mention any required technology: "+strings.Join(f.IncludedTechnologies, ", "))
 	}
 	for _, technology := range f.ExcludedTechnologies {
-		if containsPhrase(jobText, technology) && mentionsTechnology(technology, j.Title, j.Description) {
+		// Title and description are read apart, so no phrase starts in one and ends in the other.
+		if fields.names(technology, containsPhrase) {
 			e.RejectionReasons = appendUnique(e.RejectionReasons, "Job mentions an excluded technology: "+technology)
 		}
 	}
@@ -484,10 +491,44 @@ func containsPhrase(text, phrase string) bool {
 	phrase = strings.Join(splitWords(strings.ToLower(phrase)), " ")
 	return phrase != "" && strings.Contains(phraseText(text), " "+phrase+" ")
 }
-func anyTechnology(j models.JobInput, list []string) bool {
-	text := j.Title + " " + j.Description
+
+// postingFields reads a posting's title and description apart, each through
+// the vocabulary at most once.
+type postingFields struct {
+	texts  [2]string
+	counts [2]map[string]int
+}
+
+// names reports whether one field names a technology: found by contains and
+// read as the technology by the vocabulary in that same field, or, for a
+// technology the vocabulary knows, counted there under any of its spellings
+// ("Golang" for Go).
+func (p *postingFields) names(technologyName string, contains func(string, string) bool) bool {
+	key := technology.Canonical(technologyName)
+	everyday, known := technology.HasEverydayUses(key), technology.Name(key) != ""
+	for i, text := range p.texts {
+		// The literal check as mentionsTechnology does it, from the same counts.
+		if contains(text, technologyName) && (!everyday || p.counted(i, key)) {
+			return true
+		}
+		if known && p.counted(i, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *postingFields) counted(i int, key string) bool {
+	if p.counts[i] == nil {
+		p.counts[i] = technology.Mentions(p.texts[i])
+	}
+	return p.counts[i][key] > 0
+}
+
+func anyTechnology(p *postingFields, list []string) bool {
+	anyOne := func(text, x string) bool { return anyContains(text, []string{x}) }
 	for _, x := range list {
-		if anyContains(text, []string{x}) && mentionsTechnology(x, j.Title, j.Description) {
+		if p.names(x, anyOne) {
 			return true
 		}
 	}

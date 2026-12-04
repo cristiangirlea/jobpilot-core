@@ -11,7 +11,7 @@ import (
 	"jobpilot/core/api/internal/store"
 )
 
-// saveRunMatch scores one job of a run. With shadow scoring, a known job is read and saved under the matching lock, so this write and the one made when an answer is stored cannot overwrite each other's newer shadow.
+// saveRunMatch scores one job of a run. With shadow scoring (or scoring with the extraction), a known job is read and saved under the matching lock, so this write and the one made when an answer is stored cannot overwrite each other's newer shadow.
 func (s *Service) saveRunMatch(ctx context.Context, userID, filterID string, profile models.Profile, blacklist []models.BlacklistEntry, filter *models.FilterPreset, job models.Job, duplicate bool) (models.Evaluation, error) {
 	now := time.Now()
 	evaluation := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
@@ -23,6 +23,8 @@ func (s *Service) saveRunMatch(ctx context.Context, userID, filterID string, pro
 			return evaluation, err
 		}
 		item.Shadow = matching.Shadow(profile, blacklist, filter, job.JobInput, evaluation, answers[job.ID], now)
+		evaluation = matching.Visible(evaluation, item.Shadow, s.UseExtraction)
+		item.Evaluation = evaluation
 	}
 	_, err := s.Store.SaveJobEvaluation(ctx, userID, filterID, item)
 	return evaluation, err
@@ -36,7 +38,7 @@ func (s *Service) CurrentExtractions(ctx context.Context, jobIDs ...string) (map
 	return s.Store.CurrentExtractions(ctx, s.ExtractionModel, extraction.PromptVersion, jobIDs)
 }
 
-// RescoreShadow refreshes comparisons after an answer is stored without changing the visible match.
+// RescoreShadow refreshes comparisons after an answer is stored. The visible match changes only when scoring uses the extraction.
 func (s *Service) RescoreShadow(ctx context.Context, jobID string) error {
 	if s == nil || !s.ShadowScoring {
 		return nil
@@ -81,7 +83,17 @@ func (s *Service) rescoreShadow(ctx context.Context, jobID string, lock func(use
 			now := time.Now()
 			rules := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
 			shadow := matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[jobID], now)
-			return s.Store.SaveShadowEvaluation(ctx, userID, jobID, shadow)
+			if !s.UseExtraction {
+				return s.Store.SaveShadowEvaluation(ctx, userID, jobID, shadow)
+			}
+			filterID := ""
+			if filter != nil {
+				filterID = filter.ID
+			}
+			_, err = s.Store.SaveJobEvaluation(ctx, userID, filterID, store.JobEvaluation{
+				JobID: jobID, Evaluation: matching.Visible(rules, shadow, true), Shadow: shadow,
+			})
+			return err
 		}()
 		if err != nil {
 			failures = append(failures, err)

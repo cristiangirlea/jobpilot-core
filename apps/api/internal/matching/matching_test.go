@@ -57,6 +57,73 @@ func TestScoreSkillsSkipTheClusterNode(t *testing.T) {
 	}
 }
 
+// The filters joined title and description with a space, so a phrase could
+// start at the end of the title and finish at the start of the description.
+func TestTechnologyFiltersDoNotReadAPhraseAcrossFields(t *testing.T) {
+	split := models.JobInput{Title: "Engineer for GitHub", Description: "Actions improve delivery. Temporal Cloud planning follows."}
+	whole := models.JobInput{Title: "Engineer", Description: "We run GitHub Actions."}
+	included := &models.FilterPreset{IncludedTechnologies: []string{"GitHub Actions"}}
+	if got := Evaluate(sampleProfile(), nil, included, split, time.Now()); !got.Rejected {
+		t.Error("a phrase split across title and description is not mentioned, so the included filter rejects")
+	}
+	if got := Evaluate(sampleProfile(), nil, included, whole, time.Now()); got.Rejected {
+		t.Errorf("a phrase inside one field is mentioned: %v", got.RejectionReasons)
+	}
+	excluded := &models.FilterPreset{ExcludedTechnologies: []string{"GitHub Actions"}}
+	if got := Evaluate(sampleProfile(), nil, excluded, split, time.Now()); got.Rejected {
+		t.Errorf("a phrase split across title and description does not trigger an exclusion: %v", got.RejectionReasons)
+	}
+	if got := Evaluate(sampleProfile(), nil, excluded, whole, time.Now()); !got.Rejected {
+		t.Error("a phrase inside one field triggers the exclusion")
+	}
+	// The same for a technology outside the vocabulary.
+	custom := models.JobInput{Title: "Senior Temporal", Description: "Cloud migrations."}
+	if got := Evaluate(sampleProfile(), nil, &models.FilterPreset{ExcludedTechnologies: []string{"Temporal Cloud"}}, custom, time.Now()); got.Rejected {
+		t.Errorf("an unknown phrase split across fields does not trigger an exclusion: %v", got.RejectionReasons)
+	}
+	// The phrase and the vocabulary must agree in one field: a cluster's node in
+	// the title and a worker node in the description do not add up to an excluded Node.
+	node := &models.FilterPreset{ExcludedTechnologies: []string{"Node"}}
+	mixed := models.JobInput{Title: "Cluster node engineer", Description: "Debug every worker node."}
+	if got := Evaluate(sampleProfile(), nil, node, mixed, time.Now()); got.Rejected {
+		t.Errorf("no single field names Node, yet the exclusion rejected: %v", got.RejectionReasons)
+	}
+	// Node and Node.js are one technology, so a description naming Node.js names an excluded Node.
+	if got := Evaluate(sampleProfile(), nil, node, models.JobInput{Title: "Cluster node engineer", Description: "We build with Node.js."}, time.Now()); !got.Rejected {
+		t.Error("Node.js in the description is the excluded Node")
+	}
+	if got := Evaluate(sampleProfile(), nil, node, models.JobInput{Title: "Engineer", Description: "React and Node services."}, time.Now()); !got.Rejected {
+		t.Error("a field naming Node triggers the exclusion")
+	}
+}
+
+// A filter naming a technology by one spelling missed postings that use another:
+// excluding Go let "Golang" through, including Golang rejected "Go".
+func TestTechnologyFiltersJoinASpellingAndItsAlias(t *testing.T) {
+	golang := models.JobInput{Title: "Senior Golang Engineer", Description: "Backend services."}
+	goTitle := models.JobInput{Title: "Senior Go Engineer", Description: "Backend services."}
+	sales := models.JobInput{Title: "Account Executive", Description: "Own the go-to-market strategy."}
+	for _, c := range []struct {
+		name   string
+		filter models.FilterPreset
+		job    models.JobInput
+		reject bool
+	}{
+		{"exclude Go, posting says Golang", models.FilterPreset{ExcludedTechnologies: []string{"Go"}}, golang, true},
+		{"exclude Golang, posting says Go", models.FilterPreset{ExcludedTechnologies: []string{"Golang"}}, goTitle, true},
+		{"include Golang, posting says Go", models.FilterPreset{IncludedTechnologies: []string{"Golang"}}, goTitle, false},
+		{"include Go, posting says Golang", models.FilterPreset{IncludedTechnologies: []string{"Go"}}, golang, false},
+		{"include Node, posting says NodeJS", models.FilterPreset{IncludedTechnologies: []string{"Node"}}, models.JobInput{Title: "NodeJS developer"}, false},
+		{"exclude Go, posting only says go-to-market", models.FilterPreset{ExcludedTechnologies: []string{"Go"}}, sales, false},
+		{"include Golang, posting only says go-to-market", models.FilterPreset{IncludedTechnologies: []string{"Golang"}}, sales, true},
+	} {
+		filter := c.filter
+		if got := Evaluate(sampleProfile(), nil, &filter, c.job, time.Now()); got.Rejected != c.reject {
+			t.Errorf("%s: rejected %v (%v), want %v", c.name, got.Rejected, got.RejectionReasons, c.reject)
+		}
+	}
+}
+
 func sampleProfile() models.Profile {
 	return models.Profile{DesiredTitles: []string{"Backend Engineer"}, Seniorities: []string{"senior"}, WorkPreference: []string{"remote"}, SalaryExpectation: 90000, Experiences: []models.WorkExperience{{Company: "Acme Inc.", Current: true}}, Skills: []models.Skill{{Name: "Go"}, {Name: "PostgreSQL"}}}
 }

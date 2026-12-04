@@ -5,6 +5,7 @@ import {useEffect,useState} from "react";
 import {JobDescription} from "@/components/JobDescription";
 import {OpenApplyButton} from "@/components/OpenApplyButton";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
+import {JobRequirements} from "@/components/JobRequirements";
 import {Shell} from "@/components/Shell";
 import {CopyButton,ErrorMessage,Header,Notice,Score} from "@/components/UI";
 import {api,jobHref} from "@/lib/api";
@@ -52,6 +53,7 @@ export default function JobDetail(){
       </div>
       <aside className="space-y-5">
         <section className="card"><h2 className="font-semibold">Skill evidence</h2><p className="mt-3 text-xs font-bold uppercase tracking-wider text-emerald-700">Matched</p><div className="mt-2 flex flex-wrap gap-1">{match.matched_skills.length?match.matched_skills.map(x=><span className="rounded-full bg-emerald-50 px-2 py-1 text-xs text-emerald-800" key={x}>{x}</span>):<span className="muted">No explicit matches</span>}</div><p className="mt-4 text-xs font-bold uppercase tracking-wider text-amber-700">Missing</p><div className="mt-2 flex flex-wrap gap-1">{match.missing_skills.length?match.missing_skills.map(x=><span className="rounded-full bg-amber-50 px-2 py-1 text-xs text-amber-800" key={x}>{x}</span>):<span className="muted">None identified</span>}</div></section>
+        <JobRequirements extraction={data.extraction}/>
         <section className="card"><h2 className="font-semibold">Red flags</h2><ul className="mt-2 space-y-2 text-sm text-ink/65">{match.red_flags.length?match.red_flags.map(x=><li key={x}>• {x}</li>):<li>No automated red flags.</li>}</ul></section>
         {!match.rejected&&!job.closed_at&&<section className="card"><h2 className="font-semibold">Move this role forward</h2><p className="muted mt-1">Preparing an application assembles the CV, cover letter and every question on the employer's form, then holds it in the outbox for you to review. Nothing is sent.</p><div className="mt-4 grid gap-2"><button className="btn-primary" disabled={!!busy} onClick={prepare}>{busy==="prepare"?"Preparing…":"Prepare application"}</button><button className="btn" disabled={!!busy} onClick={generate}>{busy==="generate"?"Writing…":"Generate application text"}</button><button className="btn-secondary" disabled={!!busy} onClick={createApplication}>{busy==="application"?"Creating…":"Create application record"}</button></div></section>}
       </aside>

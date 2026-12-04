@@ -42,6 +42,17 @@ test("base parse warnings remain visible",()=>{
   assert.match(detail({id:"base",kind:"base",filename:"synthetic.pdf",parsed:{warnings:["Email not found."]}}),/Email not found\./);
 });
 
+test("a base parse shows stated years, and unknown years as not found",()=>{
+  const years=parsed=>{
+    const html=detail({id:"base",kind:"base",filename:"synthetic.pdf",parsed:{warnings:[],...parsed}});
+    return html.match(/Years<\/dt><dd[^>]*>([^<]*)<\/dd>/)?.[1];
+  };
+  assert.equal(years({years_experience:13}),"13");
+  assert.equal(years({years_experience:null}),"not found");
+  // Parses stored before null meant unknown used zero for it.
+  assert.equal(years({years_experience:0}),"not found");
+});
+
 test("tailored review identifies the backup model's summary",()=>{
   const html=detail({id:"synthetic",kind:"tailored",filename:"synthetic.pdf",parsed:{
     tailored:{summary:"I build Go services.",summary_source:"ai_backup"},

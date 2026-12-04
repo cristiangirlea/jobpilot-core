@@ -69,8 +69,8 @@ func (s *Server) extractionSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Scoring = "off"
-	if s.ExtractionScoring == "shadow" {
-		out.Scoring = "shadow"
+	if s.comparesExtractions() {
+		out.Scoring = s.ExtractionScoring
 	}
 	write(w, 200, out)
 }
@@ -158,7 +158,7 @@ func (s *Server) saveExtraction(w http.ResponseWriter, r *http.Request) {
 
 // rescoreShadow runs after the answer is stored and never fails or delays the request: an account's matching lock can be held for minutes.
 func (s *Server) rescoreShadow(jobID string) {
-	if s.ExtractionScoring != "shadow" || s.Discovery == nil {
+	if !s.comparesExtractions() || s.Discovery == nil {
 		return
 	}
 	s.background.Add(1)

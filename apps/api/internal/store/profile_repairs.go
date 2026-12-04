@@ -176,9 +176,9 @@ func repairCandidate(before ProfileSnapshot, source models.CVDocument) (ProfileS
 			found = true
 		}
 	}
-	// Zero means the parser found no overall years, so the profile's value stays.
-	if parsed.YearsExperience > 0 {
-		p.YearsExperience = parsed.YearsExperience
+	// Unknown or zero overall years leave the profile's value as it is.
+	if parsed.YearsExperience != nil && *parsed.YearsExperience > 0 {
+		p.YearsExperience = *parsed.YearsExperience
 		found = true
 	}
 	if len(parsed.Certifications) > 0 {

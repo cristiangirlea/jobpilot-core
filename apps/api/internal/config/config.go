@@ -80,9 +80,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("EXTRACTION_MODEL must be at most 200 characters and contain no control characters")
 	}
 	switch c.ExtractionScoring {
-	case "", "off", "shadow":
+	case "", "off", "shadow", "on":
 	default:
-		return fmt.Errorf("EXTRACTION_SCORING must be off or shadow")
+		return fmt.Errorf("EXTRACTION_SCORING must be off, shadow or on")
 	}
 	switch c.UserAgentTokens {
 	case "off", "read", "write":

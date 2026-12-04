@@ -77,6 +77,12 @@ import (
 //	   filter presets carry history_mode, history_lookback and history_since, which POST
 //	   and PUT honour, and PUT keeps the stored values when they are absent.
 //	16: backup-generated drafts carry ai_backup and require the same approval as ai.
+//	17: job lists take applied=only or applied=hide (422 otherwise): only or
+//	   without the jobs applied to, here or in history inside the lookback;
+//	   jobs in lists and on their pages carry applied_here when an
+//	   application here counts as made.
+//	18: a newly parsed CV reports years_experience as null when it states no
+//	   overall years, never a technology's years or zero, and warns about it.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -86,7 +92,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 16
+const Contract = 18
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -116,12 +122,14 @@ type Server struct {
 	FrontendURL string
 	// ExtractionModel is empty when posting extraction is off.
 	ExtractionModel string
-	// ExtractionScoring is shadow or empty.
+	// ExtractionScoring is shadow, on or empty.
 	ExtractionScoring string
 	// rescoreTimeout replaces the one minute a re-score may take, in tests.
 	rescoreTimeout time.Duration
 	// pendingJobs replaces the store's pending list in tests.
 	pendingJobs func(ctx context.Context, model, promptVersion string, limit int) ([]models.PendingExtraction, error)
+	// extractionShown replaces reading the extraction a match was scored with, in tests.
+	extractionShown func(ctx context.Context, userID, jobID string) (*models.Extraction, error)
 	// extractionCounts replaces the store's summary in tests.
 	extractionCounts func(ctx context.Context, userID, model, promptVersion string) (models.ExtractionSummary, error)
 	// Google is nil unless sign-in with Google is configured. GoogleSignup
@@ -742,9 +750,9 @@ func (s *Server) rescore(ctx context.Context, uid string) error {
 	err = onEveryCore(ctx, len(jobs), func(i int) {
 		job := jobs[i].Job
 		rules := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
+		shadow := matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now)
 		evaluations[i] = store.JobEvaluation{
-			JobID: job.ID, Evaluation: rules,
-			Shadow: matching.Shadow(profile, blacklist, filter, job.JobInput, rules, answers[job.ID], now),
+			JobID: job.ID, Evaluation: matching.Visible(rules, shadow, s.ExtractionScoring == "on"), Shadow: shadow,
 		}
 	})
 	if err != nil {
@@ -802,20 +810,33 @@ func (s *Server) importJob(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	uid := auth.UserID(ctx)
-	p, e := s.Store.Profile(ctx, uid)
+	jobID, e := s.scoreImport(ctx, uid, x)
 	if e != nil {
 		internal(w, e)
 		return
 	}
-	black, e := s.Store.Blacklist(ctx, uid)
-	if e != nil {
-		internal(w, e)
-		return
+	// Read back, so the answer carries the application-history rule and the
+	// links a rejection withholds, as every later read of this job will.
+	saved, e := s.Store.Job(ctx, uid, jobID)
+	respondCreated(w, saved, e)
+}
+
+// scoreImport saves the user's match for an imported job. It reads the inputs
+// under the account's matching lock, so a re-score running meanwhile cannot be
+// overwritten with an evaluation built from what it replaced.
+func (s *Server) scoreImport(ctx context.Context, uid string, x models.JobInput) (string, error) {
+	defer s.Discovery.LockMatching(uid)()
+	p, err := s.Store.Profile(ctx, uid)
+	if err != nil {
+		return "", err
 	}
-	filter, e := s.Store.ActiveFilter(ctx, uid)
-	if e != nil {
-		internal(w, e)
-		return
+	black, err := s.Store.Blacklist(ctx, uid)
+	if err != nil {
+		return "", err
+	}
+	filter, err := s.Store.ActiveFilter(ctx, uid)
+	if err != nil {
+		return "", err
 	}
 	now := time.Now()
 	evaluation := matching.Evaluate(p, black, filter, x, now)
@@ -824,36 +845,27 @@ func (s *Server) importJob(w http.ResponseWriter, r *http.Request) {
 		fid = filter.ID
 	}
 	fingerprint := discovery.Fingerprint(x)
-	job, getErr := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
-	found := getErr == nil
-	if errors.Is(getErr, pgx.ErrNoRows) {
-		job, getErr = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
+	job, err := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
+	found := err == nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		job, err = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
 	}
-	if getErr != nil {
-		internal(w, getErr)
-		return
+	if err != nil {
+		return "", err
 	}
 	item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
-	getErr = func() error {
-		if found && s.ExtractionScoring == "shadow" {
-			defer s.Discovery.LockMatching(uid)()
-			answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
-			if err != nil {
-				return err
-			}
-			item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
+	if found && s.comparesExtractions() {
+		answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
+		if err != nil {
+			return "", err
 		}
-		_, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item)
-		return err
-	}()
-	if getErr != nil {
-		internal(w, getErr)
-		return
+		item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
+		item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
 	}
-	// Read back, so the answer carries the application-history rule and the
-	// links a rejection withholds, as every later read of this job will.
-	saved, getErr := s.Store.Job(ctx, uid, job.ID)
-	respondCreated(w, saved, getErr)
+	if _, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item); err != nil {
+		return "", err
+	}
+	return job.ID, nil
 }
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	s.respondJobs(w, r, "")
@@ -878,7 +890,7 @@ func (s *Server) respondJobs(w http.ResponseWriter, r *http.Request, fixedState 
 }
 
 // jobQuery reads a job list's optional parameters: state, min_score, open, q,
-// fields=summary, limit and offset. Without any, the list is whole, as it was
+// applied, fields=summary, limit and offset. Without any, the list is whole, as it was
 // before they existed. A listing of every job was 14.4 MB on a full account,
 // most of it descriptions, so a client that pages should also ask for the
 // summary and fetch one job for its text.
@@ -935,6 +947,11 @@ func jobQuery(r *http.Request, fixedState string) (store.JobQuery, string) {
 	default:
 		return q, "open must be true or false."
 	}
+	switch q.Applied = values.Get("applied"); q.Applied {
+	case "", "only", "hide":
+	default:
+		return q, "applied must be only or hide, or left out for every job."
+	}
 	return q, ""
 }
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
@@ -944,7 +961,38 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		x.Reported, e = s.Store.HasReported(ctx, uid, x.Job.ID)
 	}
+	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
+		shown := s.extractionShown
+		if shown == nil {
+			shown = s.shownExtraction
+		}
+		var err error
+		// The extraction only explains the score, so the job is served without it when it cannot be read.
+		if x.Extraction, err = shown(ctx, uid, x.Job.ID); err != nil {
+			slog.Error("read the extraction a match was scored with", "job_id", x.Job.ID, "error", err)
+			x.Extraction = nil
+		}
+	}
 	respond(w, x, e)
+}
+
+// shownExtraction is the job's current answer when the user's match was scored with it.
+func (s *Server) shownExtraction(ctx context.Context, uid, jobID string) (*models.Extraction, error) {
+	shown, err := s.Store.ShownExtraction(ctx, uid, jobID)
+	if err != nil || shown == nil {
+		return nil, err
+	}
+	answers, err := s.Discovery.CurrentExtractions(ctx, jobID)
+	a := answers[jobID]
+	if err == nil && a.Status == "ok" && a.ID == shown.ExtractionID && a.TextHash == shown.TextHash && a.CreatedAt.Equal(shown.AnsweredAt) {
+		return a.Extraction, nil
+	}
+	return nil, err
+}
+
+// comparesExtractions is true when scoring evaluates jobs with their current extraction, to compare or to show.
+func (s *Server) comparesExtractions() bool {
+	return s.ExtractionScoring == "shadow" || s.ExtractionScoring == "on"
 }
 func (s *Server) listMatches(w http.ResponseWriter, r *http.Request) {
 	s.respondJobs(w, r, "accepted")

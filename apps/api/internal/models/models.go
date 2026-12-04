@@ -183,6 +183,9 @@ type Job struct {
 	// attribution, never served with the job: only the outbound endpoint
 	// returns it, as the place to apply.
 	PartnerApplyURL string `json:"-"`
+	// AppliedHere is set on a job list or page when this user's application
+	// to this job here counts as made.
+	AppliedHere bool `json:"applied_here,omitempty"`
 }
 
 // ApplyTarget is where a person applies: the partner link, else the
@@ -217,6 +220,9 @@ type JobWithMatch struct {
 	// Reported is set on one job's detail when this user reported the posting
 	// as no longer available.
 	Reported bool `json:"reported,omitempty"`
+	// Extraction is set on one job's detail when the score used the model's
+	// reading of the posting; its entries quote the employer's text.
+	Extraction *Extraction `json:"extraction,omitempty"`
 }
 
 type Application struct {

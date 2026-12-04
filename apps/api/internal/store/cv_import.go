@@ -77,8 +77,8 @@ func (s *Store) ImportCV(ctx context.Context, uid, id string, body CVImportReque
 	assign("portfolio", parsed.Portfolio, &profile.Portfolio)
 	assign("current_title", parsed.CurrentTitle, &profile.CurrentTitle)
 	assign("summary", parsed.Summary, &profile.Summary)
-	if include("years_experience") && parsed.YearsExperience > 0 {
-		profile.YearsExperience = parsed.YearsExperience
+	if include("years_experience") && parsed.YearsExperience != nil && *parsed.YearsExperience > 0 {
+		profile.YearsExperience = *parsed.YearsExperience
 		response.ImportedFields = append(response.ImportedFields, "years_experience")
 	}
 	if include("languages") && len(parsed.Languages) > 0 {

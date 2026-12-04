@@ -113,3 +113,11 @@ is one per clone, shared by every worktree: check `make staging-status` before `
 - Secrets (`JWT_SECRET`, tokens, database passwords beyond Compose's dev ones) are never read,
   printed or committed.
 - Small diffs: don't restyle what you didn't change. Not sure? Ask, with one proposal.
+- **Changelog and releases.** `CHANGELOG.md` follows Keep a Changelog, without groups. A change
+  users get has its line under `## [Unreleased]`, added in one Markdown-only changelog PR after the
+  code PRs merge (one per batch; CI-, test- and internal-docs-only changes skip it). A release, only
+  when the owner asks, is a prep PR that moves those lines under `## [X.Y.Z] - YYYY-MM-DD`, leaves
+  Unreleased empty, updates the compare links and every place naming the version, and says "Part
+  of #N", never a closing keyword; after it merges with CI green, the owner tags `vX.Y.Z` on that
+  merge commit and the GitHub release notes are that section. The deploy stays the owner's merge of
+  infra's bump PR. A line reads `- Area: what changed (#N)`.

@@ -373,3 +373,55 @@ func TestExtractionSummaryExcludesReplacedAnswerAgainstPostgres(t *testing.T) {
 	}
 	check(1)
 }
+
+func TestShownExtractionAgainstPostgres(t *testing.T) {
+	ctx, tx := shadowStoreTx(t)
+	user := insertShadowUser(t, ctx, tx)
+	job := insertShadowJob(t, ctx, tx, "Go required.", false)
+	read := func() string {
+		t.Helper()
+		shown, err := shownExtraction(ctx, tx, user, job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown == nil {
+			return ""
+		}
+		if shown.TextHash != "example-hash" || !shown.AnsweredAt.Equal(time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)) {
+			t.Fatalf("ShownExtraction() = %+v, want the stored hash and answer time", shown)
+		}
+		return shown.ExtractionID
+	}
+	if got := read(); got != "" {
+		t.Fatalf("no match: ShownExtraction() = %q, want empty", got)
+	}
+	shadow := &models.ShadowEvaluation{
+		ExtractionID: "example-answer", TextHash: "example-hash",
+		AnsweredAt: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Evaluation: models.Evaluation{Score: 70},
+	}
+	for _, tc := range []struct {
+		name   string
+		shadow *models.ShadowEvaluation
+		shown  bool
+		want   string
+	}{
+		{"rules shown", shadow, false, ""},
+		{"extraction shown", shadow, true, "example-answer"},
+		{"no comparison", nil, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var item *models.ShadowEvaluation
+			if tc.shadow != nil {
+				copied := *tc.shadow
+				copied.Shown = tc.shown
+				item = &copied
+			}
+			if _, err := saveJobEvaluation(ctx, tx, user, "", JobEvaluation{JobID: job, Evaluation: models.Evaluation{Score: 60}, Shadow: item}); err != nil {
+				t.Fatal(err)
+			}
+			if got := read(); got != tc.want {
+				t.Fatalf("ShownExtraction() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

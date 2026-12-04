@@ -161,6 +161,34 @@ func anyBreak(breaks map[int]bool, from, to int) bool {
 	return false
 }
 
+// withoutLongerTerm blanks each whole-word occurrence of term, so an alias
+// that begins it ("node" in "node.js") is not counted there a second time.
+func withoutLongerTerm(haystack, term string) string {
+	var out []byte
+	for offset := 0; offset < len(haystack); {
+		index := strings.Index(haystack[offset:], term)
+		if index < 0 {
+			break
+		}
+		start := offset + index
+		end := start + len(term)
+		offset = start + 1
+		if start == 0 || endsInWord(haystack[:start]) || startsInWord(haystack[end:]) {
+			continue
+		}
+		if out == nil {
+			out = []byte(haystack)
+		}
+		for i := start; i < end; i++ {
+			out[i] = ' '
+		}
+	}
+	if out == nil {
+		return haystack
+	}
+	return string(out)
+}
+
 func endsWithWord(s string, words []string) bool {
 	for _, word := range words {
 		if strings.HasSuffix(s, word) && !endsInWord(s[:len(s)-len(word)]) {
@@ -353,7 +381,8 @@ func scanHaystack(text string, markBreaks bool) (string, map[int]bool) {
 	var breaks map[int]bool
 	for i := 0; i < len(text); i++ {
 		c := text[i]
-		if c == '<' {
+		// Only a real tag is markup; any other "<" is a comparison sign ("< 50 ms").
+		if c == '<' && StartsTag(text[i+1:]) {
 			if end := strings.IndexByte(text[i:], '>'); end >= 0 {
 				if markBreaks && blockTag(text[i+1:i+end]) {
 					lineBreak = true
@@ -387,6 +416,34 @@ func scanHaystack(text string, markBreaks bool) (string, map[int]bool) {
 		b.WriteByte(' ')
 	}
 	return b.String(), breaks
+}
+
+// StartsTag reports whether the text after a "<" opens a markup tag: "/", "!"
+// or "?", or a name of letters, digits, "-", ":", "." or "_" that a space,
+// "/", ">" or the end of the text closes. "< 50 ms" and "i<n, then" are
+// comparisons.
+func StartsTag(rest string) bool {
+	if rest == "" {
+		return false
+	}
+	switch c := rest[0]; {
+	case c == '/' || c == '!' || c == '?':
+		return true
+	case !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'):
+		return false
+	}
+	i := 1
+	for i < len(rest) && (rest[i] >= 'a' && rest[i] <= 'z' || rest[i] >= 'A' && rest[i] <= 'Z' || rest[i] >= '0' && rest[i] <= '9' || rest[i] == '-' || rest[i] == ':' || rest[i] == '.' || rest[i] == '_') {
+		i++
+	}
+	if i == len(rest) {
+		return true
+	}
+	switch rest[i] {
+	case ' ', '\t', '\n', '\r', '\f', '/', '>':
+		return true
+	}
+	return false
 }
 
 // blockTag reports whether a tag's contents name an element that starts a new
@@ -613,6 +670,10 @@ func Mentions(texts ...string) map[string]int {
 					// Line breaks are only needed here, so only read here.
 					_, breaks := scanHaystack(strings.ToLower(texts[t]), true)
 					text = withoutNeighbours(text, term, breaks)
+				}
+				// Counted after the neighbours are read, so they see the words as written.
+				if full := Canonical(term); IsAlias(term) && strings.HasPrefix(full, term) && len(full) > len(term) && !isWordByte(full[len(term)]) {
+					text = withoutLongerTerm(text, full)
 				}
 				n = Count(text, term)
 			}

@@ -700,6 +700,112 @@ func TestPreviousEmployerQuestionUsesTheStoredHistory(t *testing.T) {
 	}
 }
 
+// failingProvider fails the test if a question reaches it: what it guards is
+// a stored fact.
+type failingProvider struct{ t *testing.T }
+
+func (f failingProvider) Name() string  { return "failing" }
+func (f failingProvider) Model() string { return "test" }
+func (f failingProvider) Complete(_ context.Context, request llm.Request) (string, error) {
+	f.t.Errorf("a stored fact reached the provider (task %q)", request.Task)
+	return "generated answer", nil
+}
+
+// Lever's standard org field is labelled "Current company"; it is the same
+// stored fact as "Current employer" (jobpilot#200).
+func TestCurrentCompanyUsesTheCurrentExperience(t *testing.T) {
+	service := &Service{Bank: &fakeBank{}, LLM: llm.New(failingProvider{t}, nil, 0, 0)}
+	s := subject()
+	s.Profile.Experiences = []models.WorkExperience{
+		{Title: "Engineer", Company: "Contoso", StartDate: "Jan 2018", EndDate: "Dec 2021"},
+		{Title: "Senior Engineer", Company: "Northwind", StartDate: "Jan 2022", Current: true},
+	}
+	for _, question := range []string{
+		"Current company", "Current company name", "Current company (name)",
+		"Current company / organisation", "Current company/organization name",
+		"Name of your current company", "What is the name of your current company?",
+		"Who is your current company?", "Current employer",
+		"What is your current company name?", "Your current company",
+		// Decorated labels as forms render them, required marks included.
+		"What is your current company?*", "Current company*", "Current Company:",
+		"Current company (required)", "Current company name *",
+	} {
+		resolution, err := service.Resolve(context.Background(), "u1", Question{Text: question}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolution.QuestionKey != KeyCurrentEmployer || resolution.Source != SourceProfile ||
+			resolution.Answer != "Northwind" || !resolution.Approved || resolution.NeedsReview {
+			t.Errorf("%q: want Northwind from the profile, approved, got %+v", question, resolution)
+		}
+	}
+}
+
+// A label that starts with "Current company" and goes on to ask something
+// else is that other question, not the company's name.
+func TestCurrentCompanyLabelsThatAskSomethingElse(t *testing.T) {
+	s := subject()
+	s.Profile.Experiences = []models.WorkExperience{
+		{Title: "Senior Engineer", Company: "Northwind", StartDate: "Jan 2022", Current: true},
+	}
+
+	// The notice period is a stored fact too, so the failing provider holds.
+	service := &Service{Bank: &fakeBank{}, LLM: llm.New(failingProvider{t}, nil, 0, 0)}
+	resolution, err := service.Resolve(context.Background(), "u1", Question{Text: "Current company notice period"}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolution.QuestionKey != KeyNotice || resolution.Answer != "30 days" {
+		t.Errorf("notice period: want %q answered %q, got %+v", KeyNotice, "30 days", resolution)
+	}
+
+	// The tenure question is no stored fact: it goes on to the provider and
+	// is never answered with the company's name.
+	provider := &countingProvider{}
+	service = &Service{Bank: &fakeBank{}, LLM: llm.New(provider, nil, 0, 0)}
+	for _, question := range []string{"Current company - how long have you been there?", "Current company — how long have you been there?"} {
+		resolution, err := service.Resolve(context.Background(), "u1", Question{Text: question}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolution.QuestionKey == KeyCurrentEmployer || resolution.Answer == "Northwind" || resolution.Source == SourceProfile {
+			t.Errorf("%q: answered as the company name: %+v", question, resolution)
+		}
+	}
+	if provider.calls != 2 {
+		t.Errorf("provider calls = %d, want 2", provider.calls)
+	}
+}
+
+// Mentioning the current company is not asking for its name: these must not
+// be answered with one.
+func TestCurrentCompanyMentionsAreNotTheEmployerName(t *testing.T) {
+	for _, question := range []string{
+		"Why do you want to leave your current company?",
+		"Why are you leaving your current company?",
+		"How long have you been at your current company?",
+		"Are you subject to any post-employment restrictions with your current company?",
+		"Current company notice period",
+		"Current company - how long have you been there?",
+		"What is the name of your current company and why are you leaving?",
+		"What is your current company and why are you leaving?",
+		"Current company size", "Current company website", "Company website",
+		"Previous company", "Why our company?",
+	} {
+		if got := Classify(question); got == KeyCurrentEmployer {
+			t.Errorf("Classify(%q) = %q; it does not ask for the company name", question, got)
+		}
+	}
+}
+
+func TestNoticeQuestionsMentioningTheCurrentCompany(t *testing.T) {
+	for _, question := range []string{"Current company notice period", "What is your notice period at your current company?"} {
+		if got := Classify(question); got != KeyNotice {
+			t.Errorf("Classify(%q) = %q, want %q", question, got, KeyNotice)
+		}
+	}
+}
+
 func TestSponsorshipNeedsAnExplicitStatement(t *testing.T) {
 	service := &Service{Bank: &fakeBank{}, LLM: llm.New(nil, nil, 0, 0)}
 	visa := []string{"No", "Yes, EU Blue Card"}

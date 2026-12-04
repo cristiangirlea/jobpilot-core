@@ -5,10 +5,13 @@ name: ci
 #
 # Jobs run on GitHub's runners. The images are built and checked, never pushed.
 
+# A change to Markdown files alone (the changelog, docs) builds and tests nothing.
 on:
   push:
     branches: [master]
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 permissions:

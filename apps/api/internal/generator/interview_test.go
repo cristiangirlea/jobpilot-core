@@ -170,9 +170,15 @@ func TestInterviewRequirementsSkipTheVerbGoAtAParagraphStart(t *testing.T) {
 		}
 	}
 	// A comparison sign in the text is not a tag.
-	posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "<p>Keep latency < 50 ms using Python.</p>"}}}
-	if got := interviewRequirements(posting); strings.Join(got, ",") != "python" {
-		t.Errorf("interviewRequirements = %v, want [python]", got)
+	for _, description := range []string{
+		"<p>Keep latency < 50 ms using Python.</p>",
+		"<p>Keep latency < 50 ms using <b>Python</b> and throughput > 500 requests/s.</p>",
+		"<p>For i<n, use Python when throughput > 500.</p>",
+	} {
+		posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: description}}}
+		if got := interviewRequirements(posting); strings.Join(got, ",") != "python" {
+			t.Errorf("%q: interviewRequirements = %v, want [python]", description, got)
+		}
 	}
 	// A stored skill of two words is still found across a line break, and a
 	// character the text already holds does not join two words.
@@ -182,7 +188,7 @@ func TestInterviewRequirementsSkipTheVerbGoAtAParagraphStart(t *testing.T) {
 			t.Errorf("%q: interviewRequirements = %v, want [incident response]", description, got)
 		}
 	}
-	posting = models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "Python\uE000services."}}}
+	posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "Python\uE000services."}}}
 	if got := interviewRequirements(posting); strings.Join(got, ",") != "python" {
 		t.Errorf("interviewRequirements = %v, want [python]", got)
 	}
@@ -214,6 +220,43 @@ func TestInterviewRequirementsSkipTheClusterNode(t *testing.T) {
 	posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "Debug node failures on every worker node."}}, Match: models.Evaluation{MatchedSkills: []string{"Node"}}}
 	if got := interviewRequirements(posting); len(got) != 0 {
 		t.Errorf("interviewRequirements = %v, want none", got)
+	}
+}
+
+// Evidence fields were joined before matching, so a requirement could start in
+// one field and finish in the next.
+func TestInterviewEvidenceReadsEachFieldApart(t *testing.T) {
+	posting := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Description: "GitHub Actions and Temporal Cloud."}}, Match: models.Evaluation{MatchedSkills: []string{"GitHub Actions", "Temporal Cloud"}}}
+	split := models.Profile{
+		Experiences: []models.WorkExperience{{Title: "Platform engineer, GitHub", Description: "Actions we took: weekly releases."}},
+		Projects:    []models.Project{{Name: "Temporal", Description: "Cloud costs halved."}, {Name: "Ledger", Skills: []string{"Temporal", "Cloud"}}},
+	}
+	pack, err := PrepareInterview(models.Application{Status: "interview"}, split, posting, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pack.STARPrompts) != 0 {
+		t.Errorf("no single field names either requirement, got %+v", pack.STARPrompts)
+	}
+	whole := models.Profile{
+		Experiences: []models.WorkExperience{{Title: "Platform engineer", Description: "Moved CI to GitHub Actions."}},
+		Projects:    []models.Project{{Name: "Ledger", Skills: []string{"Temporal Cloud"}}},
+	}
+	pack, err = PrepareInterview(models.Application{Status: "interview"}, whole, posting, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pack.STARPrompts) != 2 {
+		t.Errorf("each requirement named in one field is evidence, got %+v", pack.STARPrompts)
+	}
+}
+
+// A requirement that opens or closes the text is a whole word too.
+func TestInterviewMentionsAtTheEdgesOfTheText(t *testing.T) {
+	for _, text := range []string{"Playwright automation", "We test with Playwright", "Playwright"} {
+		if !interviewMentions(text, "Playwright") {
+			t.Errorf("interviewMentions(%q, Playwright) = false, want true", text)
+		}
 	}
 }
 

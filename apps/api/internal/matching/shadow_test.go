@@ -97,3 +97,53 @@ func TestScoringIsSafeFromSeveralGoroutines(t *testing.T) {
 		}
 	}
 }
+
+func TestVisible(t *testing.T) {
+	rules := models.Evaluation{Score: 40, MatchedSkills: []string{"Go"}}
+	shadow := &models.ShadowEvaluation{Evaluation: models.Evaluation{Score: 70}}
+	disagrees := &models.ShadowEvaluation{Evaluation: models.Evaluation{Score: 70, Rejected: true}}
+	for _, tc := range []struct {
+		name   string
+		shadow *models.ShadowEvaluation
+		on     bool
+		want   int
+	}{
+		{"off", shadow, false, 40},
+		{"no current answer", nil, true, 40},
+		{"on", shadow, true, 70},
+		{"disagrees on rejection", disagrees, true, 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var shadow *models.ShadowEvaluation
+			if tc.shadow != nil {
+				copied := *tc.shadow
+				shadow = &copied
+			}
+			if got := Visible(rules, shadow, tc.on); got.Score != tc.want {
+				t.Fatalf("Visible() score = %d, want %d", got.Score, tc.want)
+			}
+			if shadow != nil && shadow.Shown != (tc.want == 70) {
+				t.Fatalf("Shown = %t for a match showing %d", shadow.Shown, tc.want)
+			}
+		})
+	}
+}
+
+// The model never rejects and never lifts a rejection: the filters, exclusions and gates read the posting either way.
+func TestExtractionKeepsRejections(t *testing.T) {
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	job := models.JobInput{Title: "Frontend Engineer", Company: "Example GmbH", Description: "Go required. Applicants must be US citizens."}
+	profile := models.Profile{Skills: []models.Skill{{Name: "Go"}}}
+	filter := &models.FilterPreset{ExcludedTitleWords: []string{"Frontend"}, RejectEligibilityRequirements: true}
+	blacklist := []models.BlacklistEntry{{CompanyName: "Example GmbH", NormalizedName: "example gmbh"}}
+	x := &models.Extraction{Required: []models.ExtractedSkills{{Skills: []string{"Go"}, Quote: "Go required."}}}
+	rules := Evaluate(profile, blacklist, filter, job, now)
+	got := EvaluateWith(profile, blacklist, filter, job, x, now)
+	if !rules.Rejected || !reflect.DeepEqual(got.RejectionReasons, rules.RejectionReasons) {
+		t.Fatalf("rejections with the extraction = %v, rules = %v", got.RejectionReasons, rules.RejectionReasons)
+	}
+	open := EvaluateWith(profile, nil, nil, models.JobInput{Title: "Backend Engineer", Description: "Go required."}, x, now)
+	if open.Rejected {
+		t.Fatalf("an extraction rejected an open job: %v", open.RejectionReasons)
+	}
+}

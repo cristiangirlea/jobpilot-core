@@ -20,10 +20,10 @@ func TestSuggestSkillsLeavesOutWhatTheUserHasInAnySpelling(t *testing.T) {
 }
 
 func TestSuggestSkillsRanksTheCVThenJobDemand(t *testing.T) {
-	jobs := []string{
-		"We run Kafka and Kubernetes. Kafka everywhere, Kafka all day.",
-		"Kubernetes, Terraform and Kafka.",
-		"Kubernetes on AWS.",
+	jobs := [][]string{
+		{"Platform Engineer", "We run Kafka and Kubernetes. Kafka everywhere, Kafka all day."},
+		{"SRE", "Kubernetes, Terraform and Kafka."},
+		{"Engineer", "Kubernetes on AWS."},
 	}
 	got := SuggestSkills(nil, []string{"terraform", "rust"}, jobs)
 	if len(got) < 4 {
@@ -45,5 +45,25 @@ func TestSuggestSkillsRanksTheCVThenJobDemand(t *testing.T) {
 	// Jobs counts postings, not mentions: four "Kafka"s across two postings is 2.
 	if got[3].Jobs != 2 {
 		t.Errorf("Kafka is mentioned in 2 jobs, got %d", got[3].Jobs)
+	}
+}
+
+// A posting's title and description were read as one text, so a phrase could
+// start in the title and finish in the description, and a technology named in
+// both still counts that posting once.
+func TestSuggestSkillsReadTitleAndDescriptionApart(t *testing.T) {
+	jobs := [][]string{
+		{"Engineer for GitHub", "Actions improve delivery."},
+		{"Kafka Engineer", "Kafka streams all day."},
+	}
+	byName := map[string]int{}
+	for _, s := range SuggestSkills(nil, nil, jobs) {
+		byName[s.Name] = s.Jobs
+	}
+	if byName["GitHub Actions"] != 0 {
+		t.Errorf("GitHub Actions split across title and description counted %d postings, want 0", byName["GitHub Actions"])
+	}
+	if byName["Kafka"] != 1 {
+		t.Errorf("Kafka in title and description counted %d postings, want 1", byName["Kafka"])
 	}
 }

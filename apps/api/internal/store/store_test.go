@@ -40,7 +40,7 @@ func (f *fakeRow) Scan(dest ...any) error {
 	return nil
 }
 
-// jobMatchRow builds the 38 values scanJobMatch reads, in column order.
+// jobMatchRow builds the 39 values scanJobMatch reads, in column order.
 func jobMatchRow(applyURL string, rejected bool) *fakeRow {
 	empty := []byte(`[]`)
 	return &fakeRow{values: []any{
@@ -49,8 +49,22 @@ func jobMatchRow(applyURL string, rejected bool) *fakeRow {
 		"Long description.", applyURL, (*time.Time)(nil), time.Now(),
 		"", "", (*time.Time)(nil), "", "", "Remotive feed", "remotive",
 		"match-1", rejected, 82, empty, empty, empty, empty, empty, empty, []byte(`{}`),
-		"fresh-systems-backend", (*time.Time)(nil), "", "https://job-boards.greenhouse.io/fresh/jobs/1", []byte(nil),
+		"fresh-systems-backend", (*time.Time)(nil), "", "https://job-boards.greenhouse.io/fresh/jobs/1", []byte(nil), false,
 	}}
+}
+
+func TestScanJobMatchReadsAppliedHere(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		row := jobMatchRow("https://example.test/apply", false)
+		row.values[38] = applied
+		got, err := scanJobMatch(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Job.AppliedHere != applied {
+			t.Errorf("applied_here = %v, want %v", got.Job.AppliedHere, applied)
+		}
+	}
 }
 
 func TestScanJobMatchWithholdsApplyURLForRejectedMatches(t *testing.T) {

@@ -24,3 +24,14 @@ func Shadow(profile models.Profile, blacklist []models.BlacklistEntry, filter *m
 		Evaluation: EvaluateWith(profile, blacklist, filter, job, x.Extraction, now),
 	}
 }
+
+// Visible is the evaluation a user sees: the extraction's when scoring with it is on and the answer is current, else the rules'.
+// Rejections belong to the rules, so an evaluation that disagrees with them on rejection is never shown.
+// It marks the comparison Shown when it picks the extraction's, so a reader knows which one the match holds.
+func Visible(rules models.Evaluation, shadow *models.ShadowEvaluation, on bool) models.Evaluation {
+	if !on || shadow == nil || shadow.Evaluation.Rejected != rules.Rejected {
+		return rules
+	}
+	shadow.Shown = true
+	return shadow.Evaluation
+}

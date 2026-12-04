@@ -251,7 +251,7 @@ func TestMentionsSkipTheClusterNode(t *testing.T) {
 		"Senior Node Engineer":                      1,
 		"We run Node on each node of the cluster.":  1,
 		"Deploy each Node JS service.":              1,
-		"Deploy each Node.js service.":              2, // as on master; #228 counts it twice
+		"Deploy each Node.js service.":              1,
 		"NodeJS developer":                          1,
 		"<ul><li>Kubernetes</li><li>Node</li></ul>": 1,
 		"<ul><li>worker</li><li>Node</li></ul>":     1,
@@ -267,6 +267,35 @@ func TestMentionsSkipTheClusterNode(t *testing.T) {
 	}
 	if Canonical("Node") != "node.js" {
 		t.Error("a skill written Node is still Node.js")
+	}
+}
+
+// An alias that starts its own term ("node" in "node.js") was counted inside
+// it too, so one Node.js weighed as two against the other technologies.
+func TestMentionsCountATermOnceNotAgainThroughItsAlias(t *testing.T) {
+	for _, alias := range Terms() {
+		term := Canonical(alias)
+		if !IsAlias(alias) || !strings.HasPrefix(term, alias) {
+			continue
+		}
+		if got := Mentions(Name(term))[term]; got != 1 {
+			t.Errorf("Mentions(%q)[%s] = %d, want 1", Name(term), term, got)
+		}
+	}
+	for text, want := range map[string]int{
+		"Node.js":                       1,
+		"Node":                          1,
+		"Node.js services and Node CLI": 2,
+		"node.js, nodejs and node js":   3,
+		"Kubernetes Node.js Node":       2,
+	} {
+		if got := Mentions(text)["node.js"]; got != want {
+			t.Errorf("Mentions(%q)[node.js] = %d, want %d", text, got, want)
+		}
+	}
+	// One Node.js and one Go tie, and the tie goes to the name: Node.js no longer outranks Go.
+	if got := Signature(1, "Engineer", "Node.js and Go."); strings.Join(got, ",") != "go" {
+		t.Errorf("Signature = %v, want [go]", got)
 	}
 }
 
@@ -305,11 +334,15 @@ func TestPracticesAreNotTechnologies(t *testing.T) {
 // whole-word count depends on it. Non-ASCII spaces and \v stayed as they were
 // under \s, and still do.
 func TestHaystackMatchesThePatternsItReplaced(t *testing.T) {
-	tags, spaces := regexp.MustCompile(`<[^>]*>`), regexp.MustCompile(`\s+`)
+	// A tag is "/", "!" or "?", or a name a space, "/" or ">" closes; any other "<" is text.
+	tags, spaces := regexp.MustCompile(`<(?:[/!?][^>]*|[A-Za-z][A-Za-z0-9:._-]*(?:[\s/][^>]*)?)>`), regexp.MustCompile(`\s+`)
 	for _, texts := range [][]string{
 		{""}, {"Go"}, {"  Senior  Go\tEngineer\r\n"},
 		{"<p>Build <b>Go</b> services</p>", "on AWS."},
 		{"a < b and c > d", "unclosed <tag"},
+		{"<p>Keep latency < 50 ms using <b>Python</b> and throughput > 500 requests/s.</p>"},
+		{"x<5 and y>3", "<!-- note --> <?xml?> </div>"},
+		{"For i<n, use Python when throughput > 500.", "<div class=\"a\">x</div><br/><p-chip>y</p-chip>"},
 		{"Überweisung\u00a0für\vEntwickler — naïve", "C++, C#, .NET; Node.js"},
 	} {
 		old := " " + spaces.ReplaceAllString(strings.ToLower(tags.ReplaceAllString(strings.Join(texts, " "), " ")), " ") + " "
@@ -323,12 +356,32 @@ func TestHaystackMatchesThePatternsItReplaced(t *testing.T) {
 	}
 }
 
+// Every "<" up to the next ">" was read as a tag, so text between two
+// comparison signs was lost: "< 50 ms using Python and > 500" hid Python.
+func TestMentionsReadTextBetweenComparisonSigns(t *testing.T) {
+	for _, text := range []string{
+		"<p>Keep latency < 50 ms using <b>Python</b> and throughput > 500 requests/s.</p>",
+		"Keep latency < 50 ms using Python and throughput > 500 requests/s.",
+		"p99 <100ms with Python, >99.9% uptime",
+		"For i<n, use Python when throughput > 500.",
+	} {
+		if got := Mentions(text); got["python"] != 1 {
+			t.Errorf("Mentions(%q) = %v, want python once", text, got)
+		}
+	}
+	for _, text := range []string{"<python-widget>Ruby</python-widget>", `<job-card.v2 title="Python">Ruby</job-card.v2>`, "<x_python>Ruby</x_python>"} {
+		if got := Mentions(text); got["python"] != 0 || got["ruby"] != 1 {
+			t.Errorf("Mentions(%q): a tag is still not text, got %v", text, got)
+		}
+	}
+}
+
 // The boundary rule is about letters: punctuated terms, aliases and the
 // signature of a plain ASCII posting are what they were.
 func TestPunctuatedTermsAndPlainSignaturesAreUnchanged(t *testing.T) {
 	got := Mentions("C++ and C# engineer (.NET)", "ASP.NET, Node.js and Next.js; CI/CD with C++. Not c, not net.")
-	// Node.js counts as itself and as its alias node, as it did.
-	want := map[string]int{"c++": 2, "c#": 1, ".net": 1, "asp.net": 1, "node.js": 2, "next.js": 1, "ci/cd": 1}
+	// Node.js counts once, not again through its alias node.
+	want := map[string]int{"c++": 2, "c#": 1, ".net": 1, "asp.net": 1, "node.js": 1, "next.js": 1, "ci/cd": 1}
 	if len(got) != len(want) {
 		t.Errorf("Mentions = %v, want %v", got, want)
 	}

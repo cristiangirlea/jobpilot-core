@@ -208,6 +208,105 @@ func TestScoreExtractedSkills(t *testing.T) {
 			missing: []string{"written and oral communication skills"},
 		},
 		{
+			name:    "stack entries count like nice to have, held or not",
+			profile: []models.Skill{{Name: "Go"}, {Name: "Kafka"}},
+			x: models.Extraction{
+				Required: []models.ExtractedSkills{{Skills: []string{"Go"}, Quote: "Go required"}},
+				Stack: []models.ExtractedSkills{
+					{Skills: []string{"Kafka"}, Quote: "we run Kafka"},
+					{Skills: []string{"Rust"}, Quote: "and Rust services"},
+				},
+			},
+			score:   23,
+			matched: []string{"Go", "Kafka"},
+			missing: []string{},
+		},
+		{
+			name:    "a general ask is met by its example",
+			profile: []models.Skill{{Name: "AWS"}},
+			x: models.Extraction{Required: []models.ExtractedSkills{
+				{Skills: []string{"cloud providers"}, Quote: "Experience with cloud providers such as AWS or GCP"},
+			}},
+			score:   30,
+			matched: []string{"AWS"},
+			missing: []string{},
+		},
+		{
+			name:    "a general ask whose examples the profile lacks counts as missing",
+			profile: []models.Skill{{Name: "Go"}},
+			x: models.Extraction{Required: []models.ExtractedSkills{
+				{Skills: []string{"Go"}, Quote: "Go required"},
+				{Skills: []string{"cloud providers"}, Quote: "Experience with cloud providers such as AWS or GCP"},
+			}},
+			score:   15,
+			matched: []string{"Go"},
+			missing: []string{"cloud providers"},
+		},
+		{
+			name:    "an example the stack repeats still meets the general ask",
+			profile: []models.Skill{{Name: "AWS"}},
+			x: models.Extraction{
+				Required: []models.ExtractedSkills{{Skills: []string{"cloud providers"}, Quote: "Experience with cloud providers such as AWS or GCP"}},
+				Stack:    []models.ExtractedSkills{{Skills: []string{"AWS"}, Quote: "AWS"}},
+			},
+			score:   30,
+			matched: []string{"AWS"},
+			missing: []string{},
+		},
+		{
+			name:    "another example meets the general ask when the stack repeats one",
+			profile: []models.Skill{{Name: "GCP"}},
+			x: models.Extraction{
+				Required: []models.ExtractedSkills{{Skills: []string{"cloud providers"}, Quote: "Experience with cloud providers such as AWS or GCP"}},
+				Stack:    []models.ExtractedSkills{{Skills: []string{"AWS"}, Quote: "AWS"}},
+			},
+			score:   20,
+			matched: []string{"GCP"},
+			missing: []string{},
+		},
+		{
+			name:    "a practice the example text repeats does not drop the examples",
+			profile: []models.Skill{{Name: "Jenkins"}},
+			x: models.Extraction{Required: []models.ExtractedSkills{
+				{Skills: []string{"CI/CD tools"}, Quote: "CI/CD tools such as Jenkins for CI/CD pipelines"},
+			}},
+			score:   30,
+			matched: []string{"Jenkins"},
+			missing: []string{},
+		},
+		{
+			name:    "a general nice-to-have ask is met by its example",
+			profile: []models.Skill{{Name: "Python"}},
+			x: models.Extraction{NiceToHave: []models.ExtractedSkills{
+				{Skills: []string{"scripting"}, Quote: "scripting, e.g. Python"},
+			}},
+			score:   30,
+			matched: []string{"Python"},
+			missing: []string{},
+		},
+		{
+			name:    "a list split into entries is not credited to its neighbours",
+			profile: []models.Skill{{Name: "Terraform"}},
+			x: models.Extraction{Required: []models.ExtractedSkills{
+				{Skills: []string{"configuration management"}, Quote: "configuration management tooling, including Ansible and Terraform"},
+				{Skills: []string{"Ansible"}, Quote: "configuration management tooling, including Ansible and Terraform"},
+				{Skills: []string{"Terraform"}, Quote: "configuration management tooling, including Ansible and Terraform"},
+			}},
+			score:   15,
+			matched: []string{"Terraform"},
+			missing: []string{"Ansible", "configuration management"},
+		},
+		{
+			name:    "an entry naming a technology is not met by its examples",
+			profile: []models.Skill{{Name: "PostgreSQL"}},
+			x: models.Extraction{Required: []models.ExtractedSkills{
+				{Skills: []string{"Java"}, Quote: "Java with databases such as PostgreSQL"},
+			}},
+			score:   0,
+			matched: []string{},
+			missing: []string{"Java"},
+		},
+		{
 			name:    "profile practice cannot meet a mixed entry",
 			profile: []models.Skill{{Name: "Agile"}},
 			x: models.Extraction{Required: []models.ExtractedSkills{
@@ -583,4 +682,41 @@ func BenchmarkScoreExtractedSkills(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestExampleTail(t *testing.T) {
+	for _, tt := range []struct {
+		quote, entry, want string
+	}{
+		{"scripting, e.g. Python", "scripting", " Python"},
+		{"scripting, for example Python or Bash", "scripting", " Python or Bash"},
+		{"a scripting language, for instance Python", "scripting language", " Python"},
+		{"relational databases including PostgreSQL", "relational databases", " PostgreSQL"},
+		{"a systems language like Rust", "systems language", " Rust"},
+		{"containerization (Docker, Kubernetes) and CI/CD tools", "containerization", "Docker, Kubernetes"},
+		{"cloud providers (e.g., AWS, GCP), containerization (Docker)", "cloud providers", "e.g., AWS, GCP"},
+		{"scripting such as Python; databases such as MySQL", "scripting", " Python"},
+		{"İstanbul databases such as PostgreSQL", "databases", " PostgreSQL"},
+		{"DevSecOps, Kubernetes, and infrastructure-as-code tools (Terraform)", "DevSecOps", ""},
+		{"cloud providers; tools such as Terraform", "cloud providers", ""},
+		{"scripting unlike Java", "scripting", ""},
+		{"scripting skills", "scripting", ""},
+		{"tools such as Terraform", "cloud", ""},
+		{"cloud providers and CI tooling (Jenkins)", "cloud providers", ""},
+		{"Strong background (cloud providers such as AWS) and Terraform", "cloud providers", " AWS"},
+		{"containers (Docker (Swarm), Kubernetes) and more", "containers", "Docker (Swarm), Kubernetes"},
+		{"cloud providers such as AWS.\nKafka experience a plus", "cloud providers", " AWS"},
+		{"cloud providers such as AWS. Kafka is a plus", "cloud providers", " AWS"},
+		{"cloud providers such as AWS\nKafka experience a plus", "cloud providers", " AWS"},
+		{"tools (e.g. Terraform) and more", "tools", "e.g. Terraform"},
+		{"infrastructure-as-code tools such as Terraform", "infrastructure as code", " Terraform"},
+		{"metadata and data platforms such as Snowflake", "data platforms", " Snowflake"},
+		{"ÜBER cloud providers such as AWS", "cloud providers", " AWS"},
+		{"Öffentliche Cloud such as AWS", "öffentliche cloud", " AWS"},
+		{"automation or scripting, for example Python", "automation", ""},
+	} {
+		if got := exampleTail(tt.quote, []postingOption{readOption(tt.entry)}); got != tt.want {
+			t.Errorf("exampleTail(%q, %q) = %q, want %q", tt.quote, tt.entry, got, tt.want)
+		}
+	}
 }

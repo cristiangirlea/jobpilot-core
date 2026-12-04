@@ -24,7 +24,7 @@ type Parsed struct {
 	Portfolio       string                  `json:"portfolio"`
 	CurrentTitle    string                  `json:"current_title"`
 	Summary         string                  `json:"summary"`
-	YearsExperience float64                 `json:"years_experience"`
+	YearsExperience *float64                `json:"years_experience"`
 	Skills          []models.Skill          `json:"skills"`
 	Experiences     []models.WorkExperience `json:"experiences"`
 	Education       []string                `json:"education"`
@@ -42,7 +42,6 @@ var (
 	linkedInPattern = regexp.MustCompile(`(?i)(?:linkedin\.com/in/|\bin/)\s*([A-Za-z0-9\-_%.]+)`)
 	gitHubPattern   = regexp.MustCompile(`(?i)github\.com/\s*([A-Za-z0-9\-_.]+)`)
 	sitePattern     = regexp.MustCompile(`(?i)\bhttps?://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?:/\S*)?`)
-	yearsPattern    = regexp.MustCompile(`(?i)(\d{1,2})\s*\+?\s*years?\s+of\s+experience`)
 	// "Golang 5-6 years", "SQL 12 years", "CI/CD 8 years"
 	skillYearsPattern = regexp.MustCompile(`(?i)^(.{2,40}?)\s*(\d{1,2})\s*(?:-\s*(\d{1,2}))?\s*years?$`)
 	locationPattern   = regexp.MustCompile(`^[\p{L}][\p{L} .'\-]{1,40},\s*[\p{L}][\p{L} .'\-]{1,40}$`)
@@ -52,8 +51,6 @@ var (
 	skillsPrefix = regexp.MustCompile(`(?i)^(?:skills|tech(?:nologies)?|stack|tools)\s*[:\-]\s*`)
 	// "Backend & APIs: FastAPI, Flask" starts a categorised skills entry.
 	skillCategory = regexp.MustCompile(`^([A-Z][^:]{1,40}):\s*(.*)$`)
-	// "13+ years building ..." in a summary, where "of experience" is implied.
-	summaryYears = regexp.MustCompile(`(?i)\b(\d{1,2})\s*\+?\s*years?\b`)
 	// PDF text puts spaces round the hyphen in "Full-Stack". A real dash, as in
 	// "Engineer - Contractor", must survive, so only known compounds are joined.
 	spacedCompound = regexp.MustCompile(`(?i)\b(full|front|back)\s+-\s+(stack|end)\b`)
@@ -69,7 +66,11 @@ var sectionHeadings = map[string]string{
 	"career history": "experience", "work history": "experience",
 	"education": "education", "academic background": "education",
 	"skills": "skills", "technical skills": "skills", "core skills": "skills", "expertise": "skills",
-	"languages": "languages", "certifications": "certifications", "certificates": "certifications",
+	"languages": "languages", "education & languages": "education_languages",
+	"education and languages": "education_languages", "education & language": "education_languages",
+	"education and language": "education_languages", "education, languages": "education_languages",
+	"languages & education": "education_languages", "languages and education": "education_languages",
+	"certifications": "certifications", "certificates": "certifications",
 	"contact": "contact", "contact details": "contact",
 	"projects": "projects", "personal projects": "projects",
 	"independent engineering & open source": "projects",
@@ -81,7 +82,7 @@ var sectionHeadings = map[string]string{
 // absence is surprising, earns a warning.
 func Parse(text string) Parsed {
 	parsed := Parsed{Text: text, Skills: []models.Skill{}, Experiences: []models.WorkExperience{}, Warnings: []string{}}
-	lines := splitLines(text)
+	lines := withoutPageFurniture(splitLines(text))
 	if len(lines) == 0 {
 		parsed.Warnings = append(parsed.Warnings, "The CV contained no readable text.")
 		return parsed
@@ -99,31 +100,20 @@ func Parse(text string) Parsed {
 	if place := contactLinePlace(lines[:min(len(lines), 25)], parsed.Name); place != "" && !namesPlace(parsed.Location, place) {
 		parsed.Location = place
 	}
+	if len(sections["summary"]) == 0 {
+		sections["summary"] = introduction(lines, parsed)
+	}
 	parsed.parseSummary(sections)
 	parsed.parseSkills(lines, sections["skills"])
 	parsed.parseExperience(lines)
-	parsed.Education = parseEducation(sections["education"])
-	parsed.Languages = parseLanguageList(sections["languages"])
+	education, languages := splitEducationLanguages(sections["education_languages"])
+	parsed.Education = parseEducation(append(sections["education"], education...))
+	parsed.Languages = parseLanguageList(append(sections["languages"], languages...))
 	parsed.Certifications = compact(sections["certifications"], 12)
 
-	if matches := yearsPattern.FindStringSubmatch(text); len(matches) == 2 {
-		if years, err := strconv.ParseFloat(matches[1], 64); err == nil {
-			parsed.YearsExperience = years
-		}
-	}
-	if parsed.YearsExperience == 0 {
-		if matches := summaryYears.FindStringSubmatch(parsed.Summary); len(matches) == 2 {
-			parsed.YearsExperience, _ = strconv.ParseFloat(matches[1], 64)
-		}
-	}
-	if parsed.YearsExperience == 0 && len(parsed.Skills) > 0 {
-		// Fall back to the longest-held skill, which is a lower bound rather
-		// than a guess: the CV states it directly.
-		for _, skill := range parsed.Skills {
-			if skill.Years > parsed.YearsExperience {
-				parsed.YearsExperience = skill.Years
-			}
-		}
+	parsed.YearsExperience = overallExperience(parsed.Summary)
+	if parsed.YearsExperience == nil {
+		parsed.YearsExperience = overallExperience(headline(lines))
 	}
 	parsed.addWarnings()
 	return parsed
@@ -145,6 +135,12 @@ func groupSections(lines []string) map[string][]string {
 	current := "header"
 	for _, line := range lines {
 		if section, ok := headingFor(line); ok {
+			// "Languages" or "Education" inside a combined section labels its
+			// part; the split below reads it.
+			if current == "education_languages" && (section == "languages" || section == "education") {
+				sections[current] = append(sections[current], line)
+				continue
+			}
 			current = section
 			continue
 		}
@@ -169,12 +165,29 @@ func headingFor(line string) (string, bool) {
 		return "", false
 	}
 	lower := strings.ToLower(text)
+	// The longest heading wins, so "EDUCATION & LANGUAGES / ..." is not read
+	// as EDUCATION in whatever order the map happens to range.
+	best, found := "", ""
 	for heading, section := range sectionHeadings {
-		if strings.HasPrefix(lower, heading+" ") {
-			return section, true
+		if strings.HasPrefix(lower, heading+" ") && len(heading) > len(best) {
+			best, found = heading, section
 		}
 	}
-	return "", false
+	if found == "" || runsOnAsProse(lower[len(best)+1:]) {
+		return "", false
+	}
+	return found, true
+}
+
+var proseRunOn = regexp.MustCompile(`^(?:\d|(?:with|in|on|of|for|to|at|using|across|over)\b)`)
+
+// runsOnAsProse tells a wrapped bullet tail set in capitals ("EXPERIENCE WITH
+// AWS EKS.", "ABOUT 40 SERVICES") from a heading that runs on ("PROJECTS &
+// OPEN SOURCE", "EXPERIENCE - CONTINUED"): a sentence's ending or a number or
+// preposition straight after the heading word.
+func runsOnAsProse(rest string) bool {
+	rest = strings.TrimSpace(rest)
+	return strings.HasSuffix(rest, ".") || strings.HasSuffix(rest, ",") || strings.HasSuffix(rest, ";") || proseRunOn.MatchString(rest)
 }
 
 func (p *Parsed) parseContacts(text string, lines []string) {
@@ -540,7 +553,8 @@ func isPresent(v string) bool {
 func parseLanguageList(lines []string) []string {
 	var out []string
 	for _, line := range lines {
-		for _, item := range strings.Split(line, ",") {
+		// "English (C1, Advanced)" is one language.
+		for _, item := range splitOutsideBrackets(line) {
 			name := strings.TrimSpace(item)
 			if name != "" && len(name) <= 40 && !looksLikeSentence(name) {
 				out = append(out, name)
@@ -588,6 +602,9 @@ func (p *Parsed) addWarnings() {
 	}
 	if p.Summary == "" {
 		p.Warnings = append(p.Warnings, "No summary section was found.")
+	}
+	if p.YearsExperience == nil {
+		p.Warnings = append(p.Warnings, "Overall years of experience could not be determined. Review it manually.")
 	}
 }
 

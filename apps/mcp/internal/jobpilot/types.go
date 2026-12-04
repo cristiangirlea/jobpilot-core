@@ -44,6 +44,8 @@ type HistoryCV struct {
 
 type Job struct {
 	ApplicationHistory *ApplicationHistory `json:"application_history,omitempty"`
+	// AppliedHere is set when the user's application to this job here counts as made.
+	AppliedHere bool `json:"applied_here,omitempty"`
 
 	ID             string     `json:"id"`
 	Title          string     `json:"title"`
@@ -103,14 +105,62 @@ func (e *Evaluation) normalize() {
 }
 
 type JobWithMatch struct {
-	Job          Job        `json:"job"`
-	Match        Evaluation `json:"match"`
-	MatchID      string     `json:"match_id,omitempty"`
-	EmployerText string     `json:"employer_text,omitempty"`
+	Job          Job         `json:"job"`
+	Match        Evaluation  `json:"match"`
+	MatchID      string      `json:"match_id,omitempty"`
+	Extraction   *Extraction `json:"extraction,omitempty"`
+	EmployerText string      `json:"employer_text,omitempty"`
+}
+
+// Extraction is the model's reading of the posting that the score used. Every
+// quote, skill and value in it comes from the employer's text.
+type Extraction struct {
+	Required    []ExtractedSkills     `json:"required"`
+	NiceToHave  []ExtractedSkills     `json:"nice_to_have"`
+	Stack       []ExtractedSkills     `json:"stack"`
+	Seniority   ExtractedSeniority    `json:"seniority"`
+	MinYears    *int                  `json:"min_years"`
+	Constraints []ExtractedConstraint `json:"constraints"`
+}
+
+// ExtractedSkills is one entry: any one of Skills meets it.
+type ExtractedSkills struct {
+	Skills []string `json:"skills"`
+	Quote  string   `json:"quote"`
+}
+
+type ExtractedSeniority struct {
+	Level string  `json:"level"`
+	Quote *string `json:"quote"`
+}
+
+type ExtractedConstraint struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+	Hard  bool   `json:"hard"`
+	Quote string `json:"quote"`
+}
+
+func (x *Extraction) normalize() {
+	if x == nil {
+		return
+	}
+	for _, list := range []*[]ExtractedSkills{&x.Required, &x.NiceToHave, &x.Stack} {
+		if *list == nil {
+			*list = []ExtractedSkills{}
+		}
+		for i := range *list {
+			(*list)[i].Skills = nonNil((*list)[i].Skills)
+		}
+	}
+	if x.Constraints == nil {
+		x.Constraints = []ExtractedConstraint{}
+	}
 }
 
 type JobSummary struct {
 	ApplicationHistory *ApplicationHistory `json:"application_history,omitempty"`
+	AppliedHere        bool                `json:"applied_here,omitempty"`
 
 	ID             string     `json:"id"`
 	Title          string     `json:"title"`
@@ -139,7 +189,7 @@ func summarizeJob(j Job) JobSummary {
 	case source == "":
 		source = j.SourceProvider
 	}
-	return JobSummary{ApplicationHistory: j.ApplicationHistory, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason}
+	return JobSummary{ApplicationHistory: j.ApplicationHistory, AppliedHere: j.AppliedHere, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason}
 }
 
 type MatchSummary struct {

@@ -129,6 +129,29 @@ function QuietReminders(){
   </section>;
 }
 
+// SafetyBoundaries says what this server may send, by its health's sending
+// flag. Until health confirms it (null: pending, failed, or no boolean flag)
+// the text makes no claim either way about sending.
+function SafetyBoundaries({sending}:{sending:boolean|null}){
+  return <section className="card"><h2 className="font-semibold">Safety boundaries</h2><p className="muted mt-2">{sending===true
+    ?"This server sends applications you approve in the outbox to the employer's own form where JobPilot can fill it in; any other application comes back to you to send yourself. Nothing is sent without your approval."
+    :sending===false
+    ?"This server does not send applications. Sending is off unless the server enables it, and even then only what you approve in the outbox is sent."
+    :"Applications are sent only after you approve them in the outbox, and only when this server has sending enabled."} No browser automation, no CAPTCHA bypass, and no LinkedIn or Indeed submission.</p></section>;
+}
+
+// healthSending reads the sending flag from a health answer: only a real
+// boolean counts, and a failed call or a missing flag stays unknown.
+function healthSending(health:Promise<unknown>):Promise<boolean|null>{
+  return health.then(h=>{const s=(h as {sending?:unknown}|null)?.sending;return typeof s==="boolean"?s:null},()=>null);
+}
+
+function Safety(){
+  const [sending,setSending]=useState<boolean|null>(null);
+  useEffect(()=>{healthSending(api("/health")).then(setSending)},[]);
+  return <SafetyBoundaries sending={sending}/>;
+}
+
 export default function Settings(){
   const r=useRouter();
   // Members (#128) see their own sections only; the cards about how this
@@ -139,7 +162,7 @@ export default function Settings(){
     <Header eyebrow="Workspace" title="Settings" description="JobPilot Core is configured through local environment variables."/>
     <div className="grid gap-5 md:grid-cols-2">
       {admin&&<section className="card"><h2 className="font-semibold">Generation mode</h2><p className="muted mt-2">Deterministic templates are active. They use only profile, experience, skill, and project data—no API key required.</p><span className="mt-4 inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">OFFLINE-SAFE</span></section>}
-      {admin&&<section className="card"><h2 className="font-semibold">Safety boundaries</h2><p className="muted mt-2">This product never submits applications, bypasses CAPTCHA, or automates job boards. Apply links always open for manual review.</p></section>}
+      {admin&&<Safety/>}
       <QuietReminders/>
       <GoogleLink/>
       {me&&me.agent_tokens!=="off"&&<Tokens policy={me.agent_tokens}/>}

@@ -11,6 +11,7 @@ import (
 	"jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/llm"
 	"jobpilot/core/api/internal/models"
+	"jobpilot/core/api/internal/technology"
 )
 
 // Tailoring re-emphasises what the candidate already has. It never adds, and it
@@ -143,8 +144,8 @@ func withCV(profile models.Profile, baseText string) (models.Profile, []string) 
 			*field.into = field.from
 		}
 	}
-	if merged.YearsExperience == 0 {
-		merged.YearsExperience = fromCV.YearsExperience
+	if merged.YearsExperience == 0 && fromCV.YearsExperience != nil {
+		merged.YearsExperience = *fromCV.YearsExperience
 	}
 	if len(merged.Skills) == 0 {
 		merged.Skills = fromCV.Skills
@@ -227,6 +228,7 @@ func orderSkills(profile models.Profile, job models.Job, postingSet map[string]b
 		history.WriteString(strings.ToLower(experience.Title + " " + experience.Description + " "))
 	}
 	var entries []entry
+	var postingMentions map[string]int
 	held := map[string]bool{}
 	for _, skill := range profile.Skills {
 		name := strings.TrimSpace(skill.Name)
@@ -238,12 +240,21 @@ func orderSkills(profile models.Profile, job models.Job, postingSet map[string]b
 		if inVocabulary {
 			held[normalized[0]] = true
 		}
-		wants := inVocabulary || countWord(postingText, strings.ToLower(name)) > 0
-		// An all-capitals name such as REST or AWS must appear as written,
-		// whichever way it matched: in lower case it is often just a word, as
-		// in "the rest of the team".
-		if name == strings.ToUpper(name) {
+		var wants bool
+		switch key := technology.Canonical(name); {
+		case technology.HasEverydayUses(key):
+			// Only the vocabulary can tell a skill that is also an ordinary word
+			// from that word ("go-to-market", a worker node), so its reading decides.
+			if postingMentions == nil {
+				postingMentions = technology.Mentions(job.Title, job.Description)
+			}
+			wants = postingMentions[key] > 0
+		case name == strings.ToUpper(name):
+			// An all-capitals name such as REST or AWS must appear as written: in
+			// lower case it is often just a word, as in "the rest of the team".
 			wants = countWord(job.Title+" "+job.Description, name) > 0
+		default:
+			wants = inVocabulary || countWord(postingText, strings.ToLower(name)) > 0
 		}
 		entries = append(entries, entry{name: name, years: skill.Years, wants: wants, mentions: countWord(history.String(), strings.ToLower(name))})
 	}

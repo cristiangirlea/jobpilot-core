@@ -87,16 +87,25 @@ func (r *Reader) personio(ctx context.Context, host, company, jobID, applyURL st
 	if err != nil {
 		return known, err
 	}
-	response, err := r.client.Do(request)
+	response, err := r.personioClient().Do(request)
 	if err != nil {
 		return known, fmt.Errorf("could not reach the employer's job board: %w", err)
 	}
 	defer response.Body.Close()
 	switch {
-	case r.companyGone(response.Request.URL):
+	case personioRedirect(response.StatusCode):
+		// The redirect guard stopped at a hop off Personio's career sites.
 		// A company Personio no longer hosts is sent to Personio's own home
-		// page, whatever that page then answers: none of its postings exist.
-		return known, ErrNotFound
+		// page, over HTTPS on the default port: none of its postings exist.
+		// Anywhere else leaves the form unread, never the job closed.
+		if location, err := response.Location(); err == nil && location.Scheme == "https" && location.User == nil && location.Port() == "" && personioHomepage(location) {
+			return known, ErrNotFound
+		}
+		return known, errPersonioUnusable
+	case response.StatusCode >= 300 && response.StatusCode <= 399:
+		// A status the client never follows is no redirect, and its body is
+		// no form.
+		return known, errPersonioUnusable
 	case response.StatusCode == http.StatusNotFound:
 		return known, ErrNotFound
 	case response.StatusCode != http.StatusOK:
@@ -113,15 +122,53 @@ func (r *Reader) personio(ctx context.Context, host, company, jobID, applyURL st
 	return convertPersonio(form, known), nil
 }
 
-// companyGone tells whether a request for a career site ended on Personio's
-// home page, which is where Personio sends a company it no longer hosts. Only
-// that page counts: any other detour leaves the form unread, never the job
-// closed. Tests stand any host but the stub's in for it.
-func (r *Reader) companyGone(final *url.URL) bool {
-	if r.personioBase != "" {
-		return !strings.HasPrefix(final.String(), r.personioBase)
+// personioClient is the reader's client with a guard on redirects: a hop is
+// followed only to a Personio career site (or, in tests, the stub's origin),
+// checked before it is requested. Any other hop, Personio's home page
+// included, is not requested; the redirect itself is the answer.
+func (r *Reader) personioClient() *http.Client {
+	guarded := *r.client
+	guarded.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if !r.personioSite(next.URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
 	}
-	return personioHomepage(final)
+	return &guarded
+}
+
+// personioRedirect tells whether a status is one Go's client follows, so the
+// only kind of 3xx the redirect guard can have stopped.
+func personioRedirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
+// personioSite tells whether a page is on a Personio career site, over HTTPS
+// on the default port with no user info, or on the origin a test pointed the
+// reader at. The host must be plain ASCII: case-insensitive matching would
+// otherwise let a look-alike such as the Kelvin sign pass for a "k".
+func (r *Reader) personioSite(page *url.URL) bool {
+	if page.User != nil {
+		return false
+	}
+	if r.personioBase != "" {
+		base, err := url.Parse(r.personioBase)
+		return err == nil && page.Scheme == base.Scheme && page.Host == base.Host
+	}
+	host := page.Hostname()
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return page.Scheme == "https" && page.Port() == "" && personioPattern.MatchString(host)
 }
 
 var personioHome = regexp.MustCompile(`^(?:/[a-z]{2}(?:-[a-z]{2})?)?/?$`)

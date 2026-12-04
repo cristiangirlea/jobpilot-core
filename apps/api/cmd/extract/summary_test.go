@@ -157,6 +157,17 @@ func TestSummaryRedactsSettings(t *testing.T) {
 	}
 }
 
+func TestSummaryNamesEachScoringMode(t *testing.T) {
+	for _, mode := range []string{"off", "shadow", "on"} {
+		api := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			reply(w, extractionSummary{Scoring: mode, Model: "example-model", PromptVersion: "prompt-v1", ScoreDifferences: []scoreDifference{{}}})
+		})
+		if code, stdout, stderr := summaryCommand(t, api); code != 0 || !strings.HasPrefix(stdout, "Scoring: "+mode+"\n") || stderr != "" {
+			t.Fatalf("mode %s: code %d, stdout %q, stderr %q", mode, code, stdout, stderr)
+		}
+	}
+}
+
 func TestSummaryErrors(t *testing.T) {
 	const badResponse = "summary response failed (bad_response)"
 	for _, tc := range []struct {

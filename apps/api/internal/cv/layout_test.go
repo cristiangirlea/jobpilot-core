@@ -55,7 +55,7 @@ func TestParseReadsAPipeSeparatedHeader(t *testing.T) {
 			t.Errorf("%s = %q, want %q", field, got[field], w)
 		}
 	}
-	if p.YearsExperience != 11 {
+	if p.YearsExperience == nil || *p.YearsExperience != 11 {
 		t.Errorf("years = %v, want 11 from \"11+ years building\"", p.YearsExperience)
 	}
 }

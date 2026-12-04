@@ -87,7 +87,7 @@ On first startup, Compose builds the API and web images, waits for PostgreSQL, a
 
 ### Staging on demand
 
-Before a release, try the exact commit in a throwaway copy with invented data:
+Before a deploy, try the exact commit in a throwaway copy with invented data:
 
 ```bash
 make staging-up REF=master    # or a branch on origin, pr/123, or a commit
@@ -274,7 +274,7 @@ Authentication tokens are stored in browser `localStorage`. The API client sends
 
 ## Candidate profile
 
-The profile can be filled by hand or imported from an uploaded CV (PDF or DOCX). Parsing is deterministic and never invents a value: a field it cannot find stays empty and earns a warning. It reads sidebar layouts ("Go 5 years"), "Skills: a, b" lines, "Category: a, b (c, d), e / f" skills sections that wrap across lines, pipe-separated headlines and contact lines, and role headers written "Company | Title | Location | Dates" even when the PDF wraps them.
+The profile can be filled by hand or imported from an uploaded CV (PDF or DOCX). Parsing is deterministic and never invents a value: a field it cannot find stays empty and earns a warning. It reads sidebar layouts ("Go 5 years"), "Skills: a, b" lines, "Category: a, b (c, d), e / f" skills sections that wrap across lines, pipe-separated headlines and contact lines, and role headers written "Company | Title | Location | Dates" even when the PDF wraps them. Without a summary heading, prose between the contact lines and the first section is read as the summary. Overall years come only from what the summary or headline states, never from a technology's or a skill's years, and stay null with a warning when the CV states none. Page numbers that run as a page sequence are ignored, and a combined Education and Languages section is split on its Languages label and on language-with-level lines.
 
 Supported data includes:
 
@@ -487,15 +487,41 @@ can lack a comparison until the next scoring pass, and the summary counts only s
 from the job's current answer. The background write changes only the shadow column and prepares
 nothing. No trigger reads `job_matches`, so it opens, resolves and changes no notification.
 
-With an extraction, the skill match is the share of the posting's required entries (weight 2) and
-nice-to-have entries (weight 1) that the profile holds, where an entry is met by any of its
-alternatives. As with the rules, the share counts entries that name a technology from the
-vocabulary and entries the profile holds; ways of working are left out. Any other requirement,
+With an extraction, the skill match is the share of the posting's required entries (weight 2),
+nice-to-have entries and the team's stack (weight 1 each) that the profile holds, where an entry
+is met by any of its alternatives. A general entry that names no technology itself, such as
+"cloud providers such as AWS", is also met by a vocabulary technology its quote gives as an
+example: after "such as", "e.g.", "for example", "for instance", "including", "like" or an
+opening parenthesis that follows the entry's own words in the same list item (no comma,
+semicolon, line break, "and" or "or" in between, except a comma right before the marker), up to
+the end of the clause, the sentence or the parentheses. When another entry with the same quote names one of those technologies, the
+model split that list into entries and the general entry takes no examples, so a list is never
+credited to its neighbours. As with the rules, the
+share counts entries that name a technology from the vocabulary, general entries with such
+examples, and entries the profile holds; ways of working are left out. Any other requirement,
 such as years of pre-sales work or communication skills, is listed among the missing skills when
 it is required, but it does not lower the score. A posting with nothing left to count scores the
 neutral 15. A stored comparison keeps the formula it was made with: after an upgrade that changes
 how the extraction scores, saving the profile, an exclusion or the active filter re-scores every
 match of that account before its summary is read.
+
+### Scoring with the extraction
+
+In `on` mode, a job with a current extraction is scored with it, and the user sees that
+evaluation: the skill match above, the extracted seniority level, and the extraction's warnings
+(years of experience, conditions). The comparison with the rules is still stored beside the match,
+so the summary keeps working. A job without a current extraction (new since the last batch, a
+changed description, a rejected answer, a server without a model) is scored by the rules as
+before. What changes for a posting is that a profile skill it only names in passing no longer
+counts: a sales posting that says "go farther" asks for no Go. Rejections do not change: the
+filters, exclusions and eligibility gates read the posting either way, and an evaluation that
+disagrees with the rules about a rejection is never shown. Storing an answer re-scores the
+visible match of every account that has one, in the background under its matching lock, and
+prepares nothing. The job page and `get_job` show the entries the score read, the seniority, the
+years and the conditions, each with the posting's own words as its quote, as the employer's text;
+they show them only for a match that was scored with that answer. Matches stored before the
+switch keep the rules' result until they are re-scored: saving the profile, an exclusion or the
+active filter once re-scores every match of that account.
 
 ## Application generation
 
@@ -591,7 +617,7 @@ A profile filled from a CV that parsed badly keeps the damage: the import above 
 
 What a proposal holds. Creating one changes nothing. The record keeps who asked for it (the browser or an agent token, shown on the review page), the source CV's record and parsed facts as they were with the SHA-256 of its file (not the CV's text: the record outlives the CV), the whole profile before (fields, roles, skills, projects and excluded companies), the profile as proposed, the list of fields that differ with both values, and the parser's warnings plus one for each role with unknown dates or no employer. It is the user's private data, kept even when the source CV is deleted later and removed only with the account; there is no route that deletes a repair.
 
-What is replaced. Only facts the CV states: name, email, phone, location, links, current title, summary, certifications, languages, and overall years when the parse has a positive value (zero means the parser found none). The role list and the skill list are each replaced whole when the CV has one, and kept whole when it has none. Given and family name, desired titles, seniorities, salary, rate, currency, work preference, countries, time zones, authorization, notice period, industries and projects are never touched. An employer that leaves the role list is added to the excluded companies, by its name and domain (by its domain alone when the role had no company name), so a repair never lets a previous employer back into the matches; the user's own exclusions stay.
+What is replaced. Only facts the CV states: name, email, phone, location, links, current title, summary, certifications, languages, and overall years when the parse has a positive value (null means the CV states none, and parses stored before contract 18 used zero for that). The role list and the skill list are each replaced whole when the CV has one, and kept whole when it has none. Given and family name, desired titles, seniorities, salary, rate, currency, work preference, countries, time zones, authorization, notice period, industries and projects are never touched. An employer that leaves the role list is added to the excluded companies, by its name and domain (by its domain alone when the role had no company name), so a repair never lets a previous employer back into the matches; the user's own exclusions stay.
 
 Who decides. `POST /api/profile/repairs/{id}/decision` takes `apply`, `reject` or `restore` from a browser session only; an agent token gets 403 whatever its scope. Each decision names the fingerprint the page showed (`expected_fingerprint`), and apply is refused with 409 when the profile, the excluded companies or the source CV (file, parse or text) differ from what the proposal was built from; approving or relabelling that CV in between does not. Restore puts back the whole state before the repair, with the rows' original ids, and is refused when the profile was edited after the apply, so it never overwrites later work. Apply and restore run the usual re-scoring of stored jobs; neither approves a CV or releases an outbox entry.
 
@@ -642,7 +668,7 @@ Ashby has no documented form API, but its public job page loads the form from `j
 
 Recruitee serves every careers site, on `<company>.recruitee.com` or on the employer's own domain, with a public JSON API beside its pages: `/api/offers/<slug>` describes an offer and its form. The reader lays it out as the applicant sees it: the standard fields the employer switched on (phone, CV, cover letter, photo, academic title), the location question when it is shown, then the employer's own questions in order, with Recruitee's HTML-escaped text unescaped. A salutation states gender, so an optional one is skipped and a required one is left to the applicant; a photo, like any upload other than the CV and letter, is theirs to add. On recruitee.com a 404 means the offer is gone. A posting on another domain at a `/o/<slug>` path is only read once the API there answers, and a 404 closes it only when that host's offer list shows it is a Recruitee site. An answer that is not Recruitee's JSON means the site is something else, applied to by hand; a timeout or server error leaves the form unread for now, never written off. The API is always asked over https. Those employer domains are reached through a client that refuses private addresses, shared with the link checker, since the host comes from a job link.
 
-Personio publishes no form API for applicants. Its careers pages (`<company>.jobs.personio.de/job/<id>`) are a Next.js site, and the page at `/job/<id>/apply` carries the job's whole form in the data it streams to the browser: each field's label, type, required flag and options, and the document slots. The reader decodes that data, read-only and only on Personio's hosts. Options arrive as an id-to-label object and are read in the page's order; the terse standard labels ("First", "Last") are named the way the answer resolver knows them; the CV and cover-letter slots are attached, and any other document is the applicant's to upload. A 404 for the job means it is gone, and so does being sent to Personio's home page, which is where Personio sends a company it no longer hosts. A page that stops carrying the form leaves it unread, never the job closed.
+Personio publishes no form API for applicants. Its careers pages (`<company>.jobs.personio.de/job/<id>`) are a Next.js site, and the page at `/job/<id>/apply` carries the job's whole form in the data it streams to the browser: each field's label, type, required flag and options, and the document slots. The reader decodes that data, read-only and only on Personio's hosts. Options arrive as an id-to-label object and are read in the page's order; the terse standard labels ("First", "Last") are named the way the answer resolver knows them; the CV and cover-letter slots are attached, and any other document is the applicant's to upload. A 404 for the job means it is gone, and so does being sent to Personio's home page, which is where Personio sends a company it no longer hosts. Redirects are checked before each hop: only hops to a Personio career site over HTTPS on the default port (an ASCII host, no user info) are followed, the home page over HTTPS is judged from the redirect without being requested, and any other target is never requested and leaves the form unread, as does a 3xx status the client never follows. A page that stops carrying the form leaves it unread, never the job closed.
 
 Lever and SmartRecruiters are detected so the composer can name the ATS, but their forms are not read yet, so those jobs report `ErrUnsupported` and are applied to by hand.
 
@@ -879,7 +905,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 | `GET` | `/api/matches` | List accepted matches |
 | `GET` | `/api/matches/{id}` | Read one match |
 
-Both job lists take optional parameters: `state` (`accepted`, `rejected` or `all`; `/api/matches` is accepted only), `min_score` (0 to 100), `open=true` to leave out closed postings and ones the user reported gone, `q` (up to 60 characters) to keep jobs whose title, description or skills contain it as a whole word, ignoring case (plus and hash belong to a word, so `c` is not `c#`; a final dot is a full stop), `fields=summary` to leave descriptions out, and `limit` (1 to 500) with `offset`. A bad value is a `422` naming the parameter. Without any, the list is whole, as clients built before the parameters expect. Every response carries `X-Total-Count`, the number of jobs matching before `limit` and `offset`. A whole list is large: it was 14.4 MB on a full account, mostly descriptions, so a client that pages should ask for the summary and read one job for its text.
+Both job lists take optional parameters: `state` (`accepted`, `rejected` or `all`; `/api/matches` is accepted only), `min_score` (0 to 100), `open=true` to leave out closed postings and ones the user reported gone, `q` (up to 60 characters) to keep jobs whose title, description or skills contain it as a whole word, ignoring case (plus and hash belong to a word, so `c` is not `c#`; a final dot is a full stop), `applied=only` or `applied=hide` to keep or leave out the jobs the user applied to (an application made here, or an application-history entry inside the filter's lookback), `fields=summary` to leave descriptions out, and `limit` (1 to 500) with `offset`. Jobs in the lists and on their pages carry `applied_here` when the user's application to that job here counts as made (contract 17). A bad value is a `422` naming the parameter. Without any, the list is whole, as clients built before the parameters expect. Every response carries `X-Total-Count`, the number of jobs matching before `limit` and `offset`. A whole list is large: it was 14.4 MB on a full account, mostly descriptions, so a client that pages should ask for the summary and read one job for its text.
 
 ### Discovery endpoints
 
@@ -1024,7 +1050,7 @@ The transport is stdio, so the binary logs to stderr only. Each tool call is log
 
 On startup the server reads `GET /api/health`. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the one the server was written against is also a warning, and the one tool where the difference would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly.
 
-The catalog an agent host downloads at the start of every session is 40,344 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,955 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1033,8 +1059,8 @@ The catalog an agent host downloads at the start of every session is 40,344 byte
 | `get_profile` | read | Candidate facts the agent may use when writing |
 | `propose_profile_repair` | write | Propose refreshing the profile from one stored base CV. Changes nothing until the user applies it in the web app; returns the warnings and a summary of the changes |
 | `get_profile_repairs` | read | The newest 100 repair proposals with their status, or one proposal's warnings and changes by `proposal_id` |
-| `list_jobs` | read | Accepted (default), rejected, or all evaluated jobs as summaries, with `min_score` and `limit`; one page is fetched from the API. Closed postings only with `include_closed`, marked closed |
-| `get_job` | read | Full posting plus score breakdown, reasons, warnings, and rejection reasons |
+| `list_jobs` | read | Accepted (default), rejected, or all evaluated jobs as summaries, with `min_score` and `limit`; one page is fetched from the API. Closed postings only with `include_closed`, marked closed. `applied` (`only` or `hide`) keeps or leaves out the jobs applied to, refused against an API below contract 17; summaries carry `applied_here` |
+| `get_job` | read | Full posting plus score breakdown, reasons, warnings, and rejection reasons; with extraction scoring on, the requirements the score read, with their quotes |
 | `list_pending_decisions` | read | Everything waiting for the user, oldest first, each with `how_to_resolve`; `include_resolved` adds the history, and `after` the following page |
 | `report_job_unavailable` | write | Report a posting as no longer available when the user says so; the link is checked at once, and the result says whether it closed for everyone or is hidden from this user until a second report. Taking a report back is web-only |
 | `get_filters` | read | Filter presets, so the agent can explain exactly why a job was rejected |
@@ -1183,7 +1209,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `029_profile_repairs.sql` | Retained source-bound profile repair proposals and reversible snapshots |
 | `030_application_history_policy.sql` | The application-history rule on filter presets, the names an imported employer was stated under, and the views that apply the rule when a match is read |
 | `031_job_extractions.sql` | Stores extraction results for discovered postings by model and prompt version. |
-| `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself. |
+| `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself; in `on` mode it also names the extraction the visible score used. |
 
 Core entities:
 
@@ -1242,7 +1268,7 @@ Set either the value or its file path, never both; files must be non-empty and a
 | `GOOGLE_ALLOW_SIGNUP` | `true` lets a Google account create a JobPilot account when no account has its email and `REGISTRATION=open`; unset, Google signs in only accounts it was linked to under Settings |
 | `ATS_RECRUITEE_URL` | One origin for every Recruitee careers site's offer API; unset, each site's own host is used. Point it at a fake as above |
 | `EXTRACTION_MODEL` | Model name for posting extraction. Empty by default, which turns extraction off. |
-| `EXTRACTION_SCORING` | Empty or `off` (the default) stores extractions without reading them for scoring. In `shadow`, each scoring pass also scores the job with its current extraction and stores that evaluation beside the match. Users still see the rules' score, warnings and rejections. The API refuses any other value at startup. |
+| `EXTRACTION_SCORING` | Empty or `off` (the default) stores extractions without reading them for scoring. In `shadow`, each scoring pass also scores the job with its current extraction and stores that evaluation beside the match. Users still see the rules' score, warnings and rejections. In `on`, users see the extraction's evaluation where a job has a current one ("Scoring with the extraction"), and the comparison is still stored. The API refuses any other value at startup. |
 | `OUTBOX_SENDER_ENABLED` | `true` sends approved outbox entries through the employer's form ("Sending approved applications"); anything else, the default, leaves them queued. `GET /api/health` reports it as `sending` |
 | `OUTBOX_SEND_DELAY_SECONDS` | How long an approval waits before it is sent, so it can still be removed; defaults to `120` |
 

@@ -204,7 +204,8 @@ func TestExtractionScoring(t *testing.T) {
 		{"trimmed off", " off ", "", true},
 		{"shadow", "shadow", "shadow", true},
 		{"trimmed shadow", " shadow\t", "shadow", true},
-		{"on", "on", "on", false},
+		{"on", "on", "on", true},
+		{"trimmed on", " on ", "on", true},
 		{"unknown", "SHADOW", "SHADOW", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,7 +219,7 @@ func TestExtractionScoring(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			} else if err == nil || err.Error() != "EXTRACTION_SCORING must be off or shadow" {
+			} else if err == nil || err.Error() != "EXTRACTION_SCORING must be off, shadow or on" {
 				t.Fatalf("Validate() = %v, want the extraction scoring error", err)
 			}
 		})

@@ -7,6 +7,7 @@ import (
 
 	"jobpilot/core/api/internal/llm"
 	"jobpilot/core/api/internal/models"
+	"jobpilot/core/api/internal/technology"
 )
 
 // Sources a cover letter can come from.
@@ -146,9 +147,8 @@ func stripMarkup(v string) string {
 	depth := 0
 	tagStart := 0
 	for i, r := range v {
-		if r == '<' && i+1 < len(v) {
-			next := v[i+1]
-			if 'a' <= next && next <= 'z' || 'A' <= next && next <= 'Z' || next == '/' || next == '!' || next == '?' {
+		if r == '<' {
+			if technology.StartsTag(v[i+1:]) {
 				if depth == 0 {
 					tagStart = i
 				}

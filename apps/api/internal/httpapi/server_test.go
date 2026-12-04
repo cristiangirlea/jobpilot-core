@@ -166,6 +166,11 @@ func TestJobQueryReadsListParameters(t *testing.T) {
 		{url: "/api/jobs?q=%20Node.js%20", want: store.JobQuery{Search: "Node.js"}},
 		{url: "/api/jobs?q=", want: store.JobQuery{}},
 		{url: "/api/jobs?q=" + strings.Repeat("x", 61), problem: "q"},
+		{url: "/api/jobs?applied=only", want: store.JobQuery{Applied: "only"}},
+		{url: "/api/matches?applied=hide&limit=10&offset=10", fixed: "accepted", want: store.JobQuery{State: "accepted", Applied: "hide", Limit: 10, Offset: 10}},
+		{url: "/api/jobs?applied=", want: store.JobQuery{}},
+		{url: "/api/jobs?applied=yes", problem: "applied must be only or hide"},
+		{url: "/api/jobs?applied=ONLY", problem: "applied must be only or hide"},
 	} {
 		got, problem := jobQuery(httptest.NewRequest("GET", c.url, nil), c.fixed)
 		if c.problem != "" {
