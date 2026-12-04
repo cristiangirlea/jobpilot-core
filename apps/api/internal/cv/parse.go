@@ -201,7 +201,7 @@ phone:
 		// A contact line such as "Country | +40 700 000 000 | me@example.com"
 		// is judged one segment at a time.
 		for _, segment := range contactSegments(line) {
-			if number := phoneIn(segment); number != "" {
+			if number := phoneOf(segment); number != "" {
 				p.Phone = number
 				break phone
 			}
@@ -293,11 +293,22 @@ func isYearRange(text string) bool {
 }
 
 // phoneLabel and phoneNote are the words around a number on a contact line,
-// as in "Phone: +351 ..." or "+351 ... (mobile)".
+// as in "Phone: +351 ...", "M: +351 ..." or "+351 ... (mobile)". A one-letter
+// label stands alone, so "Portugal" keeps its "P"; a note names a kind of
+// phone, so "150 000 000 (requests a day)" stays a metric.
 var (
-	phoneLabel = regexp.MustCompile(`(?i)^(?:phone|tel(?:ephone)?|mobile|mob|cell|[mtp])\.?\s*:?\s*`)
-	phoneNote  = regexp.MustCompile(`\s*\([^()]*\)$`)
+	phoneLabel = regexp.MustCompile(`(?i)^(?:phone|tel(?:ephone)?|mobile|mob|cell|[mtp]\b)\.?\s*:?\s*`)
+	phoneNote  = regexp.MustCompile(`(?i)\s*\(\s*` + phoneWord + `(?:\s*(?:/|,|&|\band\b|\bor\b)\s*` + phoneWord + `)*\s*\)$`)
 )
+
+// phoneWord names a kind of phone in a note: "(mobile)", "(mobile/WhatsApp)".
+const phoneWord = `(?:mobile|mob|cell(?:ular)?|phone|tel|home|work|office|private|personal|whatsapp|signal|telegram|landline)`
+
+// phoneOf returns the phone number a contact segment holds, label and note
+// set aside.
+func phoneOf(segment string) string {
+	return phoneIn(phoneNote.ReplaceAllString(phoneLabel.ReplaceAllString(segment, ""), ""))
+}
 
 // contactLinePlace reads the place from a separated contact line, such as
 // "Portugal" in "Portugal | Remote (EU) | +351 ... | me@example.com": the first
@@ -306,7 +317,7 @@ func contactLinePlace(lines []string, name string) string {
 	for _, line := range lines {
 		segments := contactSegments(line)
 		if len(segments) < 2 || !(strings.Contains(line, "@") || slices.ContainsFunc(segments, func(s string) bool {
-			return phoneIn(phoneNote.ReplaceAllString(phoneLabel.ReplaceAllString(s, ""), "")) != ""
+			return phoneOf(s) != ""
 		})) {
 			continue
 		}

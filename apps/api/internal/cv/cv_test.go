@@ -290,6 +290,9 @@ Portugal | Phone: +351 912 345 678`, "Portugal"},
 		"a phone with a note and no email": {`JANE EXAMPLE
 Platform Engineer
 Portugal | +351 912 345 678 (mobile)`, "Portugal"},
+		"a phone with a note naming two channels": {`JANE EXAMPLE
+Platform Engineer
+Portugal | +351 912 345 678 (mobile/WhatsApp)`, "Portugal"},
 		"a year beside an email": {`JANE EXAMPLE
 Platform Engineer
 Lisbon | Available from 2025 | jane@example.com`, "Lisbon"},
@@ -329,5 +332,32 @@ Platform Engineer
 jane@example.com
 Globex | Backend Engineer | 01.2018 - 12.2023`).Phone; got != "" {
 		t.Errorf("a date range read as the phone: %q", got)
+	}
+}
+
+func TestParseReadsALabelledPhone(t *testing.T) {
+	for _, line := range []string{
+		"Phone: +351 912 345 678",
+		"Tel. +351 912 345 678",
+		"Portugal | Mobile: +351 912 345 678",
+		"+351 912 345 678 (mobile)",
+		"M: +351 912 345 678 | jane@example.com",
+		"T. +351 912 345 678",
+		"+351 912 345 678 (mobile/WhatsApp)",
+		"+351 912 345 678 (WhatsApp & Signal)",
+	} {
+		if got := Parse("JANE EXAMPLE\nPlatform Engineer\n" + line).Phone; got != "+351 912 345 678" {
+			t.Errorf("%q: phone %q", line, got)
+		}
+	}
+	for _, line := range []string{
+		"Globex | Backend Engineer | Phone: 01.2018 - 12.2023",
+		"Tel. 2018.01 - 2023.12",
+		"120 000 000 (requests a day)",
+		"Lisbon | 1.200.000.000 (monthly events)",
+	} {
+		if got := Parse("JANE EXAMPLE\nPlatform Engineer\n" + line).Phone; got != "" {
+			t.Errorf("%q: phone %q, want none", line, got)
+		}
 	}
 }
