@@ -4,9 +4,11 @@ Self-hosted job search assistant: discovers jobs from public APIs and employer b
 one against the user's profile and filters, drafts factual application material, and tracks
 applications. A Go API on PostgreSQL, a Next.js web app, and an MCP server.
 
-This repository is a public copy of a private one: the same commit history with personal details
-replaced by invented ones, without its issues and pull requests. Numbers such as `#128` in the
-text and in commit messages refer to that repository.
+This is the project's repository since 2026-12-04. The history before that date was carried over
+from an earlier repository with personal details replaced by invented ones; numbers such as `#128`
+in that history, and in text written before that date, refer to the earlier repository's issues and
+pull requests, not to this one's. Everything here is public: no personal details, real-use notes or
+CV text anywhere, and a security weakness is never filed as a public issue before its fix.
 
 `README.md` is the canonical design document: read its "Resume work" reading order, the section
 for the area you touch, and "Contributor invariants" before changing behaviour. It is long; read
@@ -104,9 +106,8 @@ is one per clone, shared by every worktree: check `make staging-status` before `
 - Commit messages and PR text: plain sentences, optionally an area first (`Migrations: ...`,
   `CI: ...`). No conventional-commit prefixes, no emoji, no AI attribution lines. Commit under
   a GitHub no-reply address (check `git config user.email`).
-- CI runs on GitHub's runners (`ubuntu-latest`). It builds the images but publishes nothing: the
-  jobs that push images to a registry and move a deploy pull request (README, "Kubernetes")
-  belong to the private repository this copy is exported from.
+- CI runs on GitHub's runners (`ubuntu-latest`). It builds the images but publishes nothing; a
+  production server builds its own images from a checkout (`docker compose build`).
 - Keep the Makefile and `ci.yml` in step (the workflow's header says so).
 - Other sessions merge concurrently: migration and PR numbers can be taken between branch and merge.
   Check `ls migrations` and merge `master` into the branch before the checks that precede a merge.
