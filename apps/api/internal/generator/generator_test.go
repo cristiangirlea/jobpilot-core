@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
@@ -85,5 +86,49 @@ func TestTemplatesUseProfileData(t *testing.T) {
 	}
 	if strings.Contains(d.CoverLetter, "Kubernetes") {
 		t.Fatal("invented data")
+	}
+}
+
+func TestDraftsStateYearsOnlyWhenTheProfileHasThem(t *testing.T) {
+	job := models.Job{JobInput: models.JobInput{Title: "Go Engineer", Company: "Example"}}
+	drafts := func(d models.Documents) map[string]string {
+		return map[string]string{
+			"recruiter message": d.RecruiterMessage,
+			"cover letter":      d.CoverLetter,
+			"candidate summary": d.CandidateSummary,
+			"about yourself":    d.Answers["Tell us about yourself."],
+		}
+	}
+	for _, tc := range []struct {
+		years float64
+		title string
+		want  string
+	}{
+		{0, "Backend Engineer", ""},
+		{-2, "Backend Engineer", ""},
+		{0.4, "Backend Engineer", ""},
+		{0.5, "Backend Engineer", ""},
+		{2.5, "Backend Engineer", "with 2 years of experience"},
+		{1, "Backend Engineer", "with 1 year of experience"},
+		{7, "Backend Engineer", "with 7 years of experience"},
+		{6.6, "Backend Engineer", "with 7 years of experience"},
+		{0, "", ""},
+		{3, "", "with 3 years of experience"},
+	} {
+		p := models.Profile{Name: "Ada Example", CurrentTitle: tc.title, YearsExperience: tc.years, Skills: []models.Skill{{Name: "Go"}}}
+		for name, text := range drafts(Generate(p, job, models.Evaluation{MatchedSkills: []string{"Go"}})) {
+			if title := cmp.Or(tc.title, "professional"); !strings.Contains(text, title) {
+				t.Errorf("years %v, %s lost the title: %q", tc.years, name, text)
+			}
+			if tc.want == "" && strings.Contains(text, "year") {
+				t.Errorf("years %v, %s states years: %q", tc.years, name, text)
+			}
+			if tc.want != "" && !strings.Contains(text, tc.want) {
+				t.Errorf("years %v, %s: want %q in %q", tc.years, name, tc.want, text)
+			}
+			if strings.Contains(text, " ,") || strings.Contains(text, " .") {
+				t.Errorf("years %v, %s has a stray space: %q", tc.years, name, text)
+			}
+		}
 	}
 }
