@@ -10,6 +10,8 @@ deployed commit.
 
 ## [0.1.0] - 2026-12-04
 
+- CV: a dated role line near the top is no longer read as the contact line, so its employer no longer becomes the location, and a one-comma sentence is not read as a place (#67)
+- Drafts: messages, cover letters, the summary and the "Tell us about yourself" answer leave the years out when the profile has none, instead of saying "0 years of experience" (#66)
 - Matching: an imported job is scored after a running re-score finishes, so it never saves a score from the profile, exclusions or filter that re-score replaced (#305)
 - CV: an unheaded introduction is read as the summary, overall years stay unknown unless the CV states them, and page numbers and a combined Education & Languages section no longer end up in education (#293)
 - ATS: the Personio reader checks each redirect before following it, and never requests a target off Personio's career sites (#203)
