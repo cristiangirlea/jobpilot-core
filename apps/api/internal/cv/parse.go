@@ -2,9 +2,11 @@ package cv
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"jobpilot/core/api/internal/models"
 )
@@ -199,13 +201,9 @@ phone:
 		// A contact line such as "Country | +40 700 000 000 | me@example.com"
 		// is judged one segment at a time.
 		for _, segment := range contactSegments(line) {
-			if match := phonePattern.FindString(segment); match != "" && countDigits(match) >= 9 && countDigits(match) <= 15 {
-				// A date range or a metric can look like a phone number; requiring
-				// the segment to be mostly the number itself avoids both.
-				if len(strings.TrimSpace(match)) >= len(segment)-2 {
-					p.Phone = strings.TrimSpace(match)
-					break phone
-				}
+			if number := phoneIn(segment); number != "" {
+				p.Phone = number
+				break phone
 			}
 		}
 	}
@@ -224,11 +222,30 @@ phone:
 		break
 	}
 	for _, line := range lines[:min(len(lines), 25)] {
-		if locationPattern.MatchString(line) && !strings.Contains(line, "@") {
+		if isPlaceLine(line) {
 			p.Location = line
 			break
 		}
 	}
+}
+
+// isPlaceLine reports a "City, Country" line: up to four words on each side of
+// the comma, as for a contact line's place, and no full stop after a lowercase
+// word, so a sentence with one comma is not one ("Washington, D.C." is; a rare
+// place name over four words is not).
+func isPlaceLine(line string) bool {
+	if !locationPattern.MatchString(line) {
+		return false
+	}
+	if words := strings.Fields(line); strings.HasSuffix(line, ".") && unicode.IsLower([]rune(words[len(words)-1])[0]) {
+		return false
+	}
+	for _, part := range strings.Split(line, ",") {
+		if len(strings.Fields(part)) > 4 {
+			return false
+		}
+	}
+	return true
 }
 
 // contactSegments splits a line on the separators contact lines use.
@@ -243,13 +260,54 @@ func contactSegments(line string) []string {
 	return out
 }
 
+// phoneIn returns the phone number a contact segment holds. A date range or a
+// metric can look like one, so the segment must be mostly a number of 9 to 15
+// digits.
+func phoneIn(segment string) string {
+	match := strings.TrimSpace(phonePattern.FindString(segment))
+	if digits := countDigits(match); digits < 9 || digits > 15 || len(match) < len(segment)-2 || isYearRange(match) {
+		return ""
+	}
+	return match
+}
+
+var digitGroup = regexp.MustCompile(`\d+`)
+
+// isYearRange reports two dates such as "01.2018 - 12.2023" or "2018-01 -
+// 2023-12": two years, and day or month numbers of one or two digits. A
+// number with a country code ("+44 20 1999 2001") is a phone.
+func isYearRange(text string) bool {
+	if strings.HasPrefix(text, "+") {
+		return false
+	}
+	years := 0
+	for _, group := range digitGroup.FindAllString(text, -1) {
+		switch {
+		case len(group) == 4 && (strings.HasPrefix(group, "19") || strings.HasPrefix(group, "20")):
+			years++
+		case len(group) > 2:
+			return false
+		}
+	}
+	return years == 2
+}
+
+// phoneLabel and phoneNote are the words around a number on a contact line,
+// as in "Phone: +351 ..." or "+351 ... (mobile)".
+var (
+	phoneLabel = regexp.MustCompile(`(?i)^(?:phone|tel(?:ephone)?|mobile|mob|cell|[mtp])\.?\s*:?\s*`)
+	phoneNote  = regexp.MustCompile(`\s*\([^()]*\)$`)
+)
+
 // contactLinePlace reads the place from a separated contact line, such as
 // "Portugal" in "Portugal | Remote (EU) | +351 ... | me@example.com": the first
 // segment that reads as a place rather than a way to reach the candidate.
 func contactLinePlace(lines []string, name string) string {
 	for _, line := range lines {
 		segments := contactSegments(line)
-		if len(segments) < 2 || !(strings.Contains(line, "@") || phonePattern.MatchString(line)) {
+		if len(segments) < 2 || !(strings.Contains(line, "@") || slices.ContainsFunc(segments, func(s string) bool {
+			return phoneIn(phoneNote.ReplaceAllString(phoneLabel.ReplaceAllString(s, ""), "")) != ""
+		})) {
 			continue
 		}
 		for _, segment := range segments {
