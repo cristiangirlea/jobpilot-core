@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/models"
 )
 
@@ -247,19 +248,21 @@ func fill(form webForm, sub Submission) ([]byte, string, error) {
 				return nil, "", err
 			}
 		default:
-			value, ok := answer.Answer, true
+			values, ok := []string{answer.Answer}, true
 			switch in.kind {
 			case kindText, kindTextarea:
 			case kindSelect, kindRadio, kindCheckbox:
-				value, ok = in.choose(answer.Answer)
+				values, ok = in.chooseAll(answer.Answer, answer.Type == ats.TypeMultiSelect)
 			default:
 				ok = false
 			}
 			if !ok {
 				return nil, "", HandBack(fmt.Sprintf("The employer's form does not offer your answer to %q as a choice, so nothing was sent. Prepare the application again, or apply on the employer's site.", answer.Label))
 			}
-			if err := writer.WriteField(answer.Field, value); err != nil {
-				return nil, "", err
+			for _, value := range values {
+				if err := writer.WriteField(answer.Field, value); err != nil {
+					return nil, "", err
+				}
 			}
 		}
 		filled[answer.Field] = true

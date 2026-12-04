@@ -11,6 +11,7 @@ package sender
 import (
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -155,15 +156,128 @@ func selectOptions(n *html.Node) []option {
 	return out
 }
 
-// choose finds the option an answer names, by its label or its value.
+// choose finds the option an answer names, by its label or its value. An
+// answer that names options with different values (one by its label, another
+// by its value, or two by the same label) is ambiguous and chooses nothing.
 func (i *input) choose(answer string) (string, bool) {
 	answer = strings.TrimSpace(answer)
+	chosen, found := "", false
 	for _, candidate := range i.options {
-		if strings.EqualFold(candidate.label, answer) || strings.EqualFold(candidate.value, answer) {
-			return candidate.value, true
+		if !strings.EqualFold(candidate.label, answer) && !strings.EqualFold(candidate.value, answer) {
+			continue
+		}
+		if found && chosen != candidate.value {
+			return "", false
+		}
+		chosen, found = candidate.value, true
+	}
+	return chosen, found
+}
+
+// selectionSeparator is what the answer resolver joins a multi-select
+// answer's selections with (answers.fitToQuestion). A bare comma is never a
+// separator: it is part of a label.
+const selectionSeparator = ", "
+
+// readingBudget bounds the search for readings of a multi-select answer. Every
+// candidate selection tried costs one step; an answer that needs more is
+// handed back, since the request has no deadline that would stop it.
+const readingBudget = 10000
+
+// chooseAll finds the options an answer selects. The answer resolver stores a
+// multi-select answer as one string with its selections joined by ", ", and an
+// option's label may hold ", " too, so a multi-select answer is read as whole
+// options separated by ", ", in every way it can be. Exactly one reading is
+// used; none, more than one that would send different values, or a search
+// longer than readingBudget hands the entry back. Blank parts (", English",
+// "English, , Romanian", "English, ") are ignored, a selection named twice is
+// sent once, and more than one selection fits only a control that sends
+// several values.
+func (i *input) chooseAll(answer string, multi bool) ([]string, bool) {
+	if !multi {
+		value, ok := i.choose(answer)
+		return []string{value}, ok
+	}
+	// No option matches a part longer than its longest label or value, so
+	// a part stops growing there.
+	longest := 0
+	for _, candidate := range i.options {
+		longest = max(longest, utf8.RuneCountInString(candidate.label), utf8.RuneCountInString(candidate.value))
+	}
+	var readings [][]string
+	seen := map[string]bool{}
+	dead := map[int]bool{} // offsets from which no reading reaches the end
+	steps := 0
+	// read tries every option, or blank part, that starts at start and ends
+	// at a separator or the end of the answer. It reports whether any reading
+	// reached the end, and stops once two different readings are known or
+	// the budget is spent.
+	var read func(start int, values []string) bool
+	read = func(start int, values []string) bool {
+		if dead[start] {
+			return false
+		}
+		found := false
+		for end := start; end <= len(answer); end++ {
+			if end < len(answer) && !strings.HasPrefix(answer[end:], selectionSeparator) {
+				continue
+			}
+			part := strings.TrimSpace(answer[start:end])
+			if utf8.RuneCountInString(part) > longest {
+				break
+			}
+			if steps++; steps > readingBudget {
+				return true
+			}
+			next := values
+			if part != "" {
+				value, ok := i.choose(part)
+				if !ok {
+					continue
+				}
+				next = append(values[:len(values):len(values)], value)
+			}
+			if end == len(answer) {
+				found = true
+				distinct := unique(next)
+				if key := strings.Join(distinct, "\x00"); !seen[key] {
+					seen[key] = true
+					readings = append(readings, distinct)
+				}
+			} else if read(end+len(selectionSeparator), next) {
+				found = true
+			}
+			if len(readings) > 1 || steps > readingBudget {
+				return true
+			}
+		}
+		if !found {
+			dead[start] = true
+		}
+		return found
+	}
+	read(0, nil)
+	if steps > readingBudget || len(readings) != 1 || len(readings[0]) == 0 {
+		return nil, false
+	}
+	if len(readings[0]) > 1 && !i.multiple && i.kind != kindCheckbox {
+		return nil, false
+	}
+	return readings[0], true
+}
+
+// unique keeps the first of each value, in order: a browser sends a selection
+// once however often the answer names it.
+func unique(values []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !seen[value] {
+			seen[value] = true
+			out = append(out, value)
 		}
 	}
-	return "", false
+	return out
 }
 
 func attr(n *html.Node, key string) string {
