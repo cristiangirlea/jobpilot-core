@@ -234,3 +234,28 @@ func TestDatedProjectsStayOutOfEmployment(t *testing.T) {
 		t.Fatalf("unexpected employment history: %+v", p.Experiences)
 	}
 }
+
+// A place can start with a word that is also a contact label: a label word and
+// a comma start a place; a label with a handle, a note or another label does not.
+func TestParseReadsAPlaceThatStartsWithAContactLabel(t *testing.T) {
+	head := "JANE EXAMPLE\nPlatform Engineer\n"
+	cases := map[string]string{
+		head + "Mobile, AL | +1 251 555 0100 | jane@example.com\n":                               "Mobile, AL",
+		head + "Mobile | +1 251 555 0100 | jane@example.com | Lisbon\n":                          "Lisbon",
+		head + "Mobile: +1 251 555 0100 | jane@example.com | Lisbon\n":                           "Lisbon",
+		head + "LinkedIn Profile | GitHub | Web: example.com | jane@example.com | Lisbon\n":      "Lisbon",
+		head + "Remote, EU | Open to relocation | +1 251 555 0100 | jane@example.com | Lisbon\n": "Lisbon",
+		head + "LinkedIn janeexample | jane@example.com | Lisbon\n":                              "Lisbon",
+		head + "LinkedIn & GitHub | jane@example.com | Lisbon\n":                                 "Lisbon",
+		head + "Phone, Email | Mobile, WhatsApp | +1 251 555 0100 | Lisbon\n":                    "Lisbon",
+		head + "Berlin, Germany\n+49 151 0000000 | jane@example.com | LinkedIn, GitHub\n":        "Berlin, Germany",
+		head + "LinkedIn, GitHub | Mobile, Remote | jane@example.com | Lisbon\n":                 "Lisbon",
+		head + "Portfolio on request | Phone Number | jane@example.com | Lisbon\n":               "Lisbon",
+		head + "Berlin, Germany\n+49 151 0000000 | jane@example.com | GitHub janeexample\n":      "Berlin, Germany",
+	}
+	for text, want := range cases {
+		if p := Parse(text); p.Location != want {
+			t.Errorf("location = %q, want %q from %q", p.Location, want, text)
+		}
+	}
+}
