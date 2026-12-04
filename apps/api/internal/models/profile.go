@@ -10,13 +10,27 @@ import (
 // half to even; ok is false when they round to zero, so an unknown value is
 // never stated as "0".
 func (p Profile) Years() (years int, ok bool) {
+	return wholeYears(p.YearsExperience)
+}
+
+// wholeYears rounds years half to even; ok is false unless they are 1 to 100.
+func wholeYears(value float64) (years int, ok bool) {
 	// Compared before converting: a value past int's range (or NaN) converts
 	// differently on each platform, and none past a working life is a fact.
-	r := math.RoundToEven(p.YearsExperience)
+	r := math.RoundToEven(value)
 	if !(r >= 1 && r <= 100) {
 		return 0, false
 	}
 	return int(r), true
+}
+
+// Label names the skill as documents list it, with its years when they are
+// known: "Go (7y)", or "Go" when the years round to zero.
+func (s Skill) Label() string {
+	if years, ok := wholeYears(s.Years); ok {
+		return s.Name + " (" + strconv.Itoa(years) + "y)"
+	}
+	return s.Name
 }
 
 // YearsText says the overall years: "1 year", "7 years", or "" when unknown.

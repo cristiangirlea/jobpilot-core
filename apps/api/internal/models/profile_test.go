@@ -78,3 +78,27 @@ func TestYearsTextStatesOnlyYearsThatRoundToOneOrMore(t *testing.T) {
 		}
 	}
 }
+
+// A skill's years follow the overall years: a value that rounds to zero is
+// left out of the label, never written as "(0y)".
+func TestSkillLabelStatesOnlyYearsThatRoundToOneOrMore(t *testing.T) {
+	for years, want := range map[float64]string{
+		0:           "Go",
+		-2:          "Go",
+		0.3:         "Go",
+		0.5:         "Go",
+		0.6:         "Go (1y)",
+		2.5:         "Go (2y)",
+		7:           "Go (7y)",
+		10:          "Go (10y)",
+		250:         "Go",
+		math.Inf(1): "Go",
+	} {
+		if got := (Skill{Name: "Go", Years: years}).Label(); got != want {
+			t.Errorf("Label(%v) = %q, want %q", years, got, want)
+		}
+	}
+	if got := (Skill{Name: "Go", Years: math.NaN()}).Label(); got != "Go" {
+		t.Errorf("Label(NaN) = %q", got)
+	}
+}

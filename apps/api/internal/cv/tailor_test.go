@@ -243,3 +243,12 @@ func TestDeterministicSummaryStatesOnlyKnownYears(t *testing.T) {
 func hasLine(text, line string) bool {
 	return slices.Contains(strings.Split(text, "\n"), line)
 }
+
+func TestOrderSkillsLabelsOnlyKnownSkillYears(t *testing.T) {
+	profile := models.Profile{Skills: []models.Skill{{Name: "Go", Years: 7}, {Name: "Rust", Years: 0.3}, {Name: "Kafka", Years: 2.5}, {Name: "SQL"}}}
+	ordered, _, _ := orderSkills(profile, models.Job{}, map[string]bool{})
+	slices.Sort(ordered)
+	if want := []string{"Go (7y)", "Kafka (2y)", "Rust", "SQL"}; !slices.Equal(ordered, want) {
+		t.Errorf("skills %q, want %q", ordered, want)
+	}
+}

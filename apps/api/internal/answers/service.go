@@ -375,11 +375,7 @@ func factSheet(p models.Profile) string {
 	if len(p.Skills) > 0 {
 		names := make([]string, 0, len(p.Skills))
 		for _, skill := range p.Skills {
-			if skill.Years > 0 {
-				names = append(names, fmt.Sprintf("%s (%.0fy)", skill.Name, skill.Years))
-				continue
-			}
-			names = append(names, skill.Name)
+			names = append(names, skill.Label())
 		}
 		line("Skills", strings.Join(names, ", "))
 	}
