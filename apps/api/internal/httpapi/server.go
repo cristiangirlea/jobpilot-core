@@ -810,20 +810,33 @@ func (s *Server) importJob(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	uid := auth.UserID(ctx)
-	p, e := s.Store.Profile(ctx, uid)
+	jobID, e := s.scoreImport(ctx, uid, x)
 	if e != nil {
 		internal(w, e)
 		return
 	}
-	black, e := s.Store.Blacklist(ctx, uid)
-	if e != nil {
-		internal(w, e)
-		return
+	// Read back, so the answer carries the application-history rule and the
+	// links a rejection withholds, as every later read of this job will.
+	saved, e := s.Store.Job(ctx, uid, jobID)
+	respondCreated(w, saved, e)
+}
+
+// scoreImport saves the user's match for an imported job. It reads the inputs
+// under the account's matching lock, so a re-score running meanwhile cannot be
+// overwritten with an evaluation built from what it replaced.
+func (s *Server) scoreImport(ctx context.Context, uid string, x models.JobInput) (string, error) {
+	defer s.Discovery.LockMatching(uid)()
+	p, err := s.Store.Profile(ctx, uid)
+	if err != nil {
+		return "", err
 	}
-	filter, e := s.Store.ActiveFilter(ctx, uid)
-	if e != nil {
-		internal(w, e)
-		return
+	black, err := s.Store.Blacklist(ctx, uid)
+	if err != nil {
+		return "", err
+	}
+	filter, err := s.Store.ActiveFilter(ctx, uid)
+	if err != nil {
+		return "", err
 	}
 	now := time.Now()
 	evaluation := matching.Evaluate(p, black, filter, x, now)
@@ -832,37 +845,27 @@ func (s *Server) importJob(w http.ResponseWriter, r *http.Request) {
 		fid = filter.ID
 	}
 	fingerprint := discovery.Fingerprint(x)
-	job, getErr := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
-	found := getErr == nil
-	if errors.Is(getErr, pgx.ErrNoRows) {
-		job, getErr = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
+	job, err := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
+	found := err == nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		job, err = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
 	}
-	if getErr != nil {
-		internal(w, getErr)
-		return
+	if err != nil {
+		return "", err
 	}
 	item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
-	getErr = func() error {
-		if found && s.comparesExtractions() {
-			defer s.Discovery.LockMatching(uid)()
-			answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
-			if err != nil {
-				return err
-			}
-			item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
-			item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
+	if found && s.comparesExtractions() {
+		answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
+		if err != nil {
+			return "", err
 		}
-		_, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item)
-		return err
-	}()
-	if getErr != nil {
-		internal(w, getErr)
-		return
+		item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
+		item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
 	}
-	// Read back, so the answer carries the application-history rule and the
-	// links a rejection withholds, as every later read of this job will.
-	saved, getErr := s.Store.Job(ctx, uid, job.ID)
-	respondCreated(w, saved, getErr)
+	if _, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item); err != nil {
+		return "", err
+	}
+	return job.ID, nil
 }
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	s.respondJobs(w, r, "")

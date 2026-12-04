@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- Matching: an imported job is scored after a running re-score finishes, so it never saves a score from the profile, exclusions or filter that re-score replaced (#305)
+
 ## 2026-12-03 (`3e927ca`)
 
 - Matching: score with the extraction when `EXTRACTION_SCORING` is on, and show what it read on the job page and in `get_job` (#299)
