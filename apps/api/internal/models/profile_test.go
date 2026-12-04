@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // Found in early use: answers carried "48000 EUR" with no period and
 // a notice period of "0". Matching compares the salary with job salary
@@ -38,6 +41,40 @@ func TestNoticeTextSaysWhatZeroMeans(t *testing.T) {
 		p := Profile{NoticePeriod: c.notice}
 		if got, unitless := p.NoticeText(); got != c.want || unitless != c.unitless {
 			t.Errorf("NoticeText(%q) = %q, %v; want %q, %v", c.notice, got, unitless, c.want, c.unitless)
+		}
+	}
+}
+
+// Years are stated as the documents print them: %.0f rounds half to even, so
+// a value that rounds to zero is unknown, never "0 years".
+func TestYearsTextStatesOnlyYearsThatRoundToOneOrMore(t *testing.T) {
+	for _, c := range []struct {
+		years float64
+		n     int
+		ok    bool
+		text  string
+	}{
+		{0, 0, false, ""},
+		{-3, 0, false, ""},
+		{0.4, 0, false, ""},
+		{0.5, 0, false, ""},
+		{0.6, 1, true, "1 year"},
+		{1, 1, true, "1 year"},
+		{1.5, 2, true, "2 years"},
+		{2.5, 2, true, "2 years"},
+		{12, 12, true, "12 years"},
+		{100, 100, true, "100 years"},
+		{120, 0, false, ""},
+		{1e300, 0, false, ""},
+		{math.Inf(1), 0, false, ""},
+		{math.NaN(), 0, false, ""},
+	} {
+		p := Profile{YearsExperience: c.years}
+		if n, ok := p.Years(); n != c.n || ok != c.ok {
+			t.Errorf("Years(%v) = %d, %v; want %d, %v", c.years, n, ok, c.n, c.ok)
+		}
+		if got := p.YearsText(); got != c.text {
+			t.Errorf("YearsText(%v) = %q, want %q", c.years, got, c.text)
 		}
 	}
 }

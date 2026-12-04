@@ -3,7 +3,6 @@ package generator
 import (
 	"fmt"
 	"jobpilot/core/api/internal/models"
-	"math"
 	"sort"
 	"strings"
 )
@@ -21,7 +20,7 @@ func Generate(p models.Profile, job models.Job, match models.Evaluation) models.
 	}
 	experience := experienceLine(p)
 	project := projectLine(p)
-	years := yearsClause(p.YearsExperience)
+	years := yearsClause(p)
 	recruiter := fmt.Sprintf("Hi, I’m %s, a %s%s. I’m interested in the %s role at %s. My background in %s appears well aligned. I’d be glad to share more context—thank you for your time.", name, title, years, role, company, skillText)
 	cover := fmt.Sprintf("Dear Hiring Team,\n\nI’m writing to apply for the %s position at %s. I am a %s%s, with relevant skills including %s.%s%s\n\nThe role stands out because it aligns with my experience and stated career direction. I would welcome the opportunity to discuss how my documented background could contribute to your team.\n\nSincerely,\n%s", role, company, title, years, skillText, experience, project, name)
 	summary := fmt.Sprintf("%s is a %s%s. Key relevant skills include %s.%s", name, title, years, skillText, experience)
@@ -37,18 +36,13 @@ func Generate(p models.Profile, job models.Job, match models.Evaluation) models.
 	return models.Documents{RecruiterMessage: recruiter, CoverLetter: cover, CandidateSummary: summary, Answers: answers}
 }
 
-// yearsClause states overall years only when the profile has them: a value
-// that rounds to zero, as %.0f rounds it in the other documents, is left out
-// rather than written as "0 years".
-func yearsClause(years float64) string {
-	switch n := math.RoundToEven(years); {
-	case n < 1:
-		return ""
-	case n == 1:
-		return " with 1 year of experience"
-	default:
-		return fmt.Sprintf(" with %.0f years of experience", n)
+// yearsClause states overall years only when the profile has them, never as
+// "0 years".
+func yearsClause(p models.Profile) string {
+	if text := p.YearsText(); text != "" {
+		return " with " + text + " of experience"
 	}
+	return ""
 }
 
 func allowedSkills(p models.Profile, matched []string) []string {

@@ -495,8 +495,8 @@ func deterministicSummary(profile models.Profile) string {
 		return summary[:cut+1]
 	}
 	title := fallbackText(profile.CurrentTitle, "Engineer")
-	if profile.YearsExperience > 0 {
-		return fmt.Sprintf("%s with %.0f years of experience.", title, profile.YearsExperience)
+	if years := profile.YearsText(); years != "" {
+		return title + " with " + years + " of experience."
 	}
 	return title + "."
 }
@@ -511,8 +511,8 @@ func factSheetFor(p models.Profile) string {
 		}
 	}
 	line("Current title", p.CurrentTitle)
-	if p.YearsExperience > 0 {
-		fmt.Fprintf(&b, "Years of experience: %.0f\n", p.YearsExperience)
+	if years, ok := p.Years(); ok {
+		fmt.Fprintf(&b, "Years of experience: %d\n", years)
 	}
 	line("Existing summary", p.Summary)
 	names := make([]string, 0, len(p.Skills))

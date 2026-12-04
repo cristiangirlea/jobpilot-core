@@ -360,8 +360,8 @@ func factSheet(p models.Profile) string {
 	}
 	line("Name", p.Name)
 	line("Current title", p.CurrentTitle)
-	if p.YearsExperience > 0 {
-		fmt.Fprintf(&b, "Years of experience: %.0f\n", p.YearsExperience)
+	if years, ok := p.Years(); ok {
+		fmt.Fprintf(&b, "Years of experience: %d\n", years)
 	}
 	line("Location", p.Location)
 	line("Seniority", strings.Join(p.Seniorities, ", "))
@@ -512,8 +512,8 @@ func profileAnswer(key string, p models.Profile) (string, bool) {
 	case KeyPortfolio:
 		return nonEmpty(p.Portfolio)
 	case KeyYearsExperience:
-		if p.YearsExperience > 0 {
-			return fmt.Sprintf("%.0f", p.YearsExperience), true
+		if years, ok := p.Years(); ok {
+			return strconv.Itoa(years), true
 		}
 	case KeyNotice:
 		notice, _ := p.NoticeText()
