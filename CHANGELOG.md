@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: a phone number written with a label or a note ("Phone: ...", "Mobile: ...", "... (mobile)") is read as the phone (#74)
+- Profile: overall years read the same in the drafts, the tailored CV summary and the years answer: "1 year", never "0" or "1 years", and left out when they round to zero (#73)
 - CV: a dated role line near the top is no longer read as the contact line, so its employer no longer becomes the location, and a one-comma sentence is not read as a place (#67)
 - Drafts: messages, cover letters, the summary and the "Tell us about yourself" answer leave the years out when the profile has none, instead of saying "0 years of experience" (#66)
 
