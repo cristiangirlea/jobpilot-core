@@ -9,12 +9,16 @@ deployed commit.
 ## [Unreleased]
 
 - Matching: an imported job is scored after a running re-score finishes, so it never saves a score from the profile, exclusions or filter that re-score replaced (#305)
+- CV: an unheaded introduction is read as the summary, overall years stay unknown unless the CV states them, and page numbers and a combined Education & Languages section no longer end up in education (#293)
+- ATS: the Personio reader checks each redirect before following it, and never requests a target off Personio's career sites (#203)
+- Sender: a multi-select answer is sent as one value per selected option instead of being handed back (#209)
+- Answers: a Current company question is answered from the stored current employer (#210)
+- CV: a heading split after its first letter is joined only where the letter starts a word, so a hyphenated name such as "Type-C cables" keeps its space (#211)
+- Web: the Settings safety card says what this server sends, by its sending setting, instead of claiming it never submits applications (#212)
 
 ## 2026-12-03 (`3e927ca`)
 
 - Matching: score with the extraction when `EXTRACTION_SCORING` is on, and show what it read on the job page and in `get_job` (#299)
-- CV: an unheaded introduction is read as the summary, overall years stay unknown unless the CV states them, and page numbers and a combined Education & Languages section no longer end up in education (#293)
-- ATS: the Personio reader checks each redirect before following it, and never requests a target off Personio's career sites (#203)
 
 ## 2026-12-02 (`8e40770`)
 
