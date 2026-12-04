@@ -251,3 +251,83 @@ func TestTidySpacingRepairsSplitsWithoutBreakingWords(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDoesNotTakeAPlaceFromADatedRoleLine(t *testing.T) {
+	for name, tc := range map[string]struct{ text, want string }{
+		"the issue's CV": {`JANE EXAMPLE
+Platform Engineer
+Lisbon, Portugal
+jane@example.com | +351 912 345 678
+PROFESSIONAL EXPERIENCE
+Acme | Platform Engineer | 2020 - Present
+Globex | Backend Engineer | 2018 - 2023`, "Lisbon, Portugal"},
+		"no location line": {`JANE EXAMPLE
+Platform Engineer
+jane@example.com
+PROFESSIONAL EXPERIENCE
+Globex | Backend Engineer | 2018 - 2023`, ""},
+		"a sentence with a comma is not a place": {`JANE EXAMPLE
+Platform Engineer
+jane@example.com
+Backend engineer focused on payments, data and reliability.
+PROFESSIONAL EXPERIENCE
+Globex | Backend Engineer | 2018 - 2023`, ""},
+		"a longer place name": {`JANE EXAMPLE
+Platform Engineer
+Rio de Janeiro, Brazil
+jane@example.com`, "Rio de Janeiro, Brazil"},
+		"an abbreviated place name": {`JANE EXAMPLE
+Platform Engineer
+St. Petersburg, Russia
+jane@example.com`, "St. Petersburg, Russia"},
+		"an abbreviated region": {`JANE EXAMPLE
+Platform Engineer
+Washington, D.C.
+jane@example.com`, "Washington, D.C."},
+		"a labelled phone with no email": {`JANE EXAMPLE
+Platform Engineer
+Portugal | Phone: +351 912 345 678`, "Portugal"},
+		"a phone with a note and no email": {`JANE EXAMPLE
+Platform Engineer
+Portugal | +351 912 345 678 (mobile)`, "Portugal"},
+		"a year beside an email": {`JANE EXAMPLE
+Platform Engineer
+Lisbon | Available from 2025 | jane@example.com`, "Lisbon"},
+		"a role dated with months and dots": {`JANE EXAMPLE
+Platform Engineer
+jane@example.com
+Globex | Backend Engineer | 01.2018 - 12.2023`, ""},
+		"a role dated year first": {`JANE EXAMPLE
+Platform Engineer
+jane@example.com
+Globex | Backend Engineer | 2018-01 - 2023-12`, ""},
+		"a hyphenated phone still marks the contact line": {`JANE EXAMPLE
+Platform Engineer
+Portugal | +40-7249-82214 | Remote`, "Portugal"},
+		"a phone whose groups look like years": {`JANE EXAMPLE
+Platform Engineer
+Portugal | +44 20 1999 2001`, "Portugal"},
+		"a spaced phone with no email": {`JANE EXAMPLE
+Platform Engineer
+Portugal | +351 912 345 678`, "Portugal"},
+	} {
+		if got := Parse(tc.text).Location; got != tc.want {
+			t.Errorf("%s: location %q, want %q", name, got, tc.want)
+		}
+	}
+	issueCV := `JANE EXAMPLE
+Platform Engineer
+Lisbon, Portugal
+jane@example.com | +351 912 345 678
+PROFESSIONAL EXPERIENCE
+Globex | Backend Engineer | 01.2018 - 12.2023`
+	if got := Parse(issueCV).Phone; got != "+351 912 345 678" {
+		t.Errorf("phone %q", got)
+	}
+	if got := Parse(`JANE EXAMPLE
+Platform Engineer
+jane@example.com
+Globex | Backend Engineer | 01.2018 - 12.2023`).Phone; got != "" {
+		t.Errorf("a date range read as the phone: %q", got)
+	}
+}
