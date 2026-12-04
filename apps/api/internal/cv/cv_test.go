@@ -215,11 +215,32 @@ func TestCleanNormalisesLigaturesAndBlankRuns(t *testing.T) {
 
 func TestTidySpacingRepairsSplitsWithoutBreakingWords(t *testing.T) {
 	cases := map[string]string{
-		"Dec 202 2 - Present": "Dec 2022 - Present",
-		"workflows .":         "workflows.",
-		"cloud - native":      "cloud-native",
-		"Node .js":            "Node.js",
-		"S enior Platform":    "Senior Platform",
+		"Dec 202 2 - Present":         "Dec 2022 - Present",
+		"workflows .":                 "workflows.",
+		"cloud - native":              "cloud-native",
+		"Node .js":                    "Node.js",
+		"S enior Platform":            "Senior Platform",
+		"(S enior Platform)":          "(Senior Platform)",
+		"USB Type-C cables":           "USB Type-C cables",
+		"Role:\u00a0S enior Platform": "Role:\u00a0Senior Platform",
+		"Header\nS enior P latform":   "Header\nSenior Platform",
+		"[S enior Platform]":          "[Senior Platform]",
+		"\u2022 S enior Platform":     "\u2022 Senior Platform",
+		// Any Unicode space or line break may precede the letter.
+		"Header\u2028S enior Platform": "Header\u2028Senior Platform",
+		"Header\u2029S enior Platform": "Header\u2029Senior Platform",
+		"Header\u0085S enior Platform": "Header\u0085Senior Platform",
+		"Header\u000bS enior Platform": "Header\u000bSenior Platform",
+		"Role:\u2003S enior Platform":  "Role:\u2003Senior Platform",
+		"Role:\u202fS enior Platform":  "Role:\u202fSenior Platform",
+		"Role:\u3000S enior Platform":  "Role:\u3000Senior Platform",
+		// The letter must follow a separator, not a quote or slash.
+		"\"S enior Platform": "\"S enior Platform",
+		"/S enior Platform":  "/S enior Platform",
+		// A bullet glued to the letter is no separator either.
+		"•S enior Platform": "•S enior Platform",
+		// Any initial, not only S, at the start of a line.
+		"Header\nE xperience": "Header\nExperience",
 		// Single-letter English words must survive.
 		"I focus on building": "I focus on building",
 		"A quick summary":     "A quick summary",

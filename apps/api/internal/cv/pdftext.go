@@ -379,7 +379,7 @@ var (
 	spaceAfterOpenBracket  = regexp.MustCompile(`([(\[])\s+`)
 	splitYear              = regexp.MustCompile(`\b(\d{3})\s(\d)\b`)
 	splitHyphenCompound    = regexp.MustCompile(`([a-z]) - ([a-z])`)
-	splitLeadingInitial    = regexp.MustCompile(`\b([B-HJ-Z])\s([a-z]{3,})`)
+	splitLeadingInitial    = regexp.MustCompile(`(^|[\s\p{Z}\x{000B}\x{0085}(\[])([B-HJ-Z])\s([a-z]{3,})`)
 	splitDotSuffix         = regexp.MustCompile(`([A-Za-z])\s+\.([a-z]{2,})`)
 )
 
@@ -389,8 +389,11 @@ func tidySpacing(text string) string {
 	text = splitYear.ReplaceAllString(text, "$1$2")
 	text = splitHyphenCompound.ReplaceAllString(text, "$1-$2")
 	// "S enior" is a split heading; "I focus" and "A test" are real words, so
-	// single-letter words that stand alone in English are excluded above.
-	text = splitLeadingInitial.ReplaceAllString(text, "$1$2")
+	// single-letter words that stand alone in English are excluded above. The
+	// letter must start a word: in "Type-C cables" it ends one. \p{Z}, VT and
+	// NEL let any Unicode space or line break precede it (\s is ASCII only), as
+	// the old \b did.
+	text = splitLeadingInitial.ReplaceAllString(text, "$1$2$3")
 	// "Node .js" -> "Node.js"
 	text = splitDotSuffix.ReplaceAllString(text, "$1.$2")
 	return text
