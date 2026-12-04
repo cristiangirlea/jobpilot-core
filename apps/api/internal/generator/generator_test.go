@@ -3,6 +3,7 @@ package generator
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -131,4 +132,17 @@ func TestDraftsStateYearsOnlyWhenTheProfileHasThem(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestLetterFactsStateOnlyKnownYears(t *testing.T) {
+	for years, want := range map[float64]string{0.3: "", 1: "Years of experience: 1", 2.5: "Years of experience: 2", 10: "Years of experience: 10"} {
+		facts := letterFacts(models.Profile{CurrentTitle: "Backend Engineer", YearsExperience: years})
+		if want == "" && strings.Contains(facts, "Years of experience") || want != "" && !hasLine(facts, want) {
+			t.Errorf("letter facts for years %v: %q", years, facts)
+		}
+	}
+}
+
+func hasLine(text, line string) bool {
+	return slices.Contains(strings.Split(text, "\n"), line)
 }

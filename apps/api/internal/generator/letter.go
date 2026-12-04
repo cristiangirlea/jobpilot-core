@@ -84,8 +84,8 @@ func letterFacts(p models.Profile) string {
 	}
 	line("Name", p.Name)
 	line("Current title", p.CurrentTitle)
-	if p.YearsExperience > 0 {
-		fmt.Fprintf(&b, "Years of experience: %.0f\n", p.YearsExperience)
+	if years, ok := p.Years(); ok {
+		fmt.Fprintf(&b, "Years of experience: %d\n", years)
 	}
 	line("Location", p.Location)
 	line("Summary", p.Summary)

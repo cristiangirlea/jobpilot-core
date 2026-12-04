@@ -1,9 +1,35 @@
 package models
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
+
+// Years is the profile's overall years as every document states them, rounded
+// half to even; ok is false when they round to zero, so an unknown value is
+// never stated as "0".
+func (p Profile) Years() (years int, ok bool) {
+	// Compared before converting: a value past int's range (or NaN) converts
+	// differently on each platform, and none past a working life is a fact.
+	r := math.RoundToEven(p.YearsExperience)
+	if !(r >= 1 && r <= 100) {
+		return 0, false
+	}
+	return int(r), true
+}
+
+// YearsText says the overall years: "1 year", "7 years", or "" when unknown.
+func (p Profile) YearsText() string {
+	switch n, ok := p.Years(); {
+	case !ok:
+		return ""
+	case n == 1:
+		return "1 year"
+	default:
+		return strconv.Itoa(n) + " years"
+	}
+}
 
 // SalaryText states the profile's pay expectation as an employer reads it:
 // "48,000 EUR per year", or a contract rate per day. The salary is yearly

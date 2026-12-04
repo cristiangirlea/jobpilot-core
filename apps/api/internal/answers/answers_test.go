@@ -2,6 +2,7 @@ package answers
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1062,4 +1063,22 @@ func TestRoleFamilyDoesNotReadInsideAnAccentedWord(t *testing.T) {
 	if got := RoleFamily("UX Designer"); got != "design" {
 		t.Errorf("a design title keeps its family, got %q", got)
 	}
+}
+
+func TestYearsAnswerAndFactsStateOnlyKnownYears(t *testing.T) {
+	for years, want := range map[float64]string{0: "", 0.3: "", 0.5: "", 1: "1", 2.5: "2", 9: "9", 10: "10"} {
+		p := models.Profile{CurrentTitle: "Backend Engineer", YearsExperience: years}
+		got, ok := profileAnswer(KeyYearsExperience, p)
+		if ok != (want != "") || got != want {
+			t.Errorf("answer for years %v: %q, %v; want %q", years, got, ok, want)
+		}
+		sheet := factSheet(p)
+		if want == "" && strings.Contains(sheet, "Years of experience") || want != "" && !hasLine(sheet, "Years of experience: "+want) {
+			t.Errorf("fact sheet for years %v: %q", years, sheet)
+		}
+	}
+}
+
+func hasLine(text, line string) bool {
+	return slices.Contains(strings.Split(text, "\n"), line)
 }

@@ -2,6 +2,7 @@ package cv
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -218,4 +219,27 @@ func TestTailorHighlightsOnlyWhatTheVocabularyReads(t *testing.T) {
 			t.Errorf("skill %q for %q: highlighted %v, want it", c.skill, c.job.Title, tailored.Highlighted)
 		}
 	}
+}
+
+func TestDeterministicSummaryStatesOnlyKnownYears(t *testing.T) {
+	for years, want := range map[float64]string{
+		0:   "Backend Engineer.",
+		0.3: "Backend Engineer.",
+		1:   "Backend Engineer with 1 year of experience.",
+		9:   "Backend Engineer with 9 years of experience.",
+	} {
+		if got := deterministicSummary(models.Profile{CurrentTitle: "Backend Engineer", YearsExperience: years}); got != want {
+			t.Errorf("years %v: %q, want %q", years, got, want)
+		}
+	}
+	for years, want := range map[float64]string{0.3: "", 1: "Years of experience: 1", 2.5: "Years of experience: 2", 10: "Years of experience: 10"} {
+		sheet := factSheetFor(models.Profile{CurrentTitle: "Backend Engineer", YearsExperience: years})
+		if want == "" && strings.Contains(sheet, "Years of experience") || want != "" && !hasLine(sheet, want) {
+			t.Errorf("fact sheet for years %v: %q", years, sheet)
+		}
+	}
+}
+
+func hasLine(text, line string) bool {
+	return slices.Contains(strings.Split(text, "\n"), line)
 }
