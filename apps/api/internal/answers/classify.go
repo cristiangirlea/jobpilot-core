@@ -82,7 +82,12 @@ type rule struct {
 var rules = []rule{
 	{KeyLocatedIn, regexp.MustCompile(`(are|do) you\s+(currently\s+)?(located|based|living|residing|reside|live|work(ing)?)\s*(in|from|out of)\s`)},
 	{KeyCountryTimezone, regexp.MustCompile(`country and time ?zone|time ?zone and country|what country and`)},
-	{KeyCurrentEmployer, regexp.MustCompile(`^current employer|who is your current employer|name of your current employer|present employer`)},
+	// Lever's standard org field says "Current company". The company forms match
+	// only a whole label ("current company", "/ organisation", "(name)", which
+	// Normalize has reduced to words) or a question that ends asking for the
+	// name, so "current company notice period" or "why leave your current
+	// company" is not a lookup.
+	{KeyCurrentEmployer, regexp.MustCompile(`^current employer|who is your current employer|name of your current employer|present employer|^current company( name)?( organi[sz]ation( name)?)?$|^((who is|what is|(what is )?(the )?name of) )?your current company( name)?$`)},
 	{KeyCurrentTitle, regexp.MustCompile(`^current (job )?title|current role|your present (job )?title`)},
 	{KeySpokenLanguages, regexp.MustCompile(`languages you speak|which languages|languages? (do you|you) speak|select all the languages`)},
 	{KeyWorkedHere, regexp.MustCompile(`previously worked (at|for)|worked at or consulted for|(been|were you) employed (at|by)|former (employee|contractor) of|worked (here|with us) before`)},
