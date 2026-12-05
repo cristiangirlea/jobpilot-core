@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: a skill whose name starts with a full stop keeps it, so ".NET" in a skills section or on a "Skills:" line is no longer stored as "NET" (#88)
+- CV: a line break after an opening bracket, or inside what looks like a split year, is kept when a PDF is read, so "Room 101" and "5 years" on two lines are no longer joined (#86)
 - CV: a one-letter word such as C or R is no longer joined to the word after it when a PDF is read ("C programming" stays two words), and a letter is never joined to a word on the next line (#84)
 - CV: a line break before punctuation is kept when a PDF is read, so "Go" and ".NET" on two lines are no longer joined into "Go.NET" (#80)
 - CV: a place that starts with a contact label, such as "Mobile, AL", is read from the contact line as the place (#77)
