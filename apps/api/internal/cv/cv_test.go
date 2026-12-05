@@ -311,6 +311,27 @@ func TestTidySpacingKeepsLineBreaksBeforePunctuation(t *testing.T) {
 	}
 }
 
+// The bracket and split-year repairs work within a line: a line break is
+// never a stray space.
+func TestTidySpacingKeepsLineBreaksAfterBracketsAndInYears(t *testing.T) {
+	cases := map[string]string{
+		"Backend (\n.NET, Go)": "Backend (\n.NET, Go)",
+		"Backend [\r\nGo]":     "Backend [\r\nGo]",
+		"Room 101\n5 years":    "Room 101\n5 years",
+		"Since 202\r\n2 teams": "Since 202\r\n2 teams",
+		// On one line both are still repaired.
+		"Backend (  Go, Rust)": "Backend (Go, Rust)",
+		"Backend [ \tGo]":      "Backend [Go]",
+		"Dec 202 2 - Present":  "Dec 2022 - Present",
+		"Dec 202\t2 - Present": "Dec 2022 - Present",
+	}
+	for input, want := range cases {
+		if got := tidySpacing(input); got != want {
+			t.Errorf("tidySpacing(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestParseDoesNotTakeAPlaceFromADatedRoleLine(t *testing.T) {
 	for name, tc := range map[string]struct{ text, want string }{
 		"the issue's CV": {`JANE EXAMPLE
