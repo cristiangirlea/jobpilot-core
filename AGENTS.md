@@ -83,7 +83,7 @@ is one per clone, shared by every worktree: check `make staging-status` before `
   form over plain HTTP: no browser, no CAPTCHA solving, and an entry that may have reached the
   employer is never sent again. Composing fills the outbox; approving an outbox entry is consent to
   send, so the MCP server has no `approve_outbox`, send, upload or delete tool (a test checks).
-  The one exception, the owner's choice (2026-10-16), is `upload_cv`: it stores a CV in the user's
+  The one exception, a maintainer's choice (2026-10-16), is `upload_cv`: it stores a CV in the user's
   own JobPilot, unapproved, sends nothing to an employer, and is off unless `JOBPILOT_CV_DIR` names
   the single folder it may read (README, "Deliberately absent").
 - Hard-rule rejections (current or previous employer, excluded company, an active filter) are
@@ -117,8 +117,10 @@ is one per clone, shared by every worktree: check `make staging-status` before `
 - **Changelog and releases.** `CHANGELOG.md` follows Keep a Changelog, without groups. A change
   users get has its line under `## [Unreleased]`, added in one Markdown-only changelog PR after the
   code PRs merge (one per batch; CI-, test- and internal-docs-only changes skip it). A release, only
-  when the owner asks, is a prep PR that moves those lines under `## [X.Y.Z] - YYYY-MM-DD`, leaves
-  Unreleased empty, updates the compare links and every place naming the version, and says "Part
-  of #N", never a closing keyword; after it merges with CI green, the owner tags `vX.Y.Z` on that
-  merge commit and the GitHub release notes are that section. The deploy stays the owner's merge of
-  infra's bump PR. A line reads `- Area: what changed (#N)`.
+  when a maintainer asks, is a prep PR that moves those lines under `## [X.Y.Z] - YYYY-MM-DD`,
+  leaves Unreleased empty, updates the compare links and every place naming the version, and says
+  "Part of #N", never a closing keyword; after it merges with CI green, a maintainer tags `vX.Y.Z`
+  on the commit the section describes (that merge, or the deployed commit when other code merged
+  after it) and the GitHub release notes are that section. The deploy stays a
+  maintainer's merge of the bump PR in the private `infra` repo. A line reads
+  `- Area: what changed (#N)`.
