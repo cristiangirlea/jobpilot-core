@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: a one-letter word such as C or R is no longer joined to the word after it when a PDF is read ("C programming" stays two words), and a letter is never joined to a word on the next line (#84)
+- CV: a line break before punctuation is kept when a PDF is read, so "Go" and ".NET" on two lines are no longer joined into "Go.NET" (#80)
 - CV: a place that starts with a contact label, such as "Mobile, AL", is read from the contact line as the place (#77)
 - Profile: a skill is listed with its years only when they round to one or more, so the tailored CV and the drafts never say "(0y)" (#76)
 - CV: a phone number written with a label or a note ("Phone: ...", "Mobile: ...", "... (mobile)") is read as the phone (#74)
