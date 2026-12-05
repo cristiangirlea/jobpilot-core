@@ -378,8 +378,8 @@ func absolute(v float64) float64 {
 // punctuation is no stray space: ".NET" can start a line.
 var (
 	spaceBeforePunctuation = regexp.MustCompile(`[ \t]+([.,;:!?%])`)
-	spaceAfterOpenBracket  = regexp.MustCompile(`([(\[])\s+`)
-	splitYear              = regexp.MustCompile(`\b(\d{3})\s(\d)\b`)
+	spaceAfterOpenBracket  = regexp.MustCompile(`([(\[])[ \t]+`)
+	splitYear              = regexp.MustCompile(`\b(\d{3})[ \t](\d)\b`)
 	splitHyphenCompound    = regexp.MustCompile(`([a-z]) - ([a-z])`)
 	splitLeadingInitial    = regexp.MustCompile(`(^|[\s\p{Z}\x{000B}\x{0085}(\[])([B-HJ-Z])[ \t]([a-z]{3,})`)
 	splitDotSuffix         = regexp.MustCompile(`([A-Za-z])[ \t]+\.([a-z]{2,})`)
