@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
@@ -379,7 +380,7 @@ var (
 	spaceAfterOpenBracket  = regexp.MustCompile(`([(\[])\s+`)
 	splitYear              = regexp.MustCompile(`\b(\d{3})\s(\d)\b`)
 	splitHyphenCompound    = regexp.MustCompile(`([a-z]) - ([a-z])`)
-	splitLeadingInitial    = regexp.MustCompile(`(^|[\s\p{Z}\x{000B}\x{0085}(\[])([B-HJ-Z])\s([a-z]{3,})`)
+	splitLeadingInitial    = regexp.MustCompile(`(^|[\s\p{Z}\x{000B}\x{0085}(\[])([B-HJ-Z])[ \t]([a-z]{3,})`)
 	splitDotSuffix         = regexp.MustCompile(`([A-Za-z])\s+\.([a-z]{2,})`)
 )
 
@@ -388,13 +389,67 @@ func tidySpacing(text string) string {
 	text = spaceAfterOpenBracket.ReplaceAllString(text, "$1")
 	text = splitYear.ReplaceAllString(text, "$1$2")
 	text = splitHyphenCompound.ReplaceAllString(text, "$1-$2")
-	// "S enior" is a split heading; "I focus" and "A test" are real words, so
-	// single-letter words that stand alone in English are excluded above. The
-	// letter must start a word: in "Type-C cables" it ends one. \p{Z}, VT and
-	// NEL let any Unicode space or line break precede it (\s is ASCII only), as
-	// the old \b did.
-	text = splitLeadingInitial.ReplaceAllString(text, "$1$2$3")
+	text = joinSplitInitials(text)
 	// "Node .js" -> "Node.js"
 	text = splitDotSuffix.ReplaceAllString(text, "$1.$2")
 	return text
+}
+
+// joinSplitInitials repairs a heading split after its first letter: "S enior"
+// is "Senior". "I focus" and "A test" are real words, so those letters are
+// excluded in the pattern, and the letter must start a word: in "Type-C
+// cables" it ends one. \p{Z}, VT and NEL let any Unicode space or line break
+// precede it (\s is ASCII only). A letter and its word on separate lines are
+// never joined.
+//
+// "Plan B testing" has a real one-letter word, so a letter is joined only
+// where a heading starts, or right after a word that was just repaired, as in
+// "S enior P latform".
+func joinSplitInitials(text string) string {
+	var out strings.Builder
+	written, joinedTo := 0, -1
+	for _, m := range splitLeadingInitial.FindAllStringSubmatchIndex(text, -1) {
+		letter, word := text[m[4]:m[5]], text[m[6]:m[7]]
+		chained := m[0] == joinedTo
+		if !chained && !startsHeading(text[:m[4]]) {
+			continue
+		}
+		// C and R are words of their own in a CV ("C programming"), unless
+		// the word before was split too ("S enior C loud").
+		if !chained && (letter == "C" || letter == "R") && !splitHeadings[letter+word] {
+			continue
+		}
+		out.WriteString(text[written:m[5]])
+		out.WriteString(word)
+		written, joinedTo = m[1], m[1]
+	}
+	out.WriteString(text[written:])
+	return out.String()
+}
+
+// headingBreaks end what a heading can follow on its line: a line break or a
+// column separator.
+const headingBreaks = "\n\r\f\v\u0085\u2028\u2029|"
+
+// startsHeading reports whether a heading can start after before: right after
+// an opening bracket or a "Label:", or with no word before it on the line
+// (bullets, numbering and dates are not words).
+func startsHeading(before string) bool {
+	if i := strings.LastIndexAny(before, headingBreaks); i >= 0 {
+		_, size := utf8.DecodeRuneInString(before[i:])
+		before = before[i+size:]
+	}
+	if strings.HasSuffix(before, "(") || strings.HasSuffix(before, "[") {
+		return true
+	}
+	before = strings.TrimRightFunc(before, unicode.IsSpace)
+	return strings.HasSuffix(before, ":") || !strings.ContainsFunc(before, unicode.IsLetter)
+}
+
+// splitHeadings are the headings and heading words that start with C or R.
+var splitHeadings = map[string]bool{
+	"Career": true, "Certificates": true, "Certification": true, "Certifications": true,
+	"Communication": true, "Competencies": true, "Contact": true, "Core": true, "Courses": true,
+	"Recent": true, "References": true, "Relevant": true, "Research": true,
+	"Responsibilities": true, "Resume": true, "Role": true, "Roles": true,
 }

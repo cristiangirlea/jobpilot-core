@@ -252,6 +252,46 @@ func TestTidySpacingRepairsSplitsWithoutBreakingWords(t *testing.T) {
 	}
 }
 
+// A one-letter word that stands on its own is not the first letter of a split
+// heading: the repair joins only where a heading starts.
+func TestTidySpacingKeepsOneLetterWords(t *testing.T) {
+	cases := map[string]string{
+		"C programming":                     "C programming",
+		"R scripts":                         "R scripts",
+		"Plan B testing":                    "Plan B testing",
+		"Vitamin D supplements":             "Vitamin D supplements",
+		"Skills: C programming, R scripts":  "Skills: C programming, R scripts",
+		"- C programming and R scripts":     "- C programming and R scripts",
+		"Wrote the drivers in C\nservices":  "Wrote the drivers in C\nservices",
+		"Header S\nenior Platform":          "Header S\nenior Platform",
+		"Embedded C developer, R scripting": "Embedded C developer, R scripting",
+		// Only the line-break rule keeps these apart.
+		"S\nenior":                  "S\nenior",
+		"Header\nS\nenior Platform": "Header\nS\nenior Platform",
+		// With a word before it on the line, a letter may be a word itself.
+		"Acme Ltd S enior Engineer": "Acme Ltd S enior Engineer",
+		// Split headings are still repaired, C and R ones included.
+		"S enior C loud E ngineer":      "Senior Cloud Engineer",
+		"C loud E ngineer":              "C loud E ngineer",
+		"1. P rofessional E xperience":  "1. Professional Experience",
+		"2019 - 2021 S enior E ngineer": "2019 - 2021 Senior Engineer",
+		"Acme Ltd | S enior Engineer":   "Acme Ltd | Senior Engineer",
+		"Acme (S enior Engineer)":       "Acme (Senior Engineer)",
+		"R elevant E xperience":         "Relevant Experience",
+		"P rofessional E xperience":     "Professional Experience",
+		"SKILLS\nC ertifications":       "SKILLS\nCertifications",
+		"R eferences":                   "References",
+		"• C ore C ompetencies":         "• Core Competencies",
+		"S enior P latform E ngineer":   "Senior Platform Engineer",
+		"Role: S enior P latform":       "Role: Senior Platform",
+	}
+	for input, want := range cases {
+		if got := tidySpacing(input); got != want {
+			t.Errorf("tidySpacing(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestParseDoesNotTakeAPlaceFromADatedRoleLine(t *testing.T) {
 	for name, tc := range map[string]struct{ text, want string }{
 		"the issue's CV": {`JANE EXAMPLE
