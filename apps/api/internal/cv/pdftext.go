@@ -373,14 +373,15 @@ func absolute(v float64) float64 {
 // Reconstructed spacing errs towards splitting, because a missing word break
 // destroys more meaning than a stray one. These rules repair the splits that
 // are unambiguous, and only those: anything requiring a guess about intent is
-// left for the user to correct when reviewing the parse.
+// left for the user to correct when reviewing the parse. A line break before
+// punctuation is no stray space: ".NET" can start a line.
 var (
-	spaceBeforePunctuation = regexp.MustCompile(`\s+([.,;:!?%])`)
+	spaceBeforePunctuation = regexp.MustCompile(`[ \t]+([.,;:!?%])`)
 	spaceAfterOpenBracket  = regexp.MustCompile(`([(\[])\s+`)
 	splitYear              = regexp.MustCompile(`\b(\d{3})\s(\d)\b`)
 	splitHyphenCompound    = regexp.MustCompile(`([a-z]) - ([a-z])`)
 	splitLeadingInitial    = regexp.MustCompile(`(^|[\s\p{Z}\x{000B}\x{0085}(\[])([B-HJ-Z])\s([a-z]{3,})`)
-	splitDotSuffix         = regexp.MustCompile(`([A-Za-z])\s+\.([a-z]{2,})`)
+	splitDotSuffix         = regexp.MustCompile(`([A-Za-z])[ \t]+\.([a-z]{2,})`)
 )
 
 func tidySpacing(text string) string {

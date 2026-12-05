@@ -252,6 +252,25 @@ func TestTidySpacingRepairsSplitsWithoutBreakingWords(t *testing.T) {
 	}
 }
 
+// A line break is never a stray space: punctuation that starts a line stays
+// on its own line.
+func TestTidySpacingKeepsLineBreaksBeforePunctuation(t *testing.T) {
+	cases := map[string]string{
+		"Go\n.NET":                 "Go\n.NET",
+		"Node\n.js":                "Node\n.js",
+		"Go\r\n.NET":               "Go\r\n.NET",
+		"Kubernetes \n, Terraform": "Kubernetes \n, Terraform",
+		"Uptime\n99 %":             "Uptime\n99%",
+		"workflows \t.":            "workflows.",
+		"Node  .js, Go ; Rust":     "Node.js, Go; Rust",
+	}
+	for input, want := range cases {
+		if got := tidySpacing(input); got != want {
+			t.Errorf("tidySpacing(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestParseDoesNotTakeAPlaceFromADatedRoleLine(t *testing.T) {
 	for name, tc := range map[string]struct{ text, want string }{
 		"the issue's CV": {`JANE EXAMPLE
