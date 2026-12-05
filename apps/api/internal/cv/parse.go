@@ -334,12 +334,26 @@ func looksLikePlace(segment string) bool {
 	if segment == "" || !isUpperRune([]rune(segment)[0]) || strings.ContainsAny(segment, "@/.:0123456789") {
 		return false
 	}
+	if rest := labelPlace.FindStringSubmatch(segment); rest != nil {
+		// "Mobile, AL" is a place; "LinkedIn, GitHub" and "Mobile, WhatsApp" are labels.
+		return !notAPlace.MatchString(rest[1]) && !phoneKind.MatchString(rest[1]) && len(strings.Fields(segment)) <= 4
+	}
 	return !notAPlace.MatchString(segment) && len(strings.Fields(segment)) <= 4
 }
 
 // notAPlace matches the other capitalised words a contact line carries: link
 // labels standing in for a URL, and how or where the candidate will work.
-var notAPlace = regexp.MustCompile(`(?i)^(remote|hybrid|on-?site|open to|willing to|available|full-?time|part-?time|contract|freelance|linkedin|github|gitlab|portfolio|website|web|blog|twitter|x|email|e-mail|phone|mobile|cv|resume)\b`)
+// labelPlace is the exception: a label word and a comma start a place, as in
+// "Mobile, AL".
+var (
+	notAPlace  = regexp.MustCompile(`(?i)^(remote|hybrid|on-?site|open to|willing to|available|full-?time|part-?time|contract|freelance|` + contactLabels + `)\b`)
+	labelPlace = regexp.MustCompile(`(?i)^(?:` + contactLabels + `)\s*,\s*(\pL.*)$`)
+)
+
+// phoneKind matches a kind of phone at the start of a segment, as in "WhatsApp".
+var phoneKind = regexp.MustCompile(`(?i)^` + phoneWord + `\b`)
+
+const contactLabels = `linkedin|github|gitlab|portfolio|website|web|blog|twitter|x|email|e-mail|phone|mobile|cv|resume`
 
 // namesPlace reports whether a "City, Country" line names the given place as
 // one of its parts.
