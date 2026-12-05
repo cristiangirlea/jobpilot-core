@@ -98,7 +98,8 @@ func (r *Reader) greenhouseBoard(ctx context.Context, jobID string) (string, err
 	if err != nil {
 		return "", err
 	}
-	once := &http.Client{Transport: r.client.Transport, Timeout: r.client.Timeout,
+	client := r.clientFor(r.greenhouseLegacyBase)
+	once := &http.Client{Transport: client.Transport, Timeout: client.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := once.Do(request)
 	if err != nil {

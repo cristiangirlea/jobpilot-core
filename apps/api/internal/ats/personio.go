@@ -127,7 +127,7 @@ func (r *Reader) personio(ctx context.Context, host, company, jobID, applyURL st
 // checked before it is requested. Any other hop, Personio's home page
 // included, is not requested; the redirect itself is the answer.
 func (r *Reader) personioClient() *http.Client {
-	guarded := *r.client
+	guarded := *r.clientFor(r.personioBase)
 	guarded.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
