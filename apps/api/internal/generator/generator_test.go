@@ -146,3 +146,10 @@ func TestLetterFactsStateOnlyKnownYears(t *testing.T) {
 func hasLine(text, line string) bool {
 	return slices.Contains(strings.Split(text, "\n"), line)
 }
+
+func TestLetterFactsLabelOnlyKnownSkillYears(t *testing.T) {
+	facts := letterFacts(models.Profile{Skills: []models.Skill{{Name: "Go", Years: 7}, {Name: "Rust", Years: 0.3}, {Name: "Kafka", Years: 2.5}, {Name: "SQL"}}})
+	if !hasLine(facts, "Skills: Go (7y), Rust, Kafka (2y), SQL") {
+		t.Errorf("letter facts: %q", facts)
+	}
+}

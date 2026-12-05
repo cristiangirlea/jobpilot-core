@@ -271,11 +271,7 @@ func orderSkills(profile models.Profile, job models.Job, postingSet map[string]b
 		return strings.ToLower(entries[i].name) < strings.ToLower(entries[j].name)
 	})
 	for _, e := range entries {
-		label := e.name
-		if e.years > 0 {
-			label = fmt.Sprintf("%s (%.0fy)", e.name, e.years)
-		}
-		ordered = append(ordered, label)
+		ordered = append(ordered, models.Skill{Name: e.name, Years: e.years}.Label())
 		if e.wants {
 			highlighted = append(highlighted, e.name)
 		}
