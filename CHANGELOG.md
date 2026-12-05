@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: a place that starts with a contact label, such as "Mobile, AL", is read from the contact line as the place (#77)
+- Profile: a skill is listed with its years only when they round to one or more, so the tailored CV and the drafts never say "(0y)" (#76)
 - CV: a phone number written with a label or a note ("Phone: ...", "Mobile: ...", "... (mobile)") is read as the phone (#74)
 - Profile: overall years read the same in the drafts, the tailored CV summary and the years answer: "1 year", never "0" or "1 years", and left out when they round to zero (#73)
 - CV: a dated role line near the top is no longer read as the contact line, so its employer no longer becomes the location, and a one-comma sentence is not read as a place (#67)
