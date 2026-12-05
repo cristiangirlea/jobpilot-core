@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"jobpilot/core/api/internal/models"
 )
@@ -482,7 +483,7 @@ func (p *Parsed) parseSkills(lines, section []string) {
 			continue
 		}
 		for _, item := range strings.Split(skillsPrefix.ReplaceAllString(line, ""), ",") {
-			name := strings.TrimSpace(strings.Trim(item, ".;"))
+			name := strings.TrimSpace(trimSkillName(strings.TrimSpace(item), " .;"))
 			if name == "" || len(name) > 40 || looksLikeSentence(name) {
 				continue
 			}
@@ -562,8 +563,20 @@ var (
 	spacedHyphen = regexp.MustCompile(`(\w)\s*-\s*(\w)`)
 )
 
+// trimSkillName trims the punctuation around a skill name, keeping a full stop
+// that starts it: ".NET". An ellipsis is punctuation.
+func trimSkillName(name, cutset string) string {
+	name = strings.TrimRight(name, cutset)
+	trimmed := strings.TrimLeft(name, cutset)
+	cut := name[:len(name)-len(trimmed)]
+	if first, _ := utf8.DecodeRuneInString(trimmed); strings.HasSuffix(cut, ".") && !strings.HasSuffix(cut, "..") && unicode.IsLetter(first) {
+		return "." + trimmed
+	}
+	return trimmed
+}
+
 func appendSkillName(out []string, name string) []string {
-	name = strings.Join(strings.Fields(strings.Trim(name, " .;:-")), " ")
+	name = strings.Join(strings.Fields(trimSkillName(name, " .;:-")), " ")
 	name = spacedHyphen.ReplaceAllString(name, "$1-$2")
 	for _, qualifier := range skillQualifiers {
 		name = strings.TrimPrefix(name, qualifier)

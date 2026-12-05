@@ -252,6 +252,46 @@ func TestTidySpacingRepairsSplitsWithoutBreakingWords(t *testing.T) {
 	}
 }
 
+// A one-letter word that stands on its own is not the first letter of a split
+// heading: the repair joins only where a heading starts.
+func TestTidySpacingKeepsOneLetterWords(t *testing.T) {
+	cases := map[string]string{
+		"C programming":                     "C programming",
+		"R scripts":                         "R scripts",
+		"Plan B testing":                    "Plan B testing",
+		"Vitamin D supplements":             "Vitamin D supplements",
+		"Skills: C programming, R scripts":  "Skills: C programming, R scripts",
+		"- C programming and R scripts":     "- C programming and R scripts",
+		"Wrote the drivers in C\nservices":  "Wrote the drivers in C\nservices",
+		"Header S\nenior Platform":          "Header S\nenior Platform",
+		"Embedded C developer, R scripting": "Embedded C developer, R scripting",
+		// Only the line-break rule keeps these apart.
+		"S\nenior":                  "S\nenior",
+		"Header\nS\nenior Platform": "Header\nS\nenior Platform",
+		// With a word before it on the line, a letter may be a word itself.
+		"Acme Ltd S enior Engineer": "Acme Ltd S enior Engineer",
+		// Split headings are still repaired, C and R ones included.
+		"S enior C loud E ngineer":      "Senior Cloud Engineer",
+		"C loud E ngineer":              "C loud E ngineer",
+		"1. P rofessional E xperience":  "1. Professional Experience",
+		"2019 - 2021 S enior E ngineer": "2019 - 2021 Senior Engineer",
+		"Acme Ltd | S enior Engineer":   "Acme Ltd | Senior Engineer",
+		"Acme (S enior Engineer)":       "Acme (Senior Engineer)",
+		"R elevant E xperience":         "Relevant Experience",
+		"P rofessional E xperience":     "Professional Experience",
+		"SKILLS\nC ertifications":       "SKILLS\nCertifications",
+		"R eferences":                   "References",
+		"• C ore C ompetencies":         "• Core Competencies",
+		"S enior P latform E ngineer":   "Senior Platform Engineer",
+		"Role: S enior P latform":       "Role: Senior Platform",
+	}
+	for input, want := range cases {
+		if got := tidySpacing(input); got != want {
+			t.Errorf("tidySpacing(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 // A line break is never a stray space: punctuation that starts a line stays
 // on its own line.
 func TestTidySpacingKeepsLineBreaksBeforePunctuation(t *testing.T) {
@@ -263,6 +303,27 @@ func TestTidySpacingKeepsLineBreaksBeforePunctuation(t *testing.T) {
 		"Uptime\n99 %":             "Uptime\n99%",
 		"workflows \t.":            "workflows.",
 		"Node  .js, Go ; Rust":     "Node.js, Go; Rust",
+	}
+	for input, want := range cases {
+		if got := tidySpacing(input); got != want {
+			t.Errorf("tidySpacing(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// The bracket and split-year repairs work within a line: a line break is
+// never a stray space.
+func TestTidySpacingKeepsLineBreaksAfterBracketsAndInYears(t *testing.T) {
+	cases := map[string]string{
+		"Backend (\n.NET, Go)": "Backend (\n.NET, Go)",
+		"Backend [\r\nGo]":     "Backend [\r\nGo]",
+		"Room 101\n5 years":    "Room 101\n5 years",
+		"Since 202\r\n2 teams": "Since 202\r\n2 teams",
+		// On one line both are still repaired.
+		"Backend (  Go, Rust)": "Backend (Go, Rust)",
+		"Backend [ \tGo]":      "Backend [Go]",
+		"Dec 202 2 - Present":  "Dec 2022 - Present",
+		"Dec 202\t2 - Present": "Dec 2022 - Present",
 	}
 	for input, want := range cases {
 		if got := tidySpacing(input); got != want {
