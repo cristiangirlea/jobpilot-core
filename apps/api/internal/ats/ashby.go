@@ -74,7 +74,7 @@ func (r *Reader) ashby(ctx context.Context, board, jobID, applyURL string) (Form
 	}
 	// The endpoint serves every posting, so its answering 404 says nothing
 	// about this one; only a null posting below means the job is gone.
-	err := r.post(ctx, r.ashbyOrigin()+"/api/non-user-graphql?op=ApiJobPosting", request, &payload)
+	err := r.post(ctx, r.ashbyBase, r.ashbyOrigin()+"/api/non-user-graphql?op=ApiJobPosting", request, &payload)
 	if errors.Is(err, ErrNotFound) {
 		return Form{}, errAshbyUnavailable
 	}

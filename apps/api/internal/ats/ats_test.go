@@ -92,7 +92,7 @@ func fetchGreenhouseAgainst(t *testing.T, body string, status int) (Form, error)
 			Questions []greenhouseQuestion `json:"questions"`
 		} `json:"demographic_questions"`
 	}
-	if err = reader.get(context.Background(), server.URL+"?questions=true", &payload); err != nil {
+	if err = reader.get(context.Background(), "", server.URL+"?questions=true", &payload); err != nil {
 		return Form{}, err
 	}
 	form = Form{Provider: ProviderGreenhouse, Title: payload.Title, Company: payload.CompanyName}
