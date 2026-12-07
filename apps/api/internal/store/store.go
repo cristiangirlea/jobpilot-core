@@ -1096,9 +1096,10 @@ func (s *Store) SaveDiscoverySettings(ctx context.Context, u string, x models.Di
 
 // ClaimDueDiscoveryUsers claims up to limit users whose scheduled discovery
 // is due. With verifiedOnly, accounts whose email is not verified are left
-// unclaimed, so their schedule waits until they verify.
-func (s *Store) ClaimDueDiscoveryUsers(ctx context.Context, limit int, verifiedOnly bool) ([]string, error) {
-	rows, err := s.DB.Query(ctx, `WITH due AS (SELECT d.user_id FROM discovery_settings d JOIN users u ON u.id=d.user_id WHERE d.enabled=true AND COALESCE(d.next_run_at,now())<=now() AND (NOT $2 OR u.email_verified_at IS NOT NULL) ORDER BY d.next_run_at NULLS FIRST FOR UPDATE OF d SKIP LOCKED LIMIT $1) UPDATE discovery_settings s SET next_run_at=now()+(s.interval_minutes||' minutes')::interval FROM due WHERE s.user_id=due.user_id RETURNING s.user_id`, limit, verifiedOnly)
+// unclaimed, so their schedule waits until they verify. onlyUser limits the
+// claim to one user, so a test never takes another's; the scheduler passes "".
+func (s *Store) ClaimDueDiscoveryUsers(ctx context.Context, limit int, verifiedOnly bool, onlyUser string) ([]string, error) {
+	rows, err := s.DB.Query(ctx, `WITH due AS (SELECT d.user_id FROM discovery_settings d JOIN users u ON u.id=d.user_id WHERE d.enabled=true AND COALESCE(d.next_run_at,now())<=now() AND (NOT $2 OR u.email_verified_at IS NOT NULL) AND ($3='' OR d.user_id::text=$3) ORDER BY d.next_run_at NULLS FIRST FOR UPDATE OF d SKIP LOCKED LIMIT $1) UPDATE discovery_settings s SET next_run_at=now()+(s.interval_minutes||' minutes')::interval FROM due WHERE s.user_id=due.user_id RETURNING s.user_id`, limit, verifiedOnly, onlyUser)
 	if err != nil {
 		return nil, err
 	}

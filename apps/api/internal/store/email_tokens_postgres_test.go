@@ -102,7 +102,7 @@ func TestDueDiscoverySkipsUnverifiedAccountsAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	claimed := func(verifiedOnly bool) bool {
-		ids, err := s.ClaimDueDiscoveryUsers(ctx, 1000, verifiedOnly)
+		ids, err := s.ClaimDueDiscoveryUsers(ctx, 1000, verifiedOnly, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

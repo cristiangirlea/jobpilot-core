@@ -38,6 +38,14 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// backdate moves an approval a minute back, so a backward step of the
+	// database's clock cannot make it look not yet due to claim(0).
+	backdate := func(id string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 minute' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// approved queues an approved entry for a new job Ana matches, with its
 	// application, as compose and the web app's approval would.
 	approved := func(name string, rejected bool) models.OutboxEntry {
@@ -65,6 +73,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		backdate(entry.ID)
 		if rejected {
 			if _, err := pool.Exec(ctx, `UPDATE job_matches SET rejected=true WHERE user_id=$1 AND job_id=$2`, ana.ID, job.ID); err != nil {
 				t.Fatal(err)
@@ -190,6 +199,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		backdate(entry.ID)
 		if got, ok := claim(0); !ok || got.Refused != "" {
 			t.Fatalf("a handed-back entry approved again should be sendable, got %+v", got)
 		}
@@ -215,6 +225,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		backdate(entry.ID)
 		got, ok := claim(0)
 		if !ok || got.Refused != SendAttemptedBefore || got.Entry.Status != models.OutboxFailed {
 			t.Fatalf("a posted entry approved again must be refused, got %+v", got)
@@ -243,11 +254,32 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("the sender's claim takes a due entry of any user", func(t *testing.T) {
+		// Approved thirty years ago and claimed with a twenty-year delay: no
+		// other test's entry is that old, so the claim for every user takes
+		// nothing of theirs.
+		entry := approved("every-user", false)
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=now()-interval '30 years' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := st.ClaimOutboxEntry(ctx, 20*365*24*time.Hour, "")
+		if err != nil || !ok || got.Entry.ID != entry.ID || got.UserID != ana.ID || got.Entry.Status != models.OutboxSending {
+			t.Fatalf("the claim for every user should take Ana's due entry, got %+v (ok %v, %v)", got, ok, err)
+		}
+		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, "fake outcome"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("a stopped send is written off, and says whether it may have arrived", func(t *testing.T) {
 		before := approved("stopped-before", false)
-		claim(0)
+		if got, ok := claim(0); !ok || got.Entry.ID != before.ID {
+			t.Fatalf("expected the first entry taken, got %+v", got)
+		}
 		during := approved("stopped-during", false)
-		claim(0)
+		if got, ok := claim(0); !ok || got.Entry.ID != during.ID {
+			t.Fatalf("expected the second entry taken, got %+v", got)
+		}
 		if err := st.RecordSubmitAttempt(ctx, ana.ID, during.ID, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -259,6 +291,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Jobs are shared between users, so Bob's entry can use Ana's job.
 		bobs, err := st.SaveOutboxEntry(ctx, bob.ID, models.OutboxEntry{JobID: before.JobID, Status: models.OutboxReady, Channel: models.ChannelATSForm})
 		if err != nil {
 			t.Fatal(err)
@@ -272,8 +305,13 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if got, err := st.OutboxEntry(ctx, bob.ID, bobs.ID); err != nil || got.Status != models.OutboxSending {
 			t.Fatalf("another user's entry must be left to its own write-off, got %+v (%v)", got, err)
 		}
-		if n, err := st.FailStaleSends(ctx, 10*time.Minute, bob.ID); err != nil || n != 1 {
-			t.Fatalf("expected Bob's written off, got %d (%v)", n, err)
+		// The sender's own write-off, for every user. Only this test leaves
+		// sends stopped ten minutes ago, so it takes nothing of other tests'.
+		if n, err := st.FailStaleSends(ctx, 10*time.Minute, ""); err != nil || n < 1 {
+			t.Fatalf("expected Bob's written off by the sender's write-off, got %d (%v)", n, err)
+		}
+		if got, err := st.OutboxEntry(ctx, bob.ID, bobs.ID); err != nil || got.Status != models.OutboxFailed || got.Error != SendInterrupted {
+			t.Fatalf("the write-off for every user must take Bob's too, got %+v (%v)", got, err)
 		}
 		if got := stored(before.ID); got.Status != models.OutboxFailed || got.Error != SendInterrupted {
 			t.Fatalf("one stopped before posting is interrupted, got %+v", got)

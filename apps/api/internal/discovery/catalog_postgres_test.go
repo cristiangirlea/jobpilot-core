@@ -185,16 +185,34 @@ func TestSchedulerSkipsAccountsThatMayNotDiscoverAgainstPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE discovery_settings SET next_run_at=now()-interval '1 minute' WHERE user_id=$1`, member.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Another due schedule, which a run kept to the member must not claim.
+	other, err := st.CreateUser(ctx, "scheduler-other-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveDiscoverySettings(ctx, other.ID, models.DiscoverySettings{Enabled: true, IntervalMinutes: 360, MinScore: 50, MaxJobsPerRun: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE discovery_settings SET next_run_at=now()-interval '1 minute' WHERE user_id=$1`, other.ID); err != nil {
+		t.Fatal(err)
+	}
 	svc := NewService(st)
+	// Only the member's schedule: other packages' tests share the database.
+	svc.onlyUser = member.ID
 	asked := map[string]bool{}
-	// Every account due in the shared database is refused, so this run
-	// fetches nothing for anyone.
 	svc.MayDiscover = func(_ context.Context, id string) bool { asked[id] = true; return false }
 	for i := 0; i < 20 && !asked[member.ID]; i++ {
 		svc.runDue(ctx)
 	}
 	if !asked[member.ID] {
 		t.Fatal("the member's due schedule was never claimed")
+	}
+	if asked[other.ID] {
+		t.Fatal("a run kept to the member claimed another account's schedule")
+	}
+	// Left due, it would be run by whatever scheduler next shares the database.
+	if _, err := pool.Exec(ctx, `UPDATE discovery_settings SET enabled=false WHERE user_id=$1`, other.ID); err != nil {
+		t.Fatal(err)
 	}
 	runs, err := st.DiscoveryRuns(ctx, member.ID)
 	if err != nil {

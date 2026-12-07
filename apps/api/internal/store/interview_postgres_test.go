@@ -65,7 +65,9 @@ func TestInterviewDocumentsPostgres(t *testing.T) {
 	if err != nil || docs != nil {
 		t.Fatalf("a draft is not sent: %+v, %v", docs, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent',sent_at=now() WHERE id=$1`, entry.ID); err != nil {
+	// Sent at the CV's own timestamp rather than now(), so a backward step of
+	// the database's clock cannot date the send before the CV.
+	if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent',sent_at=$2 WHERE id=$1`, entry.ID, cv.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	docs, err = st.InterviewDocuments(ctx, ana.ID, app.ID, app.JobID)
