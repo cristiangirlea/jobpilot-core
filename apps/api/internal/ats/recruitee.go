@@ -96,7 +96,7 @@ func (r *Reader) recruitee(ctx context.Context, applyURL string, onRecruitee boo
 	host, slug, _ := recruiteeOfferAt(applyURL)
 	board := recruiteeBoard(host)
 	known := Form{Provider: ProviderRecruitee, Board: board, JobID: slug, ApplyURL: applyURL}
-	client := r.client
+	client := r.boardClient(r.recruiteeBase)
 	if !onRecruitee {
 		client = r.publicClient()
 	}

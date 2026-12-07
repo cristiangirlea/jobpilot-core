@@ -108,7 +108,10 @@ const greenhouseAPI = "https://boards-api.greenhouse.io"
 
 // Reader fetches published application forms.
 type Reader struct {
+	// client refuses private addresses; configured is used only for an
+	// origin that configuration or a test put in a board's place.
 	client         *http.Client
+	configured     *http.Client
 	greenhouseBase string
 	// ashbyBase and recruiteeBase replace those origins, from configuration
 	// or a test; greenhouseLegacyBase and personioBase only in tests, and
@@ -130,7 +133,28 @@ func (r *Reader) publicClient() *http.Client {
 }
 
 func NewReader() *Reader {
-	return &Reader{client: &http.Client{Timeout: 20 * time.Second}}
+	return &Reader{
+		client:     &http.Client{Timeout: 20 * time.Second, Transport: guardedTransport()},
+		configured: &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+// clientFor is the client for a board whose origin base replaces, if set. A
+// board's own hosts are dialled only at public addresses: a name that
+// resolves inward is refused. A configured origin is the operator's choice
+// and may be local.
+func (r *Reader) clientFor(base string) *http.Client {
+	if base != "" && r.configured != nil {
+		return r.configured
+	}
+	return r.client
+}
+
+// boardClient is clientFor with redirects kept to the origin first asked.
+func (r *Reader) boardClient(base string) *http.Client {
+	guarded := *r.clientFor(base)
+	guarded.CheckRedirect = sameOrigin
+	return &guarded
 }
 
 // WithGreenhouseBase replaces the Greenhouse origin. An empty base keeps the
@@ -321,7 +345,7 @@ func (r *Reader) greenhouse(ctx context.Context, board, jobID, applyURL string) 
 			Questions []greenhouseQuestion `json:"questions"`
 		} `json:"demographic_questions"`
 	}
-	if err := r.get(ctx, endpoint, &payload); err != nil {
+	if err := r.get(ctx, r.greenhouseBase, endpoint, &payload); err != nil {
 		return Form{}, err
 	}
 
@@ -444,8 +468,9 @@ func stringify(value any) string {
 	}
 }
 
-func (r *Reader) get(ctx context.Context, endpoint string, out any) error {
-	return r.getWith(ctx, r.client, endpoint, out)
+// get asks a board's API, whose origin base replaces if set.
+func (r *Reader) get(ctx context.Context, base, endpoint string, out any) error {
+	return r.getWith(ctx, r.boardClient(base), endpoint, out)
 }
 
 func (r *Reader) getWith(ctx context.Context, client *http.Client, endpoint string, out any) error {
@@ -457,7 +482,7 @@ func (r *Reader) getWith(ctx context.Context, client *http.Client, endpoint stri
 }
 
 // post sends body as JSON, for the boards whose form is read through a query.
-func (r *Reader) post(ctx context.Context, endpoint string, body, out any) error {
+func (r *Reader) post(ctx context.Context, base, endpoint string, body, out any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -467,11 +492,7 @@ func (r *Reader) post(ctx context.Context, endpoint string, body, out any) error
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	return r.do(request, out)
-}
-
-func (r *Reader) do(request *http.Request, out any) error {
-	return r.doWith(r.client, request, out)
+	return r.doWith(r.boardClient(base), request, out)
 }
 
 func (r *Reader) doWith(client *http.Client, request *http.Request, out any) error {
