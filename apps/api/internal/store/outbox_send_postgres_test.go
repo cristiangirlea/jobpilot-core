@@ -254,8 +254,26 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET updated_at=now()-interval '1 hour' WHERE id IN ($1,$2)`, before.ID, during.ID); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := st.FailStaleSends(ctx, 10*time.Minute); err != nil || n < 2 {
-			t.Fatalf("expected both written off, got %d (%v)", n, err)
+		// Another user's stopped send: a write-off limited to Ana leaves it.
+		bob, err := st.CreateUser(ctx, "send-bob-"+run+"@example.test", "not a real hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bobs, err := st.SaveOutboxEntry(ctx, bob.ID, models.OutboxEntry{JobID: before.JobID, Status: models.OutboxReady, Channel: models.ChannelATSForm})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', updated_at=now()-interval '1 hour' WHERE id=$1`, bobs.ID); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := st.FailStaleSends(ctx, 10*time.Minute, ana.ID); err != nil || n != 2 {
+			t.Fatalf("expected both of Ana's written off, got %d (%v)", n, err)
+		}
+		if got, err := st.OutboxEntry(ctx, bob.ID, bobs.ID); err != nil || got.Status != models.OutboxSending {
+			t.Fatalf("another user's entry must be left to its own write-off, got %+v (%v)", got, err)
+		}
+		if n, err := st.FailStaleSends(ctx, 10*time.Minute, bob.ID); err != nil || n != 1 {
+			t.Fatalf("expected Bob's written off, got %d (%v)", n, err)
 		}
 		if got := stored(before.ID); got.Status != models.OutboxFailed || got.Error != SendInterrupted {
 			t.Fatalf("one stopped before posting is interrupted, got %+v", got)

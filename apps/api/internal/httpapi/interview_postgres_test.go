@@ -113,7 +113,9 @@ func TestInterviewPrepRoutePostgres(t *testing.T) {
 		{"no cover-letter field", `[{"source":"cv"}]`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent',sent_at=now(),answers=$2 WHERE id=$1`, entry.ID, tc.sources); err != nil {
+			// Sent at the CV's own timestamp rather than now(), so a backward step
+			// of the database's clock cannot date the send before the CV.
+			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent',sent_at=$3,answers=$2 WHERE id=$1`, entry.ID, tc.sources, cv.UpdatedAt); err != nil {
 				t.Fatal(err)
 			}
 			w := get(token)

@@ -154,12 +154,13 @@ func (s *Store) FinishOutboxSend(ctx context.Context, userID, id string, sent bo
 
 // FailStaleSends writes off entries left sending for longer than after, which
 // only a stopped or crashed sender leaves behind. One that was posted may have
-// arrived, and says so.
-func (s *Store) FailStaleSends(ctx context.Context, after time.Duration) (int64, error) {
+// arrived, and says so. onlyUser limits it to one user's entries, as in
+// ClaimOutboxEntry; the sender passes "".
+func (s *Store) FailStaleSends(ctx context.Context, after time.Duration, onlyUser string) (int64, error) {
 	tag, err := s.DB.Exec(ctx, `UPDATE application_outbox SET status='failed', updated_at=now(),
 			error=CASE WHEN submit_attempted_at IS NULL THEN $2 ELSE $3 END
-		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1)`,
-		after.Seconds(), SendInterrupted, SendOutcomeUnknown)
+		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1) AND ($4='' OR user_id::text=$4)`,
+		after.Seconds(), SendInterrupted, SendOutcomeUnknown, onlyUser)
 	if err != nil {
 		return 0, err
 	}

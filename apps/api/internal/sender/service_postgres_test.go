@@ -65,6 +65,11 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		// Approved an hour ago, so a backward step of the database's clock
+		// cannot make an entry approved just now look not yet due.
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 hour' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
 		return entry
 	}
 	sweep := func(employer *employer) {
