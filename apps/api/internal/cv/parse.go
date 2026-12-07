@@ -46,7 +46,7 @@ var (
 	gitHubPattern   = regexp.MustCompile(`(?i)github\.com/\s*([A-Za-z0-9\-_.]+)`)
 	sitePattern     = regexp.MustCompile(`(?i)\bhttps?://[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?:/\S*)?`)
 	// "Golang 5-6 years", "SQL 12 years", "CI/CD 8 years"
-	skillYearsPattern = regexp.MustCompile(`(?i)^(.{2,40}?)\s*(\d{1,2})\s*(?:-\s*(\d{1,2}))?\s*years?$`)
+	skillYearsPattern = regexp.MustCompile(`(?i)^(.{2,40}?)[\s\p{Zs}]*(\d{1,2})\+?[\s\p{Zs}]*(?:[-–][\s\p{Zs}]*(\d{1,2})\+?)?[\s\p{Zs}]*(?:years?|yrs?)$`)
 	locationPattern   = regexp.MustCompile(`^[\p{L}][\p{L} .'\-]{1,40},\s*[\p{L}][\p{L} .'\-]{1,40}$`)
 
 	monthNames   = `Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec`
@@ -462,7 +462,7 @@ func (p *Parsed) parseSkills(lines, section []string) {
 			continue
 		}
 		name := strings.TrimSpace(strings.Trim(match[1], ":-–—,"))
-		if name == "" || len(name) > 40 || looksLikeSentence(name) {
+		if skillsPrefix.MatchString(match[1]) || !namesOneSkill(name) {
 			continue
 		}
 		years, _ := strconv.ParseFloat(match[2], 64)
@@ -483,7 +483,7 @@ func (p *Parsed) parseSkills(lines, section []string) {
 			continue
 		}
 		for _, item := range strings.Split(skillsPrefix.ReplaceAllString(line, ""), ",") {
-			name := strings.TrimSpace(trimSkillName(strings.TrimSpace(item), " .;"))
+			name := strings.TrimSpace(trimSkillName(withoutDuration(strings.TrimSpace(item)), " .;"))
 			if name == "" || len(name) > 40 || looksLikeSentence(name) {
 				continue
 			}
@@ -530,7 +530,7 @@ func categorisedSkills(section []string) []string {
 	var out []string
 	for _, entry := range entries {
 		for _, item := range splitOutsideBrackets(entry) {
-			for _, alternative := range strings.Split(item, " / ") {
+			for _, alternative := range strings.Split(withoutDuration(item), " / ") {
 				head, inner := alternative, ""
 				if open := strings.Index(alternative, "("); open >= 0 {
 					head = alternative[:open]
@@ -576,7 +576,7 @@ func trimSkillName(name, cutset string) string {
 }
 
 func appendSkillName(out []string, name string) []string {
-	name = strings.Join(strings.Fields(trimSkillName(name, " .;:-")), " ")
+	name = strings.Join(strings.Fields(trimSkillName(withoutDuration(name), " .;:-")), " ")
 	name = spacedHyphen.ReplaceAllString(name, "$1-$2")
 	for _, qualifier := range skillQualifiers {
 		name = strings.TrimPrefix(name, qualifier)
@@ -585,6 +585,32 @@ func appendSkillName(out []string, name string) []string {
 		return out
 	}
 	return append(out, name)
+}
+
+var (
+	// trailingDuration is a length of time at the end of a skills entry: "Rust 5 years", "3+ yrs".
+	trailingDuration = regexp.MustCompile(`(?i)(?:^|[\s\p{Zs},;:–—-])\d{1,2}\+?(?:[\s\p{Zs}]*[-–][\s\p{Zs}]*\d{1,2}\+?)?[\s\p{Zs}]*(?:years?|yrs?)[\s\p{Zs}.;]*$`)
+	bracketed        = regexp.MustCompile(`\([^()]*\)`)
+)
+
+// namesOneSkill says whether the text before "N years" is one skill, not a list, a headline or a date line.
+func namesOneSkill(name string) bool {
+	return name != "" && len(name) <= 40 && !looksLikeSentence(name) &&
+		!strings.ContainsAny(bracketed.ReplaceAllString(name, ""), ":,;|·") &&
+		strings.IndexFunc(name, unicode.IsLetter) >= 0 &&
+		!datedName.MatchString(name) && !joiningWordEnd.MatchString(name)
+}
+
+var (
+	// joiningWordEnd is a name that ends mid-phrase: "Senior Engineer with", not "Excel Add-in".
+	joiningWordEnd = regexp.MustCompile(`(?i)[\s\p{Zs}](?:with|of|for|and|over|than)$`)
+	// datedName is an employment period, "Mar 2018 - Dec 2021", not a version range "2012-2019".
+	datedName = regexp.MustCompile(`(?i)\b(?:` + monthNames + `)[a-z]*\.?\s*\d{4}\s*[-–—]|[-–—]\s*(?:present|current|now)\b`)
+)
+
+// withoutDuration drops a trailing length of time, which is never part of a skill's name.
+func withoutDuration(v string) string {
+	return trailingDuration.ReplaceAllString(v, "")
 }
 
 // splitOutsideBrackets splits on commas and semicolons outside brackets, so
