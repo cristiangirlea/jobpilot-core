@@ -1,14 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"jobpilot/core/api/internal/config"
+	"jobpilot/core/api/internal/cv"
 )
 
 // Each configured origin has to reach the reader the server is given, or the
@@ -94,5 +101,62 @@ func TestGoogleSignInConfiguration(t *testing.T) {
 	}
 	if o, err := googleSignIn(ctx, config.Config{JWTSecret: "s", Google: full}); o == nil || err != nil {
 		t.Fatalf("full configuration: %v, %v", o, err)
+	}
+}
+
+// The test binary is the API binary for the one thing main does before it
+// reads configuration.
+func TestMain(m *testing.M) {
+	if cv.IsPDFWorker(os.Args) {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// Started as the PDF worker, with nothing in its environment, the binary
+// reads a PDF from standard input and never gets to its configuration.
+func TestBinaryIsThePDFWorkerBeforeItReadsConfiguration(t *testing.T) {
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> /Contents 4 0 R >>",
+		"<< /Length 49 >>\nstream\nBT /F1 10 Tf 72 700 Td (Invented Person) Tj ET\n\nendstream",
+	}
+	var document bytes.Buffer
+	document.WriteString("%PDF-1.4\n")
+	var offsets []int
+	for i, object := range objects {
+		offsets = append(offsets, document.Len())
+		fmt.Fprintf(&document, "%d 0 obj\n%s\nendobj\n", i+1, object)
+	}
+	xref := document.Len()
+	document.WriteString("xref\n0 5\n0000000000 65535 f \n")
+	for _, offset := range offsets {
+		fmt.Fprintf(&document, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&document, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(input []byte) (string, string, int) {
+		var out, problems bytes.Buffer
+		cmd := exec.Command(exe, "read-pdf")
+		cmd.Env = []string{}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &out, &problems
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatal(err)
+		}
+		return out.String(), problems.String(), cmd.ProcessState.ExitCode()
+	}
+	if text, problems, code := run(document.Bytes()); code != 0 || !strings.Contains(text, "Invented Person") {
+		t.Fatalf("exit %d, text %q, problems %q", code, text, problems)
+	}
+	if text, problems, code := run([]byte("%PDF-1.4\nnot a PDF at all")); code != 3 || text != "" || !strings.Contains(problems, "could not be read") {
+		t.Fatalf("exit %d, text %q, problems %q", code, text, problems)
 	}
 }

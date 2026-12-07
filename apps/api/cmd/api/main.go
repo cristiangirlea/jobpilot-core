@@ -5,6 +5,7 @@ import (
 	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/config"
+	"jobpilot/core/api/internal/cv"
 	database "jobpilot/core/api/internal/db"
 	"jobpilot/core/api/internal/discovery"
 	"jobpilot/core/api/internal/httpapi"
@@ -21,6 +22,14 @@ import (
 )
 
 func main() {
+	// Before anything is read: the worker has no configuration of its own.
+	if cv.IsPDFWorker(os.Args) {
+		os.Exit(cv.RunPDFWorker(os.Stdin, os.Stdout, os.Stderr))
+	}
+	if err := cv.UsePDFWorker(); err != nil {
+		slog.Error("the PDF reader is unavailable", "error", err)
+		os.Exit(1)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)
