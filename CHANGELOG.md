@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: an uploaded PDF is read in a separate process with time, memory and output limits, so a file that asks for too much work is refused and costs only its own upload (#94)
 - ATS: the employer form readers connect only to public addresses, follow a board's redirect only within the origin they asked, and no longer use `HTTP_PROXY` or `HTTPS_PROXY` (#91)
 - CV: a skill whose name starts with a full stop keeps it, so ".NET" in a skills section or on a "Skills:" line is no longer stored as "NET" (#88)
 - CV: a line break after an opening bracket, or inside what looks like a split year, is kept when a PDF is read, so "Room 101" and "5 years" on two lines are no longer joined (#86)
