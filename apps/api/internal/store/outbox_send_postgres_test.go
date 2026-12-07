@@ -286,7 +286,8 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET updated_at=now()-interval '1 hour' WHERE id IN ($1,$2)`, before.ID, during.ID); err != nil {
 			t.Fatal(err)
 		}
-		// Another user's stopped send: a write-off limited to Ana leaves it.
+		// Another user's send, stopped thirty years ago: a write-off limited to
+		// Ana leaves it.
 		bob, err := st.CreateUser(ctx, "send-bob-"+run+"@example.test", "not a real hash")
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +297,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', updated_at=now()-interval '1 hour' WHERE id=$1`, bobs.ID); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', updated_at=now()-interval '30 years' WHERE id=$1`, bobs.ID); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := st.FailStaleSends(ctx, 10*time.Minute, ana.ID); err != nil || n != 2 {
@@ -305,9 +306,9 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if got, err := st.OutboxEntry(ctx, bob.ID, bobs.ID); err != nil || got.Status != models.OutboxSending {
 			t.Fatalf("another user's entry must be left to its own write-off, got %+v (%v)", got, err)
 		}
-		// The sender's own write-off, for every user. Only this test leaves
-		// sends stopped ten minutes ago, so it takes nothing of other tests'.
-		if n, err := st.FailStaleSends(ctx, 10*time.Minute, ""); err != nil || n < 1 {
+		// The sender's own write-off, for every user. Only this test leaves a
+		// send stopped twenty years ago, so it takes nothing of other tests'.
+		if n, err := st.FailStaleSends(ctx, 20*365*24*time.Hour, ""); err != nil || n < 1 {
 			t.Fatalf("expected Bob's written off by the sender's write-off, got %d (%v)", n, err)
 		}
 		if got, err := st.OutboxEntry(ctx, bob.ID, bobs.ID); err != nil || got.Status != models.OutboxFailed || got.Error != SendInterrupted {

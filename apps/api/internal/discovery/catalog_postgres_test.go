@@ -173,7 +173,7 @@ func TestSchedulerSkipsAccountsThatMayNotDiscoverAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close) // after the cleanup below, which uses the pool
 	st := store.New(pool)
 	member, err := st.CreateUser(ctx, "scheduler-member-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
 	if err != nil {
@@ -196,6 +196,8 @@ func TestSchedulerSkipsAccountsThatMayNotDiscoverAgainstPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE discovery_settings SET next_run_at=now()-interval '1 minute' WHERE user_id=$1`, other.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Left due, it would be run by whatever scheduler next shares the database.
+	t.Cleanup(func() { pool.Exec(ctx, `UPDATE discovery_settings SET enabled=false WHERE user_id=$1`, other.ID) })
 	svc := NewService(st)
 	// Only the member's schedule: other packages' tests share the database.
 	svc.onlyUser = member.ID
@@ -209,10 +211,6 @@ func TestSchedulerSkipsAccountsThatMayNotDiscoverAgainstPostgres(t *testing.T) {
 	}
 	if asked[other.ID] {
 		t.Fatal("a run kept to the member claimed another account's schedule")
-	}
-	// Left due, it would be run by whatever scheduler next shares the database.
-	if _, err := pool.Exec(ctx, `UPDATE discovery_settings SET enabled=false WHERE user_id=$1`, other.ID); err != nil {
-		t.Fatal(err)
 	}
 	runs, err := st.DiscoveryRuns(ctx, member.ID)
 	if err != nil {
