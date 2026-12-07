@@ -99,6 +99,10 @@ func isMostlyText(data []byte) bool {
 // the caller how the text was obtained, which the UI shows so the user can tell
 // whether a poor parse is their file or our reader.
 func ExtractText(name string, data []byte) (text string, format string, err error) {
+	return extractText(name, data, extractPDF)
+}
+
+func extractText(name string, data []byte, readPDF func([]byte) (string, error)) (text string, format string, err error) {
 	if len(data) == 0 {
 		return "", "", ErrEmptyFile
 	}
@@ -108,7 +112,7 @@ func ExtractText(name string, data []byte) (text string, format string, err erro
 	format = DetectFormat(name, data)
 	switch format {
 	case FormatPDF:
-		text, err = extractPDF(data)
+		text, err = readPDF(data)
 	case FormatDOCX:
 		text, err = extractDOCX(data)
 	case FormatText, FormatMarkdown:

@@ -42,7 +42,18 @@ func (s *Server) uploadCV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := filepath.Base(header.Filename)
-	text, format, err := cv.ExtractText(filename, data)
+	text, format, err := cv.ExtractUpload(r.Context(), filename, data)
+	switch {
+	case r.Context().Err() != nil:
+		// The uploader is gone; there is no one to answer.
+		return
+	case errors.Is(err, cv.ErrPDFWorker):
+		internal(w, err)
+		return
+	case errors.Is(err, cv.ErrPDFBusy):
+		problem(w, 503, err.Error())
+		return
+	}
 	if err != nil {
 		// These are all user-correctable conditions, not server faults.
 		problem(w, 400, err.Error())
