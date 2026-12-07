@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Accounts: a password reset signs out every browser session of the account, Google sign-ins included, and a sign-in that cannot be checked for a moment no longer signs anyone out (#96)
 - CV: an uploaded PDF is read in a separate process with time, memory and output limits, so a file that asks for too much work is refused and costs only its own upload (#94)
 - ATS: the employer form readers connect only to public addresses, follow a board's redirect only within the origin they asked, and no longer use `HTTP_PROXY` or `HTTPS_PROXY` (#91)
 - CV: a skill whose name starts with a full stop keeps it, so ".NET" in a skills section or on a "Skills:" line is no longer stored as "NET" (#88)
