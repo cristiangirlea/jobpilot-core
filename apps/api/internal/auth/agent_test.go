@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +15,13 @@ type fakeVerifier struct {
 	principal Principal
 	err       error
 	seen      string
+	// The account's session generation, and an error reading it.
+	generation    int64
+	generationErr error
+}
+
+func (f *fakeVerifier) SessionGeneration(_ context.Context, _ string) (int64, error) {
+	return f.generation, f.generationErr
 }
 
 func (f *fakeVerifier) AgentTokenPrincipal(_ context.Context, hash string) (Principal, error) {
@@ -106,7 +112,7 @@ func TestMiddlewareAcceptsSessionTokensAndAgentTokens(t *testing.T) {
 
 func TestMiddlewareRejectsBadTokens(t *testing.T) {
 	const secret = "test-secret"
-	verifier := &fakeVerifier{err: errors.New("revoked")}
+	verifier := &fakeVerifier{err: ErrTokenRefused}
 	h := Middleware(secret, verifier, http.HandlerFunc(ok))
 
 	for _, c := range []struct{ name, header string }{

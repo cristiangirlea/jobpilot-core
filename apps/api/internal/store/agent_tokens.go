@@ -26,6 +26,9 @@ func (s *Store) AgentTokenPrincipal(ctx context.Context, hash string) (auth.Prin
 	var p auth.Principal
 	err := s.DB.QueryRow(ctx, `SELECT id,user_id,scopes FROM agent_tokens WHERE token_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())`, hash).
 		Scan(&p.TokenID, &p.UserID, &p.Scopes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.Principal{}, auth.ErrTokenRefused
+	}
 	if err != nil {
 		return auth.Principal{}, err
 	}

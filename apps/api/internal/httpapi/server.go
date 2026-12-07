@@ -83,6 +83,9 @@ import (
 //	   application here counts as made.
 //	18: a newly parsed CV reports years_experience as null when it states no
 //	   overall years, never a technology's years or zero, and warns about it.
+//	19: a completed password reset ends every browser session signed in
+//	   before it (401 afterwards); a session or agent token that cannot be
+//	   checked answers 503 with an error, not 401.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -92,7 +95,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 18
+const Contract = 19
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -187,26 +190,31 @@ func (s *Server) Handler() http.Handler {
 	// siblings or revoke itself. consent: browser logins only too, because
 	// approving an application is the user's consent to send it, which no
 	// agent gives, whatever its scopes.
+	// A Server without a store (some tests) checks signatures only.
+	var accounts auth.TokenVerifier
+	if s.Store != nil {
+		accounts = s.Store
+	}
 	p := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, s.agentPolicy(false, h))
+		return auth.Middleware(s.Secret, accounts, s.agentPolicy(false, h))
 	}
 	w := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, auth.RequireScope(auth.ScopeWrite, s.agentPolicy(true, h)))
+		return auth.Middleware(s.Secret, accounts, auth.RequireScope(auth.ScopeWrite, s.agentPolicy(true, h)))
 	}
 	// ap and aw: admins only (#128), signed in or through their agent tokens,
 	// so an admin's MCP server keeps running discovery; aw also needs the
 	// write scope. With no ADMIN_EMAILS every account passes.
 	ap := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, s.adminOnly(needsAdmin, h))
+		return auth.Middleware(s.Secret, accounts, s.adminOnly(needsAdmin, h))
 	}
 	aw := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, auth.RequireScope(auth.ScopeWrite, s.adminOnly(needsAdmin, h)))
+		return auth.Middleware(s.Secret, accounts, auth.RequireScope(auth.ScopeWrite, s.adminOnly(needsAdmin, h)))
 	}
 	session := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, auth.RequireSession("Use the web app to manage agent tokens.", h))
+		return auth.Middleware(s.Secret, accounts, auth.RequireSession("Use the web app to manage agent tokens.", h))
 	}
 	consent := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, auth.RequireSession(ApprovalNeedsSession, h))
+		return auth.Middleware(s.Secret, accounts, auth.RequireSession(ApprovalNeedsSession, h))
 	}
 	// repair: browser logins only. An agent may propose a profile repair, but
 	// applying, rejecting or restoring one is the user's own decision.
@@ -215,7 +223,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	// admin: browser logins of the accounts ADMIN_EMAILS names, for invites.
 	admin := func(h http.HandlerFunc) http.Handler {
-		return auth.Middleware(s.Secret, s.Store, auth.RequireSession("Use the web app to manage invites.", s.requireAdmin(h)))
+		return auth.Middleware(s.Secret, accounts, auth.RequireSession("Use the web app to manage invites.", s.requireAdmin(h)))
 	}
 	m.Handle("POST /api/account/verification", w(s.resendVerification))
 	m.Handle("GET /api/ai/status", ap(s.aiStatus))
@@ -407,13 +415,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	// An unknown email runs bcrypt too and gets the same answer, so neither
 	// the time nor the text tells whether it has an account.
-	u, hash, err := s.Store.Credentials(r.Context(), email)
+	// The generation comes from the same read as the hash, so a reset that
+	// lands after the password check still ends this session.
+	u, hash, generation, err := s.Store.Credentials(r.Context(), email)
 	if !auth.CheckLogin(hash, err == nil, x.Password) {
 		problem(w, 401, "Invalid email or password.")
 		return
 	}
 	s.limits.loginEmail.Reset(emailKey(email))
-	tok, _ := auth.Token(u.ID, u.Email, s.Secret, s.TokenTTL)
+	tok, _ := auth.SessionToken(u.ID, u.Email, generation, s.Secret, s.TokenTTL)
 	write(w, 200, map[string]any{"token": tok, "user": u})
 }
 

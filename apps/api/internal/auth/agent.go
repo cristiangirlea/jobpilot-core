@@ -32,10 +32,13 @@ type Principal struct {
 }
 
 // TokenVerifier resolves an agent token's hash to its principal, refusing
-// revoked and expired tokens. The store implements it; the interface lives
-// here so this package does not depend on the store.
+// unknown, revoked and expired tokens with ErrTokenRefused, and reads an account's session generation,
+// answering ErrSessionEnded for an account that no longer exists. The store
+// implements it; the interface lives here so this package does not depend on
+// the store.
 type TokenVerifier interface {
 	AgentTokenPrincipal(ctx context.Context, hash string) (Principal, error)
+	SessionGeneration(ctx context.Context, userID string) (int64, error)
 }
 
 const principalKey contextKey = "principal"

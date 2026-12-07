@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"golang.org/x/crypto/bcrypt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -18,6 +20,9 @@ type claims struct {
 	UserID  string `json:"sub"`
 	Email   string `json:"email"`
 	Expires int64  `json:"exp"`
+	// Generation is the account's session generation when the session began;
+	// a password reset raises the account's, which ends every earlier session.
+	Generation int64 `json:"gen,omitempty"`
 }
 type contextKey string
 
@@ -57,8 +62,30 @@ func CheckLogin(hash string, found bool, password string) bool {
 	}
 	return Verify(hash, password)
 }
+
+// SignInUnchecked is the answer when a credential could not be checked.
+const SignInUnchecked = "Your sign-in could not be checked just now. Try again in a moment."
+
+// ErrSessionEnded is a browser session whose account has started a new
+// session generation since, or no longer exists.
+var ErrSessionEnded = errors.New("session ended")
+
+// ErrTokenRefused is an agent token that is unknown, revoked or expired.
+var ErrTokenRefused = errors.New("agent token refused")
+
+// errLookup is a session or agent token that could not be checked.
+var errLookup = errors.New("credential could not be checked")
+
+// Token is SessionToken for an account whose sessions were never ended, such
+// as a new one. For any other account a session it makes is refused.
 func Token(userID, email, secret string, ttl time.Duration) (string, error) {
-	c := claims{userID, email, time.Now().Add(ttl).Unix()}
+	return SessionToken(userID, email, 0, secret, ttl)
+}
+
+// SessionToken signs a browser session for the account's current session
+// generation.
+func SessionToken(userID, email string, generation int64, secret string, ttl time.Duration) (string, error) {
+	c := claims{userID, email, time.Now().Add(ttl).Unix(), generation}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -69,35 +96,40 @@ func Token(userID, email, secret string, ttl time.Duration) (string, error) {
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 func Parse(token, secret string) (string, error) {
+	c, err := parse(token, secret)
+	return c.UserID, err
+}
+
+func parse(token, secret string) (claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
-		return "", errors.New("invalid token")
+		return claims{}, errors.New("invalid token")
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", errors.New("invalid token")
+		return claims{}, errors.New("invalid token")
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(parts[0]))
 	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return "", errors.New("invalid signature")
+		return claims{}, errors.New("invalid signature")
 	}
 	b, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", err
+		return claims{}, err
 	}
 	var c claims
 	if json.Unmarshal(b, &c) != nil || c.UserID == "" || time.Now().Unix() > c.Expires {
-		return "", errors.New("expired token")
+		return claims{}, errors.New("expired token")
 	}
-	return c.UserID, nil
+	return c, nil
 }
 
 // Middleware authenticates a request as either a browser session or an agent
-// token, and puts the resulting principal in the context. A nil agents
-// verifier keeps session-only behaviour, which is what the tests and any
-// caller without a store use.
-func Middleware(secret string, agents TokenVerifier, next http.Handler) http.Handler {
+// token, and puts the resulting principal in the context. A nil verifier
+// accepts signed sessions without checking their generation and refuses agent
+// tokens, which is what tests without a store use.
+func Middleware(secret string, accounts TokenVerifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
@@ -105,7 +137,16 @@ func Middleware(secret string, agents TokenVerifier, next http.Handler) http.Han
 			return
 		}
 		raw := strings.TrimPrefix(header, "Bearer ")
-		principal, err := resolve(r.Context(), raw, secret, agents)
+		principal, err := resolve(r.Context(), raw, secret, accounts)
+		if errors.Is(err, errLookup) {
+			// Not a 401: the web app signs out on one, and the credential may
+			// be fine.
+			slog.Error("checking a credential failed", "error", err)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": SignInUnchecked})
+			return
+		}
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -116,19 +157,35 @@ func Middleware(secret string, agents TokenVerifier, next http.Handler) http.Han
 	})
 }
 
-func resolve(ctx context.Context, raw, secret string, agents TokenVerifier) (Principal, error) {
+func resolve(ctx context.Context, raw, secret string, accounts TokenVerifier) (Principal, error) {
 	if strings.HasPrefix(raw, AgentTokenPrefix) {
-		if agents == nil {
+		if accounts == nil {
 			return Principal{}, errors.New("agent tokens are not configured")
 		}
 		// Looked up by digest: the token itself is never stored, so a
 		// database copy cannot be replayed against the API.
-		return agents.AgentTokenPrincipal(ctx, HashAgentToken(raw))
+		p, err := accounts.AgentTokenPrincipal(ctx, HashAgentToken(raw))
+		if err != nil && !errors.Is(err, ErrTokenRefused) {
+			return Principal{}, fmt.Errorf("%w: %v", errLookup, err)
+		}
+		return p, err
 	}
-	id, err := Parse(raw, secret)
+	c, err := parse(raw, secret)
 	if err != nil {
 		return Principal{}, err
 	}
+	if accounts != nil {
+		current, err := accounts.SessionGeneration(ctx, c.UserID)
+		switch {
+		case errors.Is(err, ErrSessionEnded):
+			return Principal{}, err
+		case err != nil:
+			return Principal{}, fmt.Errorf("%w: %v", errLookup, err)
+		case current != c.Generation:
+			return Principal{}, ErrSessionEnded
+		}
+	}
+	id := c.UserID
 	// A browser session is the user themselves, so it holds every scope and
 	// no token id, which is what RequireSession keys on.
 	return Principal{UserID: id, Scopes: []string{ScopeRead, ScopeWrite}}, nil

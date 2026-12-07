@@ -106,7 +106,8 @@ func (s *Store) VerifyEmail(ctx context.Context, token string) error {
 
 // ResetPassword sets a new password hash for the token's user. Opening the
 // link proves the address too, so it counts as verified; every other
-// outstanding reset link for the user stops working.
+// outstanding reset link for the user stops working, and so does every
+// browser session signed in before.
 func (s *Store) ResetPassword(ctx context.Context, token, hash string) error {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -117,7 +118,7 @@ func (s *Store) ResetPassword(ctx context.Context, token, hash string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, email_verified_at=coalesce(email_verified_at, now()) WHERE id=$1`, userID, hash); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, session_generation=session_generation+1, email_verified_at=coalesce(email_verified_at, now()) WHERE id=$1`, userID, hash); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE email_tokens SET used_at=now() WHERE user_id=$1 AND purpose=$2 AND used_at IS NULL`, userID, PurposeReset); err != nil {

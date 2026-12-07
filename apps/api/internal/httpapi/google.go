@@ -57,7 +57,11 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 			s.toFrontend(w, r, "/login", url.Values{"error": {"google"}})
 			return
 		}
-		if grant.Token, err = auth.Token(u.ID, u.Email, s.Secret, s.TokenTTL); err != nil {
+		generation, err := s.Store.SessionGeneration(r.Context(), u.ID)
+		if err == nil {
+			grant.Token, err = auth.SessionToken(u.ID, u.Email, generation, s.Secret, s.TokenTTL)
+		}
+		if err != nil {
 			slog.Error("google sign-in failed", "error", err)
 			s.toFrontend(w, r, "/login", url.Values{"error": {"google"}})
 			return

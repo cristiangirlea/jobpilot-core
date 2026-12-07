@@ -210,7 +210,7 @@ func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
 // sendReset runs as a mail job: the lookup happens here, after the request
 // was answered.
 func (s *Server) sendReset(ctx context.Context, email string) {
-	u, _, err := s.Store.Credentials(ctx, email)
+	u, _, _, err := s.Store.Credentials(ctx, email)
 	if err != nil {
 		return // no account, or the lookup failed; either way the answer was already sent
 	}

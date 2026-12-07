@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"jobpilot/core/api/internal/auth"
 	database "jobpilot/core/api/internal/db"
 )
 
@@ -119,5 +121,45 @@ func TestDueDiscoverySkipsUnverifiedAccountsAgainstPostgres(t *testing.T) {
 	}
 	if !claimed(true) {
 		t.Fatal("once verified, the waiting schedule should run")
+	}
+}
+
+// A reset raises the account's session generation, which Credentials reads
+// with the password hash; an account that does not exist has ended sessions.
+func TestResetRaisesTheSessionGenerationAgainstPostgres(t *testing.T) {
+	s := emailTokenStore(t)
+	ctx := context.Background()
+	email := "generation-" + time.Now().Format("20060102150405.000000") + "@example.test"
+	u, err := s.CreateUser(ctx, email, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := s.SessionGeneration(ctx, u.ID); err != nil || g != 0 {
+		t.Fatalf("a new account starts at generation 0: %d %v", g, err)
+	}
+	for want := int64(1); want <= 2; want++ {
+		token, err := s.CreateEmailToken(ctx, u.ID, PurposeReset, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ResetPassword(ctx, token, "new"); err != nil {
+			t.Fatal(err)
+		}
+		if g, err := s.SessionGeneration(ctx, u.ID); err != nil || g != want {
+			t.Fatalf("after reset %d the generation is %d (%v)", want, g, err)
+		}
+		if _, hash, g, err := s.Credentials(ctx, email); err != nil || hash != "new" || g != want {
+			t.Fatalf("Credentials reads hash %q and generation %d (%v), want generation %d", hash, g, err, want)
+		}
+	}
+	if _, err := s.SessionGeneration(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, auth.ErrSessionEnded) {
+		t.Fatalf("an account that does not exist should have ended sessions, got %v", err)
+	}
+	// A refused link leaves the generation as it was.
+	if err := s.ResetPassword(ctx, "not-a-link", "newer"); err == nil {
+		t.Fatal("an unknown link must not reset")
+	}
+	if g, _ := s.SessionGeneration(ctx, u.ID); g != 2 {
+		t.Fatalf("a refused reset changed the generation to %d", g)
 	}
 }

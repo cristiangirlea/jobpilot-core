@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/company"
 	"jobpilot/core/api/internal/models"
 	"jobpilot/core/api/internal/slug"
@@ -43,11 +44,25 @@ func (s *Store) CreateUser(ctx context.Context, email, hash string) (models.User
 	return u, err
 }
 
-func (s *Store) Credentials(ctx context.Context, email string) (models.User, string, error) {
+// Credentials reads an account by email with its password hash and its
+// session generation, together, so a session signed after checking the
+// password belongs to the generation that password was set in.
+func (s *Store) Credentials(ctx context.Context, email string) (models.User, string, int64, error) {
 	var u models.User
 	var hash string
-	err := s.DB.QueryRow(ctx, `SELECT `+userColumns+`,password_hash FROM users WHERE email=lower($1)`, email).Scan(&u.ID, &u.Email, &u.CreatedAt, &u.EmailVerified, &hash)
-	return u, hash, err
+	var generation int64
+	err := s.DB.QueryRow(ctx, `SELECT `+userColumns+`,password_hash,session_generation FROM users WHERE email=lower($1)`, email).Scan(&u.ID, &u.Email, &u.CreatedAt, &u.EmailVerified, &hash, &generation)
+	return u, hash, generation, err
+}
+
+// SessionGeneration implements auth.TokenVerifier.
+func (s *Store) SessionGeneration(ctx context.Context, userID string) (int64, error) {
+	var generation int64
+	err := s.DB.QueryRow(ctx, `SELECT session_generation FROM users WHERE id=$1`, userID).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrSessionEnded
+	}
+	return generation, err
 }
 
 func (s *profileStore) Profile(ctx context.Context, userID string) (models.Profile, error) {
