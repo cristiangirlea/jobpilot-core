@@ -448,14 +448,30 @@ func TestCLIProviderTimesOut(t *testing.T) {
 }
 
 func TestCLIProviderRefusesOutputAChildKeptOpen(t *testing.T) {
-	cli := helperCLI("orphan")
+	// The child holds the output until the test lets it go, so no runner is slow enough to pass.
+	signals := t.TempDir()
+	defer func() {
+		// Let the child go and wait for it, so Windows can remove the test binary.
+		if err := os.WriteFile(filepath.Join(signals, "release"), nil, 0o600); err != nil {
+			t.Error(err)
+			return
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(signals, "gone")); err == nil {
+				time.Sleep(500 * time.Millisecond)
+				return
+			}
+		}
+		t.Error("the child did not exit after its release")
+	}()
+	cli := helperCLI("orphan", signals)
+	cli.Dir = t.TempDir() // the child still runs in the call's folder, so the test's cleanup removes it
 	cli.waitDelay = 300 * time.Millisecond
 	start := time.Now()
 	_, err := cli.Complete(context.Background(), Request{Prompt: "Hello"})
 	if err == nil || !strings.Contains(err.Error(), "kept its output open") || time.Since(start) > 10*time.Second {
 		t.Fatalf("expected the cut-short output to be refused, got %v after %s", err, time.Since(start))
 	}
-	time.Sleep(2 * time.Second) // let the child go, so Windows can remove the test binary
 }
 
 func sameDir(t *testing.T, a, b string) bool {
@@ -504,10 +520,17 @@ func TestCLIHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(time.Minute)
 	case "linger":
-		time.Sleep(time.Second)
+		// Hold stdout until the test writes "release" in the signal folder, at most a minute.
+		signals := rest[0]
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(signals, "release")); err == nil {
+				break
+			}
+		}
+		os.WriteFile(filepath.Join(signals, "gone"), nil, 0o600)
 	case "orphan":
 		// A child that keeps stdout open after this process exits.
-		child := exec.Command(os.Args[0], "-test.run=TestCLIHelperProcess", "--", "helper=linger")
+		child := exec.Command(os.Args[0], "-test.run=TestCLIHelperProcess", "--", "helper=linger", rest[0])
 		child.Stdout = os.Stdout
 		if child.Start() != nil {
 			os.Exit(6)
