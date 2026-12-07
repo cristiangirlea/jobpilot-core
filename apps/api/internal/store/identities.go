@@ -14,7 +14,7 @@ var (
 	ErrNoAccount = errors.New("no account for this identity")
 	// ErrLinkRequired means an account with the identity's email exists but
 	// the identity is not linked to it. It is never linked by email alone:
-	// sign-up does not verify addresses, so the account may have been
+	// an account's address may never have been verified, so it may have been
 	// registered by someone else in the email owner's name.
 	ErrLinkRequired = errors.New("sign in with the password and link the identity first")
 	// ErrIdentityTaken means the identity is already linked to another account.

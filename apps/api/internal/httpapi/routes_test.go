@@ -137,6 +137,7 @@ func TestUnauthenticatedRoutesAreTheExpectedOnes(t *testing.T) {
 		"POST /api/auth/google/exchange":        true,
 		"GET /api/auth/registration":            true,
 		"POST /api/auth/verify-email":           true,
+		"POST /api/auth/register/confirm":       true,
 		"POST /api/auth/password-reset":         true,
 		"POST /api/auth/password-reset/confirm": true,
 	}

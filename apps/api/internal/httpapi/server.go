@@ -20,6 +20,7 @@ import (
 	"jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/auth"
+	"jobpilot/core/api/internal/config"
 	"jobpilot/core/api/internal/discovery"
 	"jobpilot/core/api/internal/generator"
 	"jobpilot/core/api/internal/llm"
@@ -86,6 +87,12 @@ import (
 //	19: a completed password reset ends every browser session signed in
 //	   before it (401 afterwards); a session or agent token that cannot be
 //	   checked answers 503 with an error, not 401.
+//	20: while the server sends email, POST /api/auth/register takes no
+//	   password and answers 202 with a status and no session, the same for a
+//	   new and a taken email; the account is created, verified, by POST
+//	   /api/auth/register/confirm with the emailed link's token and the
+//	   password chosen there, and GET /api/auth/registration says which
+//	   applies (confirm_by_email). Without email it answers as before.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -95,7 +102,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 19
+const Contract = 20
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -183,6 +190,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/auth/google/callback", s.googleCallback)
 	m.HandleFunc("POST /api/auth/google/exchange", s.googleExchange)
 	m.HandleFunc("POST /api/auth/verify-email", s.verifyEmail)
+	m.HandleFunc("POST /api/auth/register/confirm", s.confirmSignUp)
 	m.HandleFunc("POST /api/auth/password-reset", s.requestPasswordReset)
 	m.HandleFunc("POST /api/auth/password-reset/confirm", s.confirmPasswordReset)
 	// p: any authenticated caller. w: agent tokens need the write scope.
@@ -367,8 +375,15 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.Email = strings.TrimSpace(strings.ToLower(x.Email))
-	if _, err := mail.ParseAddress(x.Email); err != nil || len(x.Password) < 8 {
-		problem(w, 422, "Enter a valid email and a password of at least 8 characters.")
+	// A bare address only: "Name <a@b>" would count, and be stored, apart
+	// from the same mailbox.
+	byEmail := s.verificationRequired()
+	if a, err := mail.ParseAddress(x.Email); err != nil || a.Address != x.Email || (!byEmail && len(x.Password) < 8) {
+		if byEmail {
+			problem(w, 422, "Enter a valid email.")
+		} else {
+			problem(w, 422, "Enter a valid email and a password of at least 8 characters.")
+		}
 		return
 	}
 	if limited(w, s.limits.registerEmail, emailKey(x.Email)) {
@@ -380,9 +395,23 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// While the server sends email, the emailed link creates the account,
+	// with the password chosen there, and a taken address gets a notice
+	// instead, both after this answer: the answer, its timing and a sign-in
+	// before the link are alike either way, and a password given here is
+	// ignored.
+	if byEmail {
+		email, invite := x.Email, ""
+		if s.registrationMode() == config.RegistrationInvite {
+			invite = x.Invite
+		}
+		s.enqueue(func(ctx context.Context) { s.sendSignUp(ctx, email, invite) })
+		write(w, 202, map[string]string{"status": signUpRequested})
+		return
+	}
 	hash, err := auth.Hash(x.Password)
 	if err != nil {
-		internal(w, err)
+		problem(w, 422, passwordTooLong)
 		return
 	}
 	u, err := s.createAccount(r.Context(), x.Email, hash, x.Invite)
@@ -392,11 +421,6 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		internal(w, err)
 		return
-	}
-	// The account exists either way; a failure here leaves it unverified,
-	// and Settings can send another link.
-	if err := s.sendVerification(r.Context(), u); err != nil {
-		slog.Error("creating a verification link failed", "error", err)
 	}
 	tok, _ := auth.Token(u.ID, u.Email, s.Secret, s.TokenTTL)
 	write(w, 201, map[string]any{"token": tok, "user": u})

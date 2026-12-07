@@ -51,6 +51,20 @@ func TestClosedRegistrationRefusesEverySignUp(t *testing.T) {
 	}
 }
 
+// Sign-up on a server without email refuses what it cannot store, before
+// anything reaches the database: an address with a display name, and a
+// password longer than bcrypt takes (once a 500).
+func TestSignUpRefusesWhatItCannotStore(t *testing.T) {
+	h := (&Server{Registration: config.RegistrationOpen}).Handler()
+	if w := postFrom(t, h, "/api/auth/register", `{"email":"Someone <someone@example.test>","password":"long enough"}`, nil); w.Code != 422 {
+		t.Fatalf("an address with a display name: expected 422, got %d %s", w.Code, w.Body.String())
+	}
+	long := `{"email":"someone@example.test","password":"` + strings.Repeat("p", 73) + `"}`
+	if w := postFrom(t, h, "/api/auth/register", long, nil); w.Code != 422 || errorText(t, w) != passwordTooLong {
+		t.Fatalf("a 73-byte password: expected 422 %q, got %d %s", passwordTooLong, w.Code, w.Body.String())
+	}
+}
+
 func TestRegistrationModeIsPublic(t *testing.T) {
 	for set, want := range map[string]string{"": "invite", "open": "open", "closed": "closed"} {
 		w := httptest.NewRecorder()

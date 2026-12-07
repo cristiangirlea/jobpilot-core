@@ -22,6 +22,15 @@ const (
 // ErrLinkInvalid covers an unknown, used and expired link alike.
 var ErrLinkInvalid = errors.New("this link is invalid or has expired")
 
+// newLinkToken is a fresh random token for an emailed link.
+func newLinkToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
 func hashEmailToken(token string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
 	return hex.EncodeToString(sum[:])
@@ -40,11 +49,10 @@ func lockUser(ctx context.Context, tx pgx.Tx, userID string) error {
 // earlier ones for it, so only the latest email works, also when two are
 // requested at once.
 func (s *Store) CreateEmailToken(ctx context.Context, userID, purpose string, ttl time.Duration) (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	token, err := newLinkToken()
+	if err != nil {
 		return "", err
 	}
-	token := base64.RawURLEncoding.EncodeToString(buf)
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return "", err
