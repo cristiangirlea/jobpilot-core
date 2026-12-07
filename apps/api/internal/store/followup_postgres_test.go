@@ -437,7 +437,9 @@ func TestFollowUpDraftsAgainstPostgres(t *testing.T) {
 		{"label":"Experience","answer":"Sent outbox answer","source":"bank_similar"},
 		{"label":"Motivation","answer":"Unreviewed optional draft","source":"ai","needs_review":true},
 		{"label":"Approach","answer":"Required reviewed draft","source":"ai","needs_review":true,"required":true}]`
-	_, err = pool.Exec(ctx, `INSERT INTO application_outbox(user_id,job_id,application_id,status,cv_document_id,cover_letter,answers,sent_at,updated_at) VALUES($1,$2,$3,'sent',$4,'Sent outbox letter',$5,now(),now())`, u.ID, a.JobID, a.ID, cv.ID, sentAnswers)
+	// Sent (and last changed) at the CV's own timestamp rather than now(), so a
+	// backward step of the database's clock cannot date the send before the CV.
+	_, err = pool.Exec(ctx, `INSERT INTO application_outbox(user_id,job_id,application_id,status,cv_document_id,cover_letter,answers,sent_at,updated_at) VALUES($1,$2,$3,'sent',$4,'Sent outbox letter',$5,$6,$6)`, u.ID, a.JobID, a.ID, cv.ID, sentAnswers, cv.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}

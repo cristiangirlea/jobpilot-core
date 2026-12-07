@@ -37,7 +37,9 @@ type Service struct {
 	// MayDiscover, when set, says whose schedule may run: accounts it refuses
 	// keep their sources but are skipped by the scheduler (#128).
 	MayDiscover func(ctx context.Context, userID string) bool
-	mu          sync.Mutex
+	// onlyUser keeps a test's scheduled runs to its own user's schedule.
+	onlyUser string
+	mu       sync.Mutex
 	// matching holds a *sync.Mutex per account; see LockMatching.
 	matching sync.Map
 }
@@ -570,7 +572,7 @@ func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout t
 	return result
 }
 func (s *Service) runDue(ctx context.Context) {
-	ids, err := s.Store.ClaimDueDiscoveryUsers(ctx, 10, s.VerifiedOnly)
+	ids, err := s.Store.ClaimDueDiscoveryUsers(ctx, 10, s.VerifiedOnly, s.onlyUser)
 	if err != nil {
 		slog.Error("claim discovery schedules", "error", err)
 		return

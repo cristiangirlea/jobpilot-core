@@ -65,6 +65,11 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
 			t.Fatal(err)
 		}
+		// Approved an hour ago, so a backward step of the database's clock
+		// cannot make an entry approved just now look not yet due.
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 hour' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
 		return entry
 	}
 	sweep := func(employer *employer) {
@@ -80,8 +85,34 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		return entry
 	}
 
+	// Another user's stopped send: a sweep kept to Ana leaves it to its own
+	// write-off, as packages sharing the database need.
+	bea, err := st.CreateUser(ctx, "sweep-bea-"+run+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beaJob, err := st.CreateDiscoveredJob(ctx, bea.ID, "", "", "", "", "sweep-bea-"+run, models.JobInput{
+		Title: "Backend Engineer", Company: "Sweep Test " + run, Description: "Build services.", ApplyURL: "https://example.test/bea-" + run,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := st.SaveOutboxEntry(ctx, bea.ID, models.OutboxEntry{JobID: beaJob.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', updated_at=now()-interval '1 hour' WHERE id=$1`, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	sent := approve("sent", "greenhouse")
 	sweep(e)
+	if got, err := st.OutboxEntry(ctx, bea.ID, stopped.ID); err != nil || got.Status != models.OutboxSending {
+		t.Fatalf("a sweep kept to Ana must leave another user's entry, got %+v (%v)", got, err)
+	}
+	if n, err := st.FailStaleSends(ctx, 10*time.Minute, bea.ID); err != nil || n != 1 {
+		t.Fatalf("expected the other user's entry written off by its own write-off, got %d (%v)", n, err)
+	}
 	if got := stored(sent.ID); got.Status != models.OutboxSent || got.SentAt == nil {
 		t.Fatalf("expected sent, got %s: %s", got.Status, got.Error)
 	}

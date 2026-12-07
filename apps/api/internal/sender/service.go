@@ -72,7 +72,7 @@ func (s *Service) Start(ctx context.Context) {
 
 // Sweep writes off stopped sends, then sends what is due, up to a batch.
 func (s *Service) Sweep(ctx context.Context) {
-	if failed, err := s.Store.FailStaleSends(ctx, staleAfter); err != nil {
+	if failed, err := s.Store.FailStaleSends(ctx, staleAfter, s.onlyUser); err != nil {
 		slog.Error("write off interrupted sends", "error", err)
 	} else if failed > 0 {
 		slog.Warn("wrote off interrupted sends", "count", failed)
