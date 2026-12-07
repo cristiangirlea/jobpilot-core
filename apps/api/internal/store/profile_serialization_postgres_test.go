@@ -469,7 +469,20 @@ func TestProfileTransactionBoundsPostgres(t *testing.T) {
 		must(e)
 		defer cleanup()
 		must((&profileStore{tx}).SaveProfile(bounded, u.ID, models.Profile{Summary: "Partial"}))
-		time.Sleep(5500 * time.Millisecond)
+		var pid int
+		must(tx.QueryRow(bounded, `SELECT pg_backend_pid()`).Scan(&pid))
+		// The server ends the session after 5s idle, but how promptly depends
+		// on the host, so wait for the session to go rather than a fixed time.
+		gone := false
+		for limit := time.Now().Add(9 * time.Second); !gone && time.Now().Before(limit); {
+			time.Sleep(200 * time.Millisecond)
+			var sessions int
+			must(pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, pid).Scan(&sessions))
+			gone = sessions == 0
+		}
+		if !gone {
+			t.Fatal("idle transaction was not ended")
+		}
 		if e = tx.Commit(bounded); e == nil {
 			t.Fatal("idle transaction committed")
 		}
