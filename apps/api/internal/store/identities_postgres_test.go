@@ -54,7 +54,7 @@ func TestSignInWithIdentityAgainstPostgres(t *testing.T) {
 	if err != nil || again.ID != ana.ID {
 		t.Fatalf("finding the linked identity by subject: %+v, %v", again, err)
 	}
-	if _, h, err := st.Credentials(ctx, ana.Email); err != nil || !auth.Verify(h, "a password of hers") {
+	if _, h, _, err := st.Credentials(ctx, ana.Email); err != nil || !auth.Verify(h, "a password of hers") {
 		t.Fatalf("password login stopped working after linking: %v", err)
 	}
 	bob, err := st.CreateUser(ctx, "identity-bob-"+run+"@example.test", hash)
@@ -72,7 +72,7 @@ func TestSignInWithIdentityAgainstPostgres(t *testing.T) {
 	if _, err := st.SignInWithIdentity(ctx, "google", "sub-new-"+run, stranger, false); !errors.Is(err, ErrNoAccount) {
 		t.Fatalf("sign-up off: err = %v, want ErrNoAccount", err)
 	}
-	if _, _, err := st.Credentials(ctx, stranger); err == nil {
+	if _, _, _, err := st.Credentials(ctx, stranger); err == nil {
 		t.Fatal("an account was created with sign-up off")
 	}
 	created, err := st.SignInWithIdentity(ctx, "google", "sub-new-"+run, stranger, true)
@@ -82,7 +82,7 @@ func TestSignInWithIdentityAgainstPostgres(t *testing.T) {
 	if !created.EmailVerified {
 		t.Fatal("Google vouched for the address, so the account should start verified")
 	}
-	if _, h, err := st.Credentials(ctx, stranger); err != nil || auth.Verify(h, "") || auth.Verify(h, "anything at all") {
+	if _, h, _, err := st.Credentials(ctx, stranger); err != nil || auth.Verify(h, "") || auth.Verify(h, "anything at all") {
 		t.Fatalf("an account created through Google accepts a password (err %v)", err)
 	}
 	if back, err := st.SignInWithIdentity(ctx, "google", "sub-new-"+run, stranger, false); err != nil || back.ID != created.ID || !back.EmailVerified {

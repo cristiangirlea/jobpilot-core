@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -144,9 +145,19 @@ func TestEmailVerificationAgainstPostgres(t *testing.T) {
 	}
 }
 
+func loginToken(t *testing.T, h http.Handler, email, password string) string {
+	t.Helper()
+	w := call(t, h, "POST", "/api/auth/login", "", `{"email":"`+email+`","password":"`+password+`"}`)
+	var body struct{ Token string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Token == "" {
+		t.Fatalf("login failed: %d %s", w.Code, w.Body.String())
+	}
+	return body.Token
+}
+
 func mustUserID(t *testing.T, st *store.Store, email string) string {
 	t.Helper()
-	u, _, err := st.Credentials(context.Background(), email)
+	u, _, _, err := st.Credentials(context.Background(), email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +188,8 @@ func TestNoMailMeansNoVerificationAgainstPostgres(t *testing.T) {
 
 // A reset request answers alike for a known and an unknown email and mails
 // only the known one; the link sets a new password once, within the hour,
-// and retires the old password and any other reset link.
+// and retires the old password, any other reset link and every browser
+// session signed in before it. Agent tokens outlive it.
 func TestPasswordResetAgainstPostgres(t *testing.T) {
 	st := accountsStore(t)
 	run := time.Now().Format("20060102150405.000000")
@@ -185,8 +197,9 @@ func TestPasswordResetAgainstPostgres(t *testing.T) {
 	s := &Server{Store: st, Secret: "reset-test-secret", TokenTTL: time.Hour, Registration: config.RegistrationOpen, FrontendURL: "https://jobs.example.test", Mailer: sent}
 	h := s.Handler()
 	email := "reset-" + run + "@example.test"
-	signUp(t, s, email, "old-password")
+	signedUp := signUp(t, s, email, "old-password")
 	sent.next(t, email) // the verification mail
+	signedIn := loginToken(t, h, email, "old-password")
 
 	known := call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"`+strings.ToUpper(email)+`"}`)
 	unknown := call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"nobody-`+run+`@example.test"}`)
@@ -219,6 +232,38 @@ func TestPasswordResetAgainstPostgres(t *testing.T) {
 	w := call(t, h, "POST", "/api/auth/login", "", `{"email":"`+email+`","password":"new-password"}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"email_verified":true`) {
 		t.Fatalf("the new password signs in, and opening the link verified the address: %d %s", w.Code, w.Body.String())
+	}
+	for name, session := range map[string]string{"signed up": signedUp, "signed in": signedIn} {
+		if w := call(t, h, "GET", "/api/me", session, ``); w.Code != 401 {
+			t.Fatalf("a session %s before the reset must end with it: %d", name, w.Code)
+		}
+	}
+	current := loginToken(t, h, email, "new-password")
+	if w := call(t, h, "GET", "/api/me", current, ``); w.Code != 200 {
+		t.Fatalf("a session signed in after the reset works: %d %s", w.Code, w.Body.String())
+	}
+
+	// A second reset ends that session too, and leaves agent tokens alone.
+	w = call(t, h, "POST", "/api/tokens", current, `{"name":"survives a reset","scopes":["read"]}`)
+	var agent struct{ Token string }
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &agent) != nil || agent.Token == "" {
+		t.Fatalf("creating an agent token: %d %s", w.Code, w.Body.String())
+	}
+	again, err := st.CreateEmailToken(context.Background(), mustUserID(t, st, email), store.PurposeReset, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(t, h, "POST", "/api/auth/password-reset/confirm", "", `{"token":"`+again+`","password":"newest-password"}`); w.Code != 200 {
+		t.Fatalf("a second reset: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(t, h, "GET", "/api/me", current, ``); w.Code != 401 {
+		t.Fatalf("a second reset must end the session signed in after the first: %d", w.Code)
+	}
+	if w := call(t, h, "GET", "/api/me", agent.Token, ``); w.Code != 200 {
+		t.Fatalf("an agent token is revoked on its own, not by a reset: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(t, h, "GET", "/api/me", loginToken(t, h, email, "newest-password"), ``); w.Code != 200 {
+		t.Fatalf("a session after the second reset works: %d", w.Code)
 	}
 
 	expired, err := st.CreateEmailToken(context.Background(), mustUserID(t, st, email), store.PurposeReset, -time.Minute)

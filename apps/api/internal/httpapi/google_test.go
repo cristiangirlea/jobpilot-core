@@ -226,6 +226,35 @@ func TestGoogleSignInAgainstPostgres(t *testing.T) {
 		t.Fatalf("profile with the Google session = %d %s", profile.Code, profile.Body)
 	}
 
+	// A password reset ends the Google session like any other, and the next
+	// Google sign-in gets a session of the account's new generation.
+	reset, err := st.CreateEmailToken(ctx, user.ID, store.PurposeReset, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPassword(ctx, reset, "not a real hash either"); err != nil {
+		t.Fatal(err)
+	}
+	r = httptest.NewRequest("GET", "/api/profile", nil)
+	r.Header.Set("Authorization", "Bearer "+body.Token)
+	ended := httptest.NewRecorder()
+	h.ServeHTTP(ended, r)
+	if ended.Code != 401 {
+		t.Fatalf("a Google session from before a password reset = %d", ended.Code)
+	}
+	afterReset := flow("/api/auth/google/start", "sub-"+run, email)
+	renewed := post(h, "/api/auth/google/exchange", `{"code":"`+codeOf(afterReset, googleFrontend+"/login/google?code=")+`"}`, "", cookieNamed(afterReset, "jobpilot_oidc_bind"))
+	if renewed.Code != 200 || json.Unmarshal(renewed.Body.Bytes(), &body) != nil {
+		t.Fatalf("Google sign-in after a reset = %d %s", renewed.Code, renewed.Body)
+	}
+	r = httptest.NewRequest("GET", "/api/profile", nil)
+	r.Header.Set("Authorization", "Bearer "+body.Token)
+	profile = httptest.NewRecorder()
+	h.ServeHTTP(profile, r)
+	if profile.Code != 200 {
+		t.Fatalf("a Google session signed in after a password reset = %d %s", profile.Code, profile.Body)
+	}
+
 	stranger := flow("/api/auth/google/start", "sub-stranger-"+run, "stranger-"+run+"@example.test")
 	if stranger.Header().Get("Location") != googleFrontend+"/login?error=google_no_account" {
 		t.Fatalf("someone without an account was sent to %q", stranger.Header().Get("Location"))

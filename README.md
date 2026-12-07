@@ -1174,7 +1174,7 @@ JobPilot's own login is the only gate in front of it, so sign-up and login are g
 - **Equal answers.** A login for an unknown email runs a bcrypt comparison against a fixed hash of the same cost and gets the same 401 text as a wrong password, so neither the time nor the text tells whether an account exists.
 - **Email.** Verification and reset emails go through an SMTP relay over TLS (`SMTP_HOST` and friends; the relay is the operator's choice, Brevo's free one works). Without `SMTP_HOST` no email is prepared or sent and verification is not required, which is how tests, CI and local runs work; the startup log says `email=false`. Email work (the lookup for a reset, minting the link, sending) runs on four workers fed by a queue of 64; when the queue is full a job is dropped and logged, and failures are logged with the recipient and subject, never the link. Links point at `FRONTEND_URL` and carry their token in the fragment, so it never reaches a server log; only a token's SHA-256 digest is stored.
 - **Verification.** While email is on, a new account gets a link valid for 24 hours. Until it is opened the account can sign in and use the app, but running discovery, generating, tailoring or composing documents, resolving a job's form answers, creating agent tokens, and linking a Google identity (which a password reset would not undo) answer 403, and its scheduled discovery waits. A new link (Settings banner, `POST /api/account/verification`, three an hour) retires the earlier ones. Accounts that existed before verification count as verified.
-- **Password reset.** `POST /api/auth/password-reset` answers 202 with the same text at once whether or not the email has an account; the lookup and the email happen afterwards. The link works once, for one hour, and a newer link or a completed reset retires the others. Opening it also verifies the address. Requests: 10 per address and 3 per email an hour; the two link pages: 20 per address an hour. Sessions signed in before a reset stay valid until they expire (`TOKEN_TTL_HOURS`; #124).
+- **Password reset.** `POST /api/auth/password-reset` answers 202 with the same text at once whether or not the email has an account; the lookup and the email happen afterwards. The link works once, for one hour, and a newer link or a completed reset retires the others. Opening it also verifies the address, and a completed reset ends every browser session of the account, Google ones included: each session carries the account's session generation, which a reset raises, and the API checks it on every request (a database that cannot be reached answers 503, not 401, so the web app does not sign out). Agent tokens are not ended by a reset; revoke them in Settings. Requests: 10 per address and 3 per email an hour; the two link pages: 20 per address an hour.
 
 ## Database and migrations
 
@@ -1214,6 +1214,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `030_application_history_policy.sql` | The application-history rule on filter presets, the names an imported employer was stated under, and the views that apply the rule when a match is read |
 | `031_job_extractions.sql` | Stores extraction results for discovered postings by model and prompt version. |
 | `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself; in `on` mode it also names the extraction the visible score used. |
+| `033_session_generation.sql` | Adds `users.session_generation` (default 0), raised by a password reset; a browser session carries the generation it was signed for, and an earlier one is refused. |
 
 Core entities:
 
@@ -1461,7 +1462,7 @@ Local-MVP limitations:
 
 - Browser tokens are stored in `localStorage`, not secure HTTP-only cookies, and cannot be revoked individually; rotating `JWT_SECRET` invalidates all of them. Agent tokens are revocable one by one and can be limited to read access.
 - Local Compose uses HTTP and a development database password.
-- There is no MFA. Login and sign-up rate limits are kept in memory, for one API instance; email verification and password reset need an SMTP relay (see "Accounts and sign-up"), and sessions outlive a password reset (#124).
+- There is no MFA. Login and sign-up rate limits are kept in memory, for one API instance; email verification and password reset need an SMTP relay (see "Accounts and sign-up"). A browser session can be ended only all at once, by a password reset.
 - The scheduler lock is process-local and is intended for one API instance.
 - Discovery APIs can change or rate-limit without notice.
 - This deployment is not hardened for an internet-facing production environment.
@@ -1557,7 +1558,7 @@ Check that `NEXT_PUBLIC_API_URL` points to a URL reachable by the browser, norma
 
 ### Login unexpectedly returns to `/login`
 
-Inspect the API response and browser storage. A `401` intentionally clears the stored token. Tokens expire after `TOKEN_TTL_HOURS`, and changing `JWT_SECRET` invalidates existing tokens.
+Inspect the API response and browser storage. A `401` intentionally clears the stored token. Tokens expire after `TOKEN_TTL_HOURS`, changing `JWT_SECRET` invalidates existing tokens, and a password reset ends that account's browser sessions.
 
 ### Discovery returns no jobs
 
