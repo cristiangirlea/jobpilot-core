@@ -69,6 +69,9 @@ var sectionHeadings = map[string]string{
 	"career history": "experience", "work history": "experience",
 	"education": "education", "academic background": "education",
 	"skills": "skills", "technical skills": "skills", "core skills": "skills", "expertise": "skills",
+	// Not "Tools" or "Technologies" alone: a role often labels its stack that way.
+	"key skills": "skills", "technical expertise": "skills", "core competencies": "skills",
+	"tools & technologies": "skills", "programming languages": "skills",
 	"languages": "languages", "education & languages": "education_languages",
 	"education and languages": "education_languages", "education & language": "education_languages",
 	"education and language": "education_languages", "education, languages": "education_languages",
@@ -107,7 +110,7 @@ func Parse(text string) Parsed {
 		sections["summary"] = introduction(lines, parsed)
 	}
 	parsed.parseSummary(sections)
-	parsed.parseSkills(lines, sections["skills"])
+	parsed.parseSkills(lines, sections)
 	parsed.parseExperience(lines)
 	education, languages := splitEducationLanguages(sections["education_languages"])
 	parsed.Education = parseEducation(append(sections["education"], education...))
@@ -454,23 +457,12 @@ func (p *Parsed) parseSummary(sections map[string][]string) {
 
 // parseSkills reads the "<skill> <n> years" entries CV sidebars use, the
 // "Skills: a, b" lines, and the "Category: a, b, c" entries of a skills section.
-func (p *Parsed) parseSkills(lines, section []string) {
+func (p *Parsed) parseSkills(lines []string, sections map[string][]string) {
 	seen := map[string]models.Skill{}
-	for _, line := range lines {
-		match := skillYearsPattern.FindStringSubmatch(line)
-		if len(match) == 0 {
+	for _, line := range p.skillYearsLines(sections) {
+		name, years, ok := skillWithYears(line)
+		if !ok {
 			continue
-		}
-		name := strings.TrimSpace(strings.Trim(match[1], ":-–—,"))
-		if skillsPrefix.MatchString(match[1]) || !namesOneSkill(name) {
-			continue
-		}
-		years, _ := strconv.ParseFloat(match[2], 64)
-		if match[3] != "" {
-			// "5-6 years": take the upper bound the candidate claimed.
-			if upper, err := strconv.ParseFloat(match[3], 64); err == nil && upper > years {
-				years = upper
-			}
 		}
 		key := strings.ToLower(name)
 		if existing, ok := seen[key]; !ok || years > existing.Years {
@@ -493,7 +485,7 @@ func (p *Parsed) parseSkills(lines, section []string) {
 			}
 		}
 	}
-	for _, name := range categorisedSkills(section) {
+	for _, name := range categorisedSkills(sections["skills"]) {
 		key := strings.ToLower(name)
 		if _, ok := seen[key]; !ok {
 			seen[key] = models.Skill{Name: name}
@@ -511,6 +503,45 @@ func (p *Parsed) parseSkills(lines, section []string) {
 	if len(p.Skills) > 120 {
 		p.Skills = p.Skills[:120]
 	}
+}
+
+// skillWithYears reads "Golang 5-6 years" as one skill and the upper bound of its years.
+func skillWithYears(line string) (string, float64, bool) {
+	match := skillYearsPattern.FindStringSubmatch(line)
+	if len(match) == 0 {
+		return "", 0, false
+	}
+	name := strings.TrimSpace(strings.Trim(match[1], ":-–—,"))
+	if skillsPrefix.MatchString(match[1]) || !namesOneSkill(name) {
+		return "", 0, false
+	}
+	years, _ := strconv.ParseFloat(match[2], 64)
+	if upper, err := strconv.ParseFloat(match[3], 64); err == nil && upper > years {
+		years = upper
+	}
+	return name, years, true
+}
+
+// skillYearsLines are where a skill with years may be: the skills section and a
+// sidebar before the first heading or under Contact or Languages (sidebar-first PDFs).
+func (p *Parsed) skillYearsLines(sections map[string][]string) []string {
+	introduction := map[string]bool{}
+	for _, line := range sections["summary"] {
+		introduction[line] = true
+	}
+	var out []string
+	for _, section := range []string{"header", "contact", "languages", "skills"} {
+		for _, line := range sections[section] {
+			// The headline is only ever above the first section of its own.
+			headline := (section == "header" || section == "contact") && p.CurrentTitle != "" &&
+				spacedCompound.ReplaceAllString(line, "$1-$2") == p.CurrentTitle
+			if introduction[line] || headline {
+				continue
+			}
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // categorisedSkills reads "Category: a, b (c, d), e / f" entries. PDF text
