@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Accounts: on a server that sends email, sign-up gives the same answer whether or not the email already has an account; a new address gets a link where its owner chooses the password and the account is created, a taken one gets a notice instead, and the web app and the API must be deployed together; without email, sign-up works as before (#100)
 - CV: a skills line that ends in years, such as "Backend: Go, Rust, 5 years", is no longer stored whole as one skill, a length of time on its own is never a skill, and years written as "4–6 years", "5+ years" or "3 yrs" stay with a skill named alone on its line (#103)
 - Accounts: a password reset signs out every browser session of the account, Google sign-ins included, and a sign-in that cannot be checked for a moment no longer signs anyone out (#96)
 - CV: an uploaded PDF is read in a separate process with time, memory and output limits, so a file that asks for too much work is refused and costs only its own upload (#94)
