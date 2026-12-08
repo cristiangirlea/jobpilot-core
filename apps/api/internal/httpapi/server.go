@@ -93,6 +93,10 @@ import (
 //	   /api/auth/register/confirm with the emailed link's token and the
 //	   password chosen there, and GET /api/auth/registration says which
 //	   applies (confirm_by_email). Without email it answers as before.
+//	21: saving, editing, withdrawing the approval of, or deleting an answer
+//	   bank entry sends an approved outbox entry back to needs_review, with
+//	   a notice, when a required drafted answer it carries from that entry no
+//	   longer stands reviewed.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -102,7 +106,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 20
+const Contract = 21
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
