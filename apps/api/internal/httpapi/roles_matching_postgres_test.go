@@ -124,3 +124,63 @@ func TestMembersDraftWithoutTheProviderAgainstPostgres(t *testing.T) {
 		t.Fatal("an admin's answers never called the AI provider, so this test proves nothing")
 	}
 }
+
+// Each admin spends a share of the server's AI budget of their own: once one
+// admin's share is used up, their drafts take the deterministic path while
+// another admin's still reach the provider.
+func TestAdminsSpendTheirOwnShareOfTheAIBudgetAgainstPostgres(t *testing.T) {
+	st := accountsStore(t)
+	ctx := context.Background()
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"response":"I enjoy designing systems that stay simple to run."}`))
+	}))
+	defer provider.Close()
+	ai, err := llm.Build(llm.Options{Provider: "ollama", Model: "fake", OllamaURL: provider.URL, Timeout: 10 * time.Second, CallsPerHour: 100, UserCallsPerHour: 1}, nil)
+	if err != nil || !ai.Enabled() {
+		t.Fatalf("fake provider: %v", err)
+	}
+	run := time.Now().Format("20060102150405.000000")
+	first, err := st.CreateUser(ctx, "ai-share-a-"+run+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateUser(ctx, "ai-share-b-"+run+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "ai-share-secret"
+	h := (&Server{Store: st, Secret: secret, TokenTTL: time.Hour, AdminEmails: []string{first.Email, second.Email}, LLM: ai}).Handler()
+	ask := func(u models.User, n string) string {
+		t.Helper()
+		job, err := st.CreateDiscoveredJob(ctx, u.ID, "", "", "", "", "ai-share-"+run+"-"+n, models.JobInput{
+			Title: "Backend Engineer", Company: "AI Share " + run + " " + n, Description: "Build services.", ApplyURL: "https://example.test/ai-share/" + run + "/" + n,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SaveJobMatch(ctx, u.ID, job.ID, models.Evaluation{Score: 90}, ""); err != nil {
+			t.Fatal(err)
+		}
+		session, _ := auth.Token(u.ID, u.Email, secret, time.Hour)
+		w := call(t, h, "POST", "/api/jobs/"+job.ID+"/answers", session, `{"questions":[{"text":"Describe the most interesting system you have designed at `+n+`, and why it mattered."}]}`)
+		if w.Code != 200 {
+			t.Fatalf("resolving answers = %d %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	ask(first, "first-1")
+	spent := calls.Load()
+	if spent != 1 {
+		t.Fatalf("the first admin's draft called the provider %d times, want 1", spent)
+	}
+	if body := ask(first, "first-2"); calls.Load() != spent {
+		t.Fatalf("an admin past their share still reached the provider: %s", body)
+	}
+	ask(second, "second-1")
+	if calls.Load() != spent+1 {
+		t.Fatal("another admin lost the provider when the first one's share ran out")
+	}
+}

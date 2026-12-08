@@ -1,4 +1,4 @@
-"use client";import {useEffect,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api} from "@/lib/api";import {useMe} from "@/components/useMe";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated} from "@/lib/types";
+"use client";import {useEffect,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated} from "@/lib/types";
 
 function when(value?:string){return value?new Date(value).toLocaleDateString():"—"}
 
@@ -129,6 +129,23 @@ function QuietReminders(){
   </section>;
 }
 
+type AIStatus={enabled:boolean;provider:string;backup:string};
+
+// What writes the drafts on this server, read from /api/ai/status.
+function GenerationModeCard({ai}:{ai:AIStatus|null|undefined}){
+  const text=ai===undefined?"Checking the AI provider…"
+    :ai===null?"Could not read the AI provider's status. Whenever the provider cannot answer, drafts come from the deterministic templates."
+    :ai.enabled?`Drafts are written by ${ai.provider}${ai.backup?`, with ${ai.backup} as the backup`:""}, from your stored facts only, and wait for your review. The deterministic templates write them when the provider fails or a call budget runs out.`
+    :"Deterministic templates are active. They use only profile, experience, skill, and project data—no API key required.";
+  return <section className="card"><h2 className="font-semibold">Generation mode</h2><p className="muted mt-2">{text}</p>{ai&&!ai.enabled&&<span className="mt-4 inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">OFFLINE-SAFE</span>}</section>;
+}
+
+function GenerationMode(){
+  const [ai,setAI]=useState<AIStatus|null|undefined>(undefined);
+  useEffect(()=>{api<AIStatus>("/ai/status").then(setAI).catch(()=>setAI(null))},[]);
+  return <GenerationModeCard ai={ai}/>;
+}
+
 // SafetyBoundaries says what this server may send, by its health's sending
 // flag. Until health confirms it (null: pending, failed, or no boolean flag)
 // the text makes no claim either way about sending.
@@ -161,8 +178,9 @@ export default function Settings(){
   return <Shell>
     <Header eyebrow="Workspace" title="Settings" description="JobPilot Core is configured through local environment variables."/>
     <div className="grid gap-5 md:grid-cols-2">
-      {admin&&<section className="card"><h2 className="font-semibold">Generation mode</h2><p className="muted mt-2">Deterministic templates are active. They use only profile, experience, skill, and project data—no API key required.</p><span className="mt-4 inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">OFFLINE-SAFE</span></section>}
+      {admin&&<GenerationMode/>}
       {admin&&<Safety/>}
+      {memberDraftsText(me)&&<section className="card"><h2 className="font-semibold">Drafts</h2><p className="muted mt-2">{memberDraftsText(me)}</p></section>}
       <QuietReminders/>
       <GoogleLink/>
       {me&&me.agent_tokens!=="off"&&<Tokens policy={me.agent_tokens}/>}

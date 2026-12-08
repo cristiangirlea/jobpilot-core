@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -122,6 +123,9 @@ type LLMConfig struct {
 	OllamaURL      string
 	Timeout        time.Duration
 	CallsPerHour   int
+	// UserCallsPerHour is each account's own share of CallsPerHour
+	// (LLM_USER_CALLS_PER_HOUR), the same number unless set.
+	UserCallsPerHour int
 }
 
 // ModelBudget bounds all model calls made during one request.
@@ -204,23 +208,34 @@ func loadLLM() (LLMConfig, error) {
 	if err != nil || seconds <= 0 {
 		seconds = 90
 	}
-	calls, _ := strconv.Atoi(env("LLM_CALLS_PER_HOUR", "120"))
+	// A budget that cannot be read stops the API rather than lifting the limit.
+	calls, err := strconv.Atoi(cmp.Or(strings.TrimSpace(os.Getenv("LLM_CALLS_PER_HOUR")), "120"))
+	if err != nil || calls < 0 {
+		return LLMConfig{}, fmt.Errorf("LLM_CALLS_PER_HOUR must be a whole number of calls, 0 for no limit")
+	}
+	userCalls := calls
+	if v := strings.TrimSpace(os.Getenv("LLM_USER_CALLS_PER_HOUR")); v != "" {
+		if userCalls, err = strconv.Atoi(v); err != nil || userCalls < 0 {
+			return LLMConfig{}, fmt.Errorf("LLM_USER_CALLS_PER_HOUR must be a whole number of calls, 0 for no limit of its own")
+		}
+	}
 	args, err := splitArgs(env("LLM_CLI_ARGS", ""))
 	if err != nil {
 		return LLMConfig{}, fmt.Errorf("LLM_CLI_ARGS: %w", err)
 	}
 	return LLMConfig{
-		BackupProvider: env("LLM_BACKUP_PROVIDER", "none"),
-		BackupModel:    env("LLM_BACKUP_MODEL", ""),
-		BackupTimeout:  time.Duration(backupSeconds) * time.Second,
-		Provider:       env("LLM_PROVIDER", "none"),
-		Model:          env("LLM_MODEL", ""),
-		CLICommand:     env("LLM_CLI_COMMAND", ""),
-		CLIArgs:        args,
-		CLIDir:         env("LLM_CLI_DIR", ""),
-		OllamaURL:      env("LLM_OLLAMA_URL", "http://localhost:11434"),
-		Timeout:        time.Duration(seconds) * time.Second,
-		CallsPerHour:   calls,
+		BackupProvider:   env("LLM_BACKUP_PROVIDER", "none"),
+		BackupModel:      env("LLM_BACKUP_MODEL", ""),
+		BackupTimeout:    time.Duration(backupSeconds) * time.Second,
+		Provider:         env("LLM_PROVIDER", "none"),
+		Model:            env("LLM_MODEL", ""),
+		CLICommand:       env("LLM_CLI_COMMAND", ""),
+		CLIArgs:          args,
+		CLIDir:           env("LLM_CLI_DIR", ""),
+		OllamaURL:        env("LLM_OLLAMA_URL", "http://localhost:11434"),
+		Timeout:          time.Duration(seconds) * time.Second,
+		CallsPerHour:     calls,
+		UserCallsPerHour: userCalls,
 	}, nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,9 @@ var (
 	ErrNoTime      = errors.New("no model time left for this request")
 	ErrBudget      = errors.New("llm call budget exhausted for this window")
 	ErrEmpty       = errors.New("llm returned an empty response")
+	// ErrUserBudget is ErrBudget for one account, so callers that fall back
+	// on ErrBudget treat both alike.
+	ErrUserBudget = fmt.Errorf("%w for this account", ErrBudget)
 )
 
 type deadlineKey struct{}
@@ -64,33 +68,65 @@ type Cache interface {
 	StoreCompletion(ctx context.Context, key, task, provider, model, response string) error
 }
 
-// Client wraps a provider with caching and a call budget.
+// Client wraps a provider with caching and a call budget. The clients
+// ForUser returns share one meter, so calls count for their account and for
+// the server as a whole.
 type Client struct {
 	provider Provider
 	backup   Provider
 	cache    Cache
+	meter    *meter
+	user     string
+}
 
-	mu       sync.Mutex
-	limit    int
-	window   time.Duration
+// meter is the rolling call budget: limit for every call together, and
+// userLimit for each account's own. Zero or less means unlimited.
+type meter struct {
+	mu        sync.Mutex
+	limit     int
+	userLimit int
+	window    time.Duration
+	overall   window
+	users     map[string]*window
+	now       func() time.Time
+}
+
+type window struct {
 	used     int
 	resetsAt time.Time
-	now      func() time.Time
 }
 
 // New builds a client. A nil provider yields a disabled client whose Complete
 // always returns ErrUnavailable, which is the correct default for this product.
-func New(provider Provider, cache Cache, limit int, window time.Duration) *Client {
-	if window <= 0 {
-		window = time.Hour
+func New(provider Provider, cache Cache, limit int, period time.Duration) *Client {
+	if period <= 0 {
+		period = time.Hour
 	}
-	return &Client{provider: provider, cache: cache, limit: limit, window: window, now: time.Now}
+	return &Client{provider: provider, cache: cache, meter: &meter{limit: limit, window: period, users: map[string]*window{}, now: time.Now}}
 }
 
 // WithBackup configures the optional fallback before the client is used.
 func (c *Client) WithBackup(p Provider) *Client {
 	c.backup = p
 	return c
+}
+
+// WithUserLimit sets each account's own share of the budget before the
+// client is used.
+func (c *Client) WithUserLimit(limit int) *Client {
+	c.meter.userLimit = limit
+	return c
+}
+
+// ForUser is the client for calls made for one account: the same provider,
+// cache and meter, with the calls also counted against that account.
+func (c *Client) ForUser(userID string) *Client {
+	if c == nil {
+		return nil
+	}
+	view := *c
+	view.user = userID
+	return &view
 }
 
 // Enabled reports whether a provider is configured at all.
@@ -135,7 +171,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Result, error) {
 	if result, ok := c.cached(ctx, c.provider, key); ok {
 		return result, nil
 	}
-	if err := c.spend(); err != nil {
+	if err := c.meter.spend(c.user); err != nil {
 		return Result{}, err
 	}
 	result, primaryErr := c.completeWith(ctx, c.provider, req, key)
@@ -179,23 +215,42 @@ func (c *Client) completeWith(ctx context.Context, p Provider, req Request, key 
 	return Result{Text: text, Provider: p.Name(), Model: p.Model()}, nil
 }
 
-// spend consumes one unit of the rolling call budget. A limit of zero or less
-// means unlimited.
-func (c *Client) spend() error {
-	if c.limit <= 0 {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	if now.After(c.resetsAt) {
-		c.used, c.resetsAt = 0, now.Add(c.window)
-	}
-	if c.used >= c.limit {
+// spend consumes one call from the server's budget and, for a call made for
+// an account, from that account's. A refused call consumes neither.
+func (m *meter) spend(user string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	m.overall.roll(now, m.window)
+	if m.limit > 0 && m.overall.used >= m.limit {
 		return ErrBudget
 	}
-	c.used++
+	var mine *window
+	if user != "" && m.userLimit > 0 {
+		if mine = m.users[user]; mine == nil {
+			for id, w := range m.users {
+				if now.After(w.resetsAt) {
+					delete(m.users, id)
+				}
+			}
+			mine = &window{}
+			m.users[user] = mine
+		}
+		mine.roll(now, m.window)
+		if mine.used >= m.userLimit {
+			return ErrUserBudget
+		}
+		mine.used++
+	}
+	m.overall.used++
 	return nil
+}
+
+// roll starts a new window once the current one has passed.
+func (w *window) roll(now time.Time, period time.Duration) {
+	if now.After(w.resetsAt) {
+		w.used, w.resetsAt = 0, now.Add(period)
+	}
 }
 
 // CacheKey is a deterministic fingerprint of everything that can change the

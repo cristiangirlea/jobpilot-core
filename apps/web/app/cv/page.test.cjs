@@ -84,6 +84,7 @@ test("a follow-up keeps its backup label when the refreshed list omits the sourc
     if(name==="react")return react;
     if(name==="next/navigation")return {useParams:()=>({id:"app"})};
     if(name==="@/lib/api")return {api};
+    if(name==="@/components/useMe")return {useMe:()=>null};
     if(name.startsWith("@/"))return new Proxy({},{get:()=>({children})=>children??null});
     return require(name);
   });
@@ -104,4 +105,19 @@ test("a follow-up keeps its backup label when the refreshed list omits the sourc
   const articles=html.match(/<article\b[\s\S]*?<\/article>/g);
   assert.doesNotMatch(articles[0],/Written by/);
   assert.match(articles[1],/Follow-up 2[\s\S]*Written by the backup AI model; read it closely before you use it\.[\s\S]*New draft/);
+});
+
+test("a follow-up says who wrote it",()=>{
+  const {Doc}=loadModule("../applications/[id]/page.tsx",name=>{
+    if(name==="react")return {useState:initial=>[initial,()=>{}],useEffect:()=>{}};
+    if(name==="next/navigation"||name.startsWith("@/"))return new Proxy({},{get:()=>()=>null});
+    return require(name);
+  },"\nexport {Doc};");
+  const doc=source=>renderToStaticMarkup(Doc({title:"Follow-up 1",text:"Thank you for your time.",source}));
+  assert.match(doc("template"),/Written from your sent materials with a fixed template, not by AI\./);
+  assert.match(doc("ai"),/Written by AI from your sent materials\./);
+  assert.match(doc("ai_backup"),/Written by the backup AI model/);
+  for(const source of ["ai","ai_backup",undefined])assert.doesNotMatch(doc(source),/fixed template/);
+  assert.doesNotMatch(doc(undefined),/Written/);
+  assert.match(doc(undefined),/Thank you for your time\./);
 });

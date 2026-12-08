@@ -5,7 +5,9 @@ import {useEffect,useState} from "react";
 import {api} from "@/lib/api";
 import {backupDraftLabel,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
+import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
+import {useMe} from "@/components/useMe";
 import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
 const statusTone:Record<string,string>={
@@ -67,11 +69,12 @@ export default function OutboxPage(){
   };
 
   const waiting=items.filter(item=>item.status==="needs_review").length;
+  const me=useMe();
 
   return <Shell>
     <Header eyebrow="Applications" title="Outbox"
       description="Every application is composed in full and held here. You see exactly what an employer would receive before anything is released."/>
-    <ErrorMessage message={error}/><Notice message={notice}/>
+    <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
     {items.length===0
       ? <Empty title="Nothing queued" body="Open a matched job and choose Prepare application. The CV, cover letter and every form answer are assembled here for you to review."

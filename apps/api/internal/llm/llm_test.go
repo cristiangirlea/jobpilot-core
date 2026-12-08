@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -285,6 +287,166 @@ func TestBudgetIsEnforced(t *testing.T) {
 	}
 	if _, err := client.Complete(context.Background(), Request{Prompt: "third"}); !errors.Is(err, ErrBudget) {
 		t.Fatalf("expected ErrBudget, got %v", err)
+	}
+}
+
+// Each account spends its own share as well as the server's budget, a
+// refused call spends neither, and a share comes back after its window.
+func TestUserBudgetCountsPerAccountAndOverall(t *testing.T) {
+	ctx := context.Background()
+	provider := &stubProvider{reply: "ok"}
+	client := New(provider, nil, 3, time.Hour).WithUserLimit(1)
+	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	client.meter.now = func() time.Time { return now }
+	ask := func(c *Client, prompt string) error {
+		_, err := c.Complete(ctx, Request{Prompt: prompt})
+		return err
+	}
+	a, b, c := client.ForUser("a"), client.ForUser("b"), client.ForUser("c")
+	if err := ask(a, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ask(a, "a2"); !errors.Is(err, ErrUserBudget) || !errors.Is(err, ErrBudget) {
+		t.Fatalf("an account past its share: %v", err)
+	}
+	if err := ask(b, "b1"); err != nil {
+		t.Fatalf("another account was refused: %v", err)
+	}
+	if err := ask(c, "c1"); err != nil {
+		t.Fatalf("a refused call spent the server's budget: %v", err)
+	}
+	if err := ask(client.ForUser("d"), "d1"); err != ErrBudget {
+		t.Fatalf("the server's budget was not enforced: %v", err)
+	}
+	if err := ask(client, "no account"); err != ErrBudget {
+		t.Fatalf("a call for no account skipped the server's budget: %v", err)
+	}
+	if provider.calls != 3 {
+		t.Fatalf("provider called %d times, want 3", provider.calls)
+	}
+	now = now.Add(time.Hour + time.Second)
+	if err := ask(a, "a3"); err != nil {
+		t.Fatalf("a share did not come back after its window: %v", err)
+	}
+	if err := ask(client.ForUser("e"), "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(client.meter.users); got != 2 {
+		t.Fatalf("expired shares kept: %d accounts counted, want 2", got)
+	}
+}
+
+// A call the server's budget refuses spends nothing of the account's share.
+func TestServerRefusalKeepsTheAccountsShare(t *testing.T) {
+	ctx := context.Background()
+	client := New(&stubProvider{reply: "ok"}, nil, 1, time.Hour).WithUserLimit(1)
+	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	client.meter.now = func() time.Time { return now }
+	if _, err := client.ForUser("b").Complete(ctx, Request{Prompt: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Minute)
+	if _, err := client.ForUser("a").Complete(ctx, Request{Prompt: "a1"}); err != ErrBudget {
+		t.Fatalf("the server's budget did not refuse: %v", err)
+	}
+	now = now.Add(31 * time.Minute)
+	if _, err := client.ForUser("a").Complete(ctx, Request{Prompt: "a2"}); err != nil {
+		t.Fatalf("a refused call spent the account's share: %v", err)
+	}
+}
+
+// A cached answer spends nothing, and a failed primary call that the backup
+// answers spends the account's share once.
+func TestAccountShareWithCacheAndBackup(t *testing.T) {
+	ctx := context.Background()
+	primary := &stubProvider{reply: "fresh"}
+	cache := memoryCache{CacheKey("stub", "stub-1", Request{Prompt: "cached"}): "from cache"}
+	client := New(primary, cache, 10, time.Hour).WithUserLimit(1)
+	a := client.ForUser("a")
+	if got, err := a.Complete(ctx, Request{Prompt: "cached"}); err != nil || !got.Cached {
+		t.Fatalf("cached answer: %+v, %v", got, err)
+	}
+	if _, err := a.Complete(ctx, Request{Prompt: "fresh"}); err != nil {
+		t.Fatalf("a cached answer spent the share: %v", err)
+	}
+
+	failing := &stubProvider{err: errors.New("primary failed")}
+	backup := &stubBackup{stubProvider{reply: "backup answer"}}
+	client = New(failing, nil, 10, time.Hour).WithUserLimit(1).WithBackup(backup)
+	b := client.ForUser("b")
+	if got, err := b.Complete(ctx, Request{Prompt: "one"}); err != nil || !got.Backup {
+		t.Fatalf("backup answer: %+v, %v", got, err)
+	}
+	if _, err := b.Complete(ctx, Request{Prompt: "two"}); !errors.Is(err, ErrUserBudget) || failing.calls != 1 || backup.calls != 1 {
+		t.Fatalf("the backup path spent the share %v; calls primary=%d backup=%d", err, failing.calls, backup.calls)
+	}
+}
+
+type countingProvider struct{ calls atomic.Int32 }
+
+func (*countingProvider) Name() string  { return "counting" }
+func (*countingProvider) Model() string { return "counting-1" }
+func (p *countingProvider) Complete(context.Context, Request) (string, error) {
+	p.calls.Add(1)
+	return "ok", nil
+}
+
+// Accounts calling at once share one meter: the provider is reached exactly
+// as often as the server's budget allows, and no account past its share.
+func TestAccountsCallingAtOnceShareOneMeter(t *testing.T) {
+	provider := &countingProvider{}
+	client := New(provider, nil, 10, time.Hour).WithUserLimit(4)
+	var mu sync.Mutex
+	got := map[string]int{}
+	var wg sync.WaitGroup
+	for _, user := range []string{"a", "b", "c", "d"} {
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := client.ForUser(user).Complete(context.Background(), Request{Prompt: user + strconv.Itoa(i)}); err == nil {
+					mu.Lock()
+					got[user]++
+					mu.Unlock()
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	total := 0
+	for user, n := range got {
+		if n > 4 {
+			t.Fatalf("account %s got %d calls past its share of 4", user, n)
+		}
+		total += n
+	}
+	if total != 10 || provider.calls.Load() != 10 {
+		t.Fatalf("%d calls answered and %d reached the provider, want 10", total, provider.calls.Load())
+	}
+}
+
+func TestBuildSetsTheAccountShare(t *testing.T) {
+	client, err := Build(Options{Provider: "ollama", Model: "m", OllamaURL: "http://127.0.0.1:1", CallsPerHour: 7, UserCallsPerHour: 3}, nil)
+	if err != nil || client.meter.limit != 7 || client.meter.userLimit != 3 {
+		t.Fatalf("Build: %v, limit %d share %d", err, client.meter.limit, client.meter.userLimit)
+	}
+}
+
+// Without a share of its own, an account spends only the server's budget.
+func TestUserBudgetOffCountsOnlyOverall(t *testing.T) {
+	provider := &stubProvider{reply: "ok"}
+	client := New(provider, nil, 2, time.Hour)
+	a := client.ForUser("a")
+	for i := 0; i < 2; i++ {
+		if _, err := a.Complete(context.Background(), Request{Prompt: strings.Repeat("a", i+1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Complete(context.Background(), Request{Prompt: "third"}); err != ErrBudget {
+		t.Fatalf("expected the server's ErrBudget, got %v", err)
+	}
+	if len(client.meter.users) != 0 || (*Client)(nil).ForUser("a") != nil {
+		t.Fatal("an account was counted with no share set, or a nil client gained one")
 	}
 }
 
