@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- AI: each account spends its own share of the call budget as well as the server's (`LLM_USER_CALLS_PER_HOUR`, the whole budget unless set lower); members are told on the drafting pages and in Settings that their drafts come from the templates and how to connect an assistant of their own through the MCP server; a follow-up written by the template says so; the admins' Generation mode card names the provider in use; and a call budget that is not a whole number of zero or more now stops the API at startup, so check `LLM_CALLS_PER_HOUR` before deploying (#110)
 - Profile: a save changes only the fields it sends, applied to the profile as saved at that moment, so a profile page opened before a CV import, a profile repair or a save in another tab no longer puts back the values those changed; the web app and the API must be deployed together (#108)
 - Outbox: an approved application goes back to review, with a notice, when a drafted answer it carries is edited, withdrawn, narrowed to another job or deleted in the answer bank; approving the answer again lets the application be approved again without preparing it anew (#106)
 - Accounts: on a server that sends email, sign-up gives the same answer whether or not the email already has an account; a new address gets a link where its owner chooses the password and the account is created, a taken one gets a notice instead, and the web app and the API must be deployed together; without email, sign-up works as before (#100)
