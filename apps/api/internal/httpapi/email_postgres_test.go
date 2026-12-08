@@ -16,33 +16,75 @@ import (
 )
 
 // fakeMail stands in for the SMTP relay and hands each message to the test.
-type fakeMail struct{ sent chan mailer.Message }
+// next expects the very next mail to go to the given address; anyOrder is
+// for tests with mails to several addresses outstanding at once, which mail
+// workers may send in any order, and holds the others for later calls.
+type fakeMail struct {
+	sent chan mailer.Message
+	held []mailer.Message
+}
 
 func newFakeMail() *fakeMail { return &fakeMail{sent: make(chan mailer.Message, 10)} }
 
 func (f *fakeMail) Send(_ context.Context, m mailer.Message) error { f.sent <- m; return nil }
 func (f *fakeMail) Enabled() bool                                  { return true }
 
-func (f *fakeMail) next(t *testing.T, to string) (mailer.Message, string) {
+func (f *fakeMail) receive(t *testing.T, to string) mailer.Message {
 	t.Helper()
 	select {
 	case m := <-f.sent:
-		if m.To != to {
-			t.Fatalf("mail went to %q, expected %q", m.To, to)
-		}
-		token := regexp.MustCompile(`#token=([A-Za-z0-9_-]+)`).FindStringSubmatch(m.Body)
-		if token == nil {
-			t.Fatalf("no link in the mail: %q", m.Body)
-		}
-		return m, token[1]
+		return m
 	case <-time.After(5 * time.Second):
 		t.Fatalf("no mail reached %s", to)
 	}
-	return mailer.Message{}, ""
+	return mailer.Message{}
+}
+
+// next returns the next mail, which must go to to, and its link's token.
+func (f *fakeMail) next(t *testing.T, to string) (mailer.Message, string) {
+	t.Helper()
+	if len(f.held) > 0 {
+		t.Fatalf("mail to %s is still unread", f.held[0].To)
+	}
+	m := f.receive(t, to)
+	if m.To != to {
+		t.Fatalf("mail went to %q, expected %q", m.To, to)
+	}
+	return m, tokenIn(t, m)
+}
+
+// anyOrder returns the first mail to to, holding mails to others.
+func (f *fakeMail) anyOrder(t *testing.T, to string) mailer.Message {
+	t.Helper()
+	for i, m := range f.held {
+		if m.To == to {
+			f.held = append(f.held[:i], f.held[i+1:]...)
+			return m
+		}
+	}
+	for {
+		m := f.receive(t, to)
+		if m.To == to {
+			return m
+		}
+		f.held = append(f.held, m)
+	}
+}
+
+func tokenIn(t *testing.T, m mailer.Message) string {
+	t.Helper()
+	token := regexp.MustCompile(`#token=([A-Za-z0-9_-]+)`).FindStringSubmatch(m.Body)
+	if token == nil {
+		t.Fatalf("no link in the mail: %q", m.Body)
+	}
+	return token[1]
 }
 
 func (f *fakeMail) none(t *testing.T) {
 	t.Helper()
+	if len(f.held) > 0 {
+		t.Fatalf("no mail was expected, got one to %s", f.held[0].To)
+	}
 	select {
 	case m := <-f.sent:
 		t.Fatalf("no mail was expected, got one to %s", m.To)
@@ -50,9 +92,23 @@ func (f *fakeMail) none(t *testing.T) {
 	}
 }
 
+// signUp creates an account through the sign-up form and returns a session.
+// While the server sends email that takes the emailed link and a sign-in, and
+// the account starts verified; without email the form signs in at once.
 func signUp(t *testing.T, s *Server, email, password string) string {
 	t.Helper()
-	w := call(t, s.Handler(), "POST", "/api/auth/register", "", `{"email":"`+email+`","password":"`+password+`"}`)
+	h := s.Handler()
+	w := call(t, h, "POST", "/api/auth/register", "", `{"email":"`+email+`","password":"`+password+`"}`)
+	if f, ok := s.Mailer.(*fakeMail); ok {
+		if w.Code != 202 {
+			t.Fatalf("sign-up failed: %d %s", w.Code, w.Body.String())
+		}
+		_, token := f.next(t, email)
+		if w := call(t, h, "POST", "/api/auth/register/confirm", "", `{"token":"`+token+`","password":"`+password+`"}`); w.Code != 200 {
+			t.Fatalf("confirming the sign-up failed: %d %s", w.Code, w.Body.String())
+		}
+		return loginToken(t, h, email, password)
+	}
 	var body struct {
 		Token string `json:"token"`
 		User  struct {
@@ -68,8 +124,18 @@ func signUp(t *testing.T, s *Server, email, password string) string {
 	return body.Token
 }
 
-// While the server sends email, a new account gets a link, is held back from
-// the routes that cost work or outlive a session until it opens it, and a
+// unverifiedAccount signs up through the form of a server that sends no
+// email, sharing s's store and secret: the account stays unverified once s
+// sends email. It returns a session s accepts.
+func unverifiedAccount(t *testing.T, s *Server, email, password string) string {
+	t.Helper()
+	noMail := &Server{Store: s.Store, Secret: s.Secret, TokenTTL: s.TokenTTL, Registration: config.RegistrationOpen}
+	return signUp(t, noMail, email, password)
+}
+
+// While the server sends email, an unverified account gets a link from
+// Settings, is held back from the routes that cost work or outlive a session
+// until it opens it, and a
 // link works once; a new link retires the earlier one.
 func TestEmailVerificationAgainstPostgres(t *testing.T) {
 	st := accountsStore(t)
@@ -78,7 +144,10 @@ func TestEmailVerificationAgainstPostgres(t *testing.T) {
 	s := &Server{Store: st, Secret: "verify-test-secret", TokenTTL: time.Hour, Registration: config.RegistrationOpen, FrontendURL: "https://jobs.example.test/", Mailer: sent}
 	h := s.Handler()
 	email := "verify-" + run + "@example.test"
-	session := signUp(t, s, email, "verify-password")
+	session := unverifiedAccount(t, s, email, "verify-password")
+	if w := call(t, h, "POST", "/api/account/verification", session, ``); w.Code != 202 {
+		t.Fatalf("asking for a link should be accepted: %d %s", w.Code, w.Body.String())
+	}
 	m, first := sent.next(t, email)
 	if !strings.Contains(m.Body, "https://jobs.example.test/verify-email#token=") {
 		t.Fatalf("the link should point at the web app's page: %q", m.Body)
@@ -134,8 +203,7 @@ func TestEmailVerificationAgainstPostgres(t *testing.T) {
 
 	// An expired link is refused like a used one.
 	other := "verify-expired-" + run + "@example.test"
-	signUp(t, s, other, "verify-password")
-	sent.next(t, other)
+	unverifiedAccount(t, s, other, "verify-password")
 	expired, err := st.CreateEmailToken(context.Background(), mustUserID(t, st, other), store.PurposeVerify, -time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +211,7 @@ func TestEmailVerificationAgainstPostgres(t *testing.T) {
 	if w := call(t, h, "POST", "/api/auth/verify-email", "", `{"token":"`+expired+`"}`); w.Code != 400 {
 		t.Fatalf("an expired link should be refused: %d", w.Code)
 	}
+	sent.none(t)
 }
 
 func loginToken(t *testing.T, h http.Handler, email, password string) string {
@@ -184,6 +253,13 @@ func TestNoMailMeansNoVerificationAgainstPostgres(t *testing.T) {
 	if w := call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"nomail-`+run+`@example.test"}`); w.Code != 202 {
 		t.Fatalf("a reset request is answered the same without mail: %d", w.Code)
 	}
+	if w := call(t, h, "GET", "/api/auth/registration", "", ``); !strings.Contains(w.Body.String(), `"confirm_by_email":false`) {
+		t.Fatalf("without mail the form takes the password: %s", w.Body.String())
+	}
+	// Without mail a taken email is still refused, as the README says.
+	if w := call(t, h, "POST", "/api/auth/register", "", `{"email":"nomail-`+run+`@example.test","password":"other-password"}`); w.Code != 409 {
+		t.Fatalf("without mail a taken email gets 409: %d %s", w.Code, w.Body.String())
+	}
 }
 
 // A reset request answers alike for a known and an unknown email and mails
@@ -197,8 +273,7 @@ func TestPasswordResetAgainstPostgres(t *testing.T) {
 	s := &Server{Store: st, Secret: "reset-test-secret", TokenTTL: time.Hour, Registration: config.RegistrationOpen, FrontendURL: "https://jobs.example.test", Mailer: sent}
 	h := s.Handler()
 	email := "reset-" + run + "@example.test"
-	signedUp := signUp(t, s, email, "old-password")
-	sent.next(t, email) // the verification mail
+	signedUp := unverifiedAccount(t, s, email, "old-password")
 	signedIn := loginToken(t, h, email, "old-password")
 
 	known := call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"`+strings.ToUpper(email)+`"}`)
@@ -280,14 +355,16 @@ func TestPasswordResetAgainstPostgres(t *testing.T) {
 	// The per-email limit on requests: three an hour.
 	s.limits.resetIP = ratelimit.New(1000, time.Hour)
 	call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"`+email+`"}`)
+	sent.next(t, email)
 	if w := call(t, h, "POST", "/api/auth/password-reset", "", `{"email":"`+email+`"}`); w.Code != 429 {
 		t.Fatalf("the fourth request for one email in an hour should be limited: %d", w.Code)
 	}
+	sent.none(t)
 }
 
 // While the server sends email, an account whose address ADMIN_EMAILS names
-// is an admin only once the address is verified, so signing up with an
-// admin's address before its owner gains nothing.
+// is an admin only once the address is verified, so an account registered
+// with an admin's address while the server sent no email gains nothing.
 func TestAdminNeedsAVerifiedAddressAgainstPostgres(t *testing.T) {
 	st := accountsStore(t)
 	run := time.Now().Format("20060102150405.000000")
@@ -295,7 +372,10 @@ func TestAdminNeedsAVerifiedAddressAgainstPostgres(t *testing.T) {
 	email := "would-be-admin-" + run + "@example.test"
 	s := &Server{Store: st, Secret: "admin-verify-secret", TokenTTL: time.Hour, Registration: config.RegistrationOpen, AdminEmails: []string{email}, FrontendURL: "https://jobs.example.test", Mailer: sent}
 	h := s.Handler()
-	session := signUp(t, s, email, "admin-password")
+	session := unverifiedAccount(t, s, email, "admin-password")
+	if w := call(t, h, "POST", "/api/account/verification", session, ``); w.Code != 202 {
+		t.Fatalf("asking for a link should be accepted: %d %s", w.Code, w.Body.String())
+	}
 	_, token := sent.next(t, email)
 	if w := call(t, h, "GET", "/api/me", session, ``); w.Code != 200 || !strings.Contains(w.Body.String(), `"admin":false`) {
 		t.Fatalf("an unverified address must not make an admin: %d %s", w.Code, w.Body.String())
@@ -312,4 +392,5 @@ func TestAdminNeedsAVerifiedAddressAgainstPostgres(t *testing.T) {
 	if w := call(t, h, "GET", "/api/invites", session, ``); w.Code != 200 {
 		t.Fatalf("a verified admin manages invites: %d", w.Code)
 	}
+	sent.none(t)
 }

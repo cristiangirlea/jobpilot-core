@@ -22,6 +22,8 @@ const (
 	needsVerifiedEmail = "Verify your email address first: open the link we sent you, or send a new one from Settings."
 	linkInvalid        = "This link is invalid, already used or expired. Ask for a new one."
 	resetRequested     = "If an account uses that email, a link to reset its password is on its way."
+	passwordTooShort   = "Choose a password of at least 8 characters."
+	passwordTooLong    = "Choose a password of at most 72 bytes."
 )
 
 // Email work (looking an address up, minting its link, sending) runs on
@@ -228,6 +230,21 @@ func (s *Server) sendReset(ctx context.Context, email string) {
 	})
 }
 
+// newPasswordHash hashes a password being chosen, or answers 422 when it is
+// too short or longer than bcrypt takes.
+func newPasswordHash(w http.ResponseWriter, password string) (string, bool) {
+	if len(password) < 8 {
+		problem(w, 422, passwordTooShort)
+		return "", false
+	}
+	hash, err := auth.Hash(password)
+	if err != nil {
+		problem(w, 422, passwordTooLong)
+		return "", false
+	}
+	return hash, true
+}
+
 func (s *Server) confirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 	if limited(w, s.limits.linkIP, s.clientIP(r)) {
 		return
@@ -236,16 +253,11 @@ func (s *Server) confirmPasswordReset(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &x) {
 		return
 	}
-	if len(x.Password) < 8 {
-		problem(w, 422, "Choose a password of at least 8 characters.")
+	hash, ok := newPasswordHash(w, x.Password)
+	if !ok {
 		return
 	}
-	hash, err := auth.Hash(x.Password)
-	if err != nil {
-		problem(w, 422, "Choose a password of at most 72 bytes.")
-		return
-	}
-	err = s.Store.ResetPassword(r.Context(), x.Token, hash)
+	err := s.Store.ResetPassword(r.Context(), x.Token, hash)
 	if errors.Is(err, store.ErrLinkInvalid) {
 		problem(w, 400, linkInvalid)
 		return

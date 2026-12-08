@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/config"
+	mailer "jobpilot/core/api/internal/mail"
 	"jobpilot/core/api/internal/models"
 	"jobpilot/core/api/internal/ratelimit"
 	"jobpilot/core/api/internal/store"
@@ -25,6 +27,9 @@ import (
 // unknown, used or expired code.
 const (
 	signUpClosed       = "Sign-up is closed on this server."
+	signUpRequested    = "Check your inbox: if an email arrives, it says what to do next. If nothing arrives within a few minutes, try again."
+	signUpDone         = "Your account is ready. Sign in with your email and the password you chose."
+	signUpLinkTaken    = "An account with this email already exists. Sign in, or reset your password."
 	signUpNeedsInvite  = "Sign-up needs a valid invite. Ask the person who runs this server for one."
 	invitesNeedAdmin   = "Only an admin of this server can manage invites."
 	defaultInviteDays  = 14
@@ -42,8 +47,8 @@ var (
 // package ratelimit).
 type authLimits struct {
 	loginIP, loginEmail, registerIP, registerEmail *ratelimit.Limiter
-	// Password reset requests per address and per email, the two link
-	// pages (verify, reset) per address, and verification resends per user.
+	// Password reset requests per address and per email, the three link
+	// pages (verify, reset, sign-up) per address, and verification resends per user.
 	resetIP, resetEmail, linkIP, resendUser *ratelimit.Limiter
 }
 
@@ -111,9 +116,10 @@ func (s *Server) clientIP(r *http.Request) string {
 }
 
 // registration reports how sign-up works here, so the web app knows whether
-// to ask for an invite.
+// to ask for an invite, and whether the password is chosen at the emailed
+// link instead of on the form.
 func (s *Server) registration(w http.ResponseWriter, r *http.Request) {
-	write(w, 200, map[string]string{"mode": s.registrationMode()})
+	write(w, 200, map[string]any{"mode": s.registrationMode(), "confirm_by_email": s.verificationRequired()})
 }
 
 func (s *Server) registrationMode() string {
@@ -176,6 +182,76 @@ func signUpRefused(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	return true
+}
+
+// sendSignUp runs as a mail job, after the sign-up was answered: a new
+// address gets the link that creates its account, a taken one a notice that
+// changes nothing.
+func (s *Server) sendSignUp(ctx context.Context, email, invite string) {
+	taken, err := s.Store.EmailTaken(ctx, email)
+	if err != nil {
+		slog.Error("checking a sign-up's email failed", "error", err)
+		return
+	}
+	if taken {
+		front := strings.TrimRight(s.FrontendURL, "/")
+		s.send(ctx, mailer.Message{
+			To:      email,
+			Subject: "Someone tried to sign up to JobPilot with your email",
+			Body: "Someone asked to create a JobPilot account with this address, which already has one. Nothing was changed.\n\n" +
+				"If it was you, sign in at " + front + "/login, or choose a new password at " + front + "/reset-password.\n" +
+				"If it was not you, ignore this email.\n",
+		})
+		return
+	}
+	token, err := s.Store.CreatePendingSignUp(ctx, email, invite, verifyLinkTTL)
+	if err != nil {
+		slog.Error("creating a sign-up link failed", "error", err)
+		return
+	}
+	s.send(ctx, mailer.Message{
+		To:      email,
+		Subject: "Finish creating your JobPilot account",
+		Body: "Open this link to choose your password and finish creating your JobPilot account:\n\n" +
+			s.link("/register/confirm", token) + "\n\n" +
+			"It works once and expires in 24 hours. If you did not ask for an account, ignore this email: none is created without the link.\n",
+	})
+}
+
+// confirmSignUp creates the account from an emailed sign-up link, with the
+// password chosen there, under the registration mode in force now. Opening
+// the link proves the address, so the account starts verified, and only its
+// opener ever knew the password.
+func (s *Server) confirmSignUp(w http.ResponseWriter, r *http.Request) {
+	if limited(w, s.limits.linkIP, s.clientIP(r)) {
+		return
+	}
+	var x linkToken
+	if !decode(w, r, &x) {
+		return
+	}
+	mode := s.registrationMode()
+	if mode != config.RegistrationOpen && mode != config.RegistrationInvite {
+		problem(w, 403, signUpClosed)
+		return
+	}
+	hash, ok := newPasswordHash(w, x.Password)
+	if !ok {
+		return
+	}
+	_, err := s.Store.CompleteSignUp(r.Context(), x.Token, hash, mode == config.RegistrationInvite)
+	switch {
+	case errors.Is(err, store.ErrLinkInvalid):
+		problem(w, 400, linkInvalid)
+	case errors.Is(err, store.ErrInviteInvalid):
+		problem(w, 403, signUpNeedsInvite)
+	case errors.Is(err, store.ErrEmailTaken):
+		problem(w, 409, signUpLinkTaken)
+	case err != nil:
+		internal(w, err)
+	default:
+		write(w, 200, map[string]string{"status": signUpDone})
+	}
 }
 
 // requireAdmin lets through only the accounts ADMIN_EMAILS names (with a
