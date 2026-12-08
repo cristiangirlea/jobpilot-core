@@ -3,7 +3,9 @@
 import {useEffect,useRef,useState} from "react";
 import {api,token} from "@/lib/api";
 import {CVDocument,CVImportResult} from "@/lib/types";
+import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
+import {useMe} from "@/components/useMe";
 import {TailoredPreview} from "@/components/TailoredPreview";
 import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
@@ -16,6 +18,7 @@ export default function CVPage(){
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
   const file=useRef<HTMLInputElement>(null);
+  const me=useMe();
 
   const load=async()=>{try{const list=await api<CVDocument[]>("/cv");setItems(list);return list}catch(e){setError((e as Error).message);return []}};
   // /cv?open=<id> opens that document, so the outbox can link to the CV an
@@ -73,7 +76,7 @@ export default function CVPage(){
     <Header eyebrow="Documents" title="CV" description="Upload your CV, check what was read out of it, then import it into your profile and approve it for sending. Nothing is sent until you approve."
       action={<div><input ref={file} type="file" accept=".pdf,.docx,.md,.txt" className="hidden" onChange={e=>{const chosen=e.target.files?.[0];if(chosen)upload(chosen)}}/>
         <button className="btn-primary" disabled={busy} onClick={()=>file.current?.click()}>{busy?"Working…":"Upload a CV"}</button></div>}/>
-    <ErrorMessage message={error}/><Notice message={notice}/>
+    <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
     {items.length===0
       ? <Empty title="No CV yet" body="Upload a PDF, DOCX, Markdown or text CV. It is parsed on this machine, and nothing is written to your profile until you say so."/>

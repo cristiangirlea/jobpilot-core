@@ -81,7 +81,7 @@ func TestRolesAgainstPostgres(t *testing.T) {
 
 	// The AI provider is for admins; a member gets none, so every draft
 	// takes the deterministic path.
-	if got := s.llmForUser(ctx, admin.ID); got != configured {
+	if got := s.llmForUser(ctx, admin.ID); got == nil || got == configured || got.Describe() != configured.Describe() {
 		t.Fatal("an admin did not get the configured AI client")
 	}
 	if got := s.llmForUser(ctx, member.ID); got != nil {

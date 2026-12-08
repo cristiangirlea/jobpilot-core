@@ -90,8 +90,9 @@ func (s *Server) adminOnly(message string, next http.Handler) http.Handler {
 }
 
 // llmFor is the AI client a request may use: the configured one for admins,
-// none for members, who get the deterministic drafts every AI path already
-// has. An error also means none.
+// counting the calls against the account as well as the server, and none
+// for members, who get the deterministic drafts every AI path already has.
+// An error also means none.
 func (s *Server) llmFor(ctx context.Context) *llm.Client {
 	return s.llmForUser(ctx, auth.UserID(ctx))
 }
@@ -100,7 +101,7 @@ func (s *Server) llmForUser(ctx context.Context, userID string) *llm.Client {
 	if ok, err := s.admin(ctx, userID); err != nil || !ok {
 		return nil
 	}
-	return s.LLM
+	return s.LLM.ForUser(userID)
 }
 
 // tokenPolicy is the agent token policy for the account: write for admins,

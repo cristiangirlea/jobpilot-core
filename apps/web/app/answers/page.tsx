@@ -2,6 +2,8 @@
 
 import {useEffect,useState} from "react";
 import {api} from "@/lib/api";
+import {MemberDraftsNote} from "@/components/MemberDrafts";
+import {useMe} from "@/components/useMe";
 import {AnswerEntry,AnswerScope,backupDraftLabel} from "@/lib/types";
 import {Shell} from "@/components/Shell";
 import {Empty,ErrorMessage,Header,Notice} from "@/components/UI";
@@ -28,12 +30,13 @@ export default function AnswersPage(){
   useEffect(()=>{load(filter)},[filter]);
 
   const pendingCount=items.filter(item=>!item.approved).length;
+  const me=useMe();
 
   return <Shell>
     <Header eyebrow="Applications" title="Answers"
       description="Answers you approve here are reused automatically for the same question on similar roles, so each one is only ever written once."
       action={<button className="btn-primary" onClick={()=>setAdding(true)}>Add an answer</button>}/>
-    <ErrorMessage message={error}/><Notice message={notice}/>
+    <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
     <div className="mb-4 flex gap-2">
       {(["pending","approved","all"] as const).map(name=>

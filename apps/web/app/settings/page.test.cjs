@@ -7,11 +7,12 @@ const {renderToStaticMarkup}=require("react-dom/server");
 
 // Page files may export only what Next allows, so the test exports the
 // helpers it needs from its own copy of the source.
-function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={}}={}){
-  const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Safety,SafetyBoundaries,healthSending};";
+function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={},modules={}}={}){
+  const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Safety,SafetyBoundaries,healthSending,GenerationMode,GenerationModeCard};";
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
-  vm.runInNewContext(code,{exports,process,require(name){
+  vm.runInNewContext(code,{exports,process,URLSearchParams,window:{location:{origin:"http://localhost",search:""}},require(name){
+    if(name in modules)return modules[name];
     if(name==="react")return react;
     if(name==="@/lib/api")return {api:()=>Promise.reject(new Error("no api")),...lib};
     if(name==="next/navigation"||name.startsWith("@/"))return new Proxy({},{get:()=>()=>null});
@@ -65,9 +66,9 @@ test("only a boolean sending flag from health is believed",async()=>{
 
 // mount runs a hook component the way React would for this test: state kept
 // in slots across renders, effects run once after the first render.
-function mount(component,lib){
+function mount(component,lib,modules){
   const slots=[],effects=[];let slot=0,mounted=false;
-  const exports=page({lib,react:{
+  const exports=page({lib,modules,react:{
     useState(initial){const i=slot++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=v}]},
     useEffect(effect){if(!mounted)effects.push(effect)},
   }});
@@ -101,4 +102,53 @@ test("Safety is neutral until health answers, then follows its sending flag",asy
     assert.match(html,want,String(answer));
     if(want===neutral){assert.doesNotMatch(html,/does not send/);assert.doesNotMatch(html,/This server sends/)}
   }
+});
+
+function card(ai){return renderToStaticMarkup(page().GenerationModeCard({ai}))}
+
+test("Generation mode says what writes the drafts",()=>{
+  const on=card({enabled:true,provider:"cli/model-a",backup:"ollama/model-b"});
+  assert.match(on,/Drafts are written by cli\/model-a, with ollama\/model-b as the backup/);
+  assert.match(on,/templates write them when the provider fails or a call budget runs out/);
+  assert.doesNotMatch(on,/OFFLINE-SAFE|Deterministic templates are active/);
+  assert.doesNotMatch(card({enabled:true,provider:"cli/model-a",backup:""}),/backup/);
+  const off=card({enabled:false,provider:"disabled",backup:""});
+  assert.match(off,/Deterministic templates are active/);
+  assert.match(off,/OFFLINE-SAFE/);
+  assert.match(card(undefined),/Checking the AI provider/);
+  assert.match(card(null),/Could not read the AI provider&#x27;s status/);
+  for(const ai of [undefined,null])assert.doesNotMatch(card(ai),/OFFLINE-SAFE|Deterministic templates are active|Drafts are written by/);
+});
+
+test("Generation mode reads the AI status",async()=>{
+  const paths=[];
+  const view=mount("GenerationMode",{api:path=>{paths.push(path);return Promise.resolve({enabled:true,provider:"cli/model-a",backup:""})}});
+  assert.deepEqual(paths,["/ai/status"]);
+  assert.match(view.first,/Checking the AI provider/);
+  await settle();
+  assert.match(view.render(),/Drafts are written by cli\/model-a/);
+});
+
+function memberDrafts(){
+  const code=ts.transpileModule(fs.readFileSync(`${__dirname}/../../components/MemberDrafts.tsx`,"utf8"),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
+  const exports={};
+  vm.runInNewContext(code,{exports,require});
+  return exports;
+}
+
+test("a member's settings say where their drafts come from; an admin's do not",()=>{
+  const me={admin:false,roles:true,agent_tokens:"off",email:"member@example.test",email_verified:true,verification_required:false};
+  const render=who=>mount("default",{api:()=>Promise.reject(new Error("no api"))},{
+    "@/components/useMe":{useMe:()=>who},
+    "@/components/MemberDrafts":memberDrafts(),
+    "@/components/Shell":{Shell:({children})=>children},
+  }).first;
+  const member=render(me);
+  assert.match(member,/<h2 class="font-semibold">Drafts<\/h2>/);
+  assert.match(member,/written from your profile with fixed templates/);
+  assert.match(member,/ask this server&#x27;s admin to allow them/);
+  assert.doesNotMatch(member,/Generation mode/);
+  const admin=render({...me,admin:true});
+  assert.doesNotMatch(admin,/>Drafts</);
+  assert.match(admin,/Generation mode/);
 });
