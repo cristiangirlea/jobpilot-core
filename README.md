@@ -582,6 +582,7 @@ Each answer has a **scope**, chosen when it is saved or approved (web, MCP `save
 Safety rules:
 
 - A generated answer is stored **unapproved** and is never served until the user approves it.
+- An approval of an application covers its required drafted answers as the bank held them then: editing, withdrawing, narrowing or deleting the bank answer behind one sends the approved applications carrying it back to review, and the sender checks them again before anything goes.
 - A question with no supporting fact is left unanswered rather than guessed. Consent and data-policy questions are always left to a human.
 - The rejected-job application lock applies here too: resolving answers for a rejected job returns `409`.
 
@@ -719,7 +720,7 @@ An entry records two separate things:
 Approval is the user's consent to send exactly what the entry says, so it is checked again at that moment, not taken from compose time: only an entry waiting for approval (`ready`, or `needs_review` with its blockers cleared) can be approved, and one already approved stays as it is; its CV must still exist and be approved; every required answer a model or the template drafted must have been reviewed (an AI draft approved in the answer bank with the wording the entry carries; template wording never counts, so the user saves their own answer and prepares the entry again); and the posting must still be open. The entry stays locked from the checks to the approval. Only a signed-in browser session can approve: the route refuses agent tokens, whatever their scopes, because the consent cannot come from an agent.
 - **Notices** inform without blocking: voluntary demographic questions left blank, or a cover letter that fell back to the template. Treating these as blockers would make an application permanently unapprovable, since there is nothing for the user to fix.
 
-Statuses are `needs_review`, `ready`, `approved`, `sending`, `sent`, `failed`, and `cancelled`. Recomposing an entry the user already approved resets it to await approval again: a prior approval was given for what the entry said then, not for whatever it says now. A sent entry is never overwritten, and one being sent can be neither composed, approved nor cancelled (409).
+Statuses are `needs_review`, `ready`, `approved`, `sending`, `sent`, `failed`, and `cancelled`. Recomposing an entry the user already approved resets it to await approval again: a prior approval was given for what the entry said then, not for whatever it says now. For the same reason an approved entry goes back to `needs_review`, with a notice, when its CV loses approval, and when an answer bank entry behind one of its required drafted answers is edited, withdrawn, narrowed to another job or deleted; approving that answer again lets the entry be approved again without preparing it anew. A sent entry is never overwritten, and one being sent can be neither composed, approved nor cancelled (409).
 
 ### Sending approved applications
 

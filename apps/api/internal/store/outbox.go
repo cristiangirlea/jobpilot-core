@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/models"
@@ -419,37 +420,9 @@ func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models
 		return OutboxRefusal(cvBlocker(kind)), nil
 	}
 
-	// Required drafts from either AI provider need a matching approved bank
-	// answer. Required template wording needs a user-reviewed replacement.
 	for _, answer := range entry.Answers {
-		if !answer.Required || !answer.NeedsReview {
-			continue
-		}
-		switch answer.Source {
-		case "template":
-			return OutboxRefusal(fmt.Sprintf("A required question carries template wording you have not reviewed: %q. Save your own answer to it in the answer bank, then prepare this application again.", answer.Label)), nil
-		case "ai", "ai_backup":
-			var banked, scope, bankJob string
-			var bankApproved bool
-			err := pgx.ErrNoRows // a draft the bank never stored has nothing to approve
-			if answer.EntryID != "" {
-				err = tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,'') FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
-					userID, answer.EntryID).Scan(&banked, &bankApproved, &scope, &bankJob)
-			}
-			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bankApproved) {
-				return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
-			}
-			if err != nil {
-				return "", err
-			}
-			// Drafts for several jobs can share one bank entry; approving it for
-			// one of them only is no approval for the others.
-			if scope == models.AnswerScopeJob && bankJob != entry.JobID {
-				return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", answer.Label)), nil
-			}
-			if strings.TrimSpace(banked) != strings.TrimSpace(answer.Answer) {
-				return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
-			}
+		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer); err != nil || refusal != "" {
+			return refusal, err
 		}
 	}
 
@@ -463,6 +436,113 @@ func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models
 		return "", err
 	}
 	return "", nil
+}
+
+// answerRefusal is why one answer of an entry for jobID does not stand reviewed
+// now, or "". Required drafts from either AI provider need a matching approved
+// bank answer, read under a share lock; required template wording needs a
+// user-reviewed replacement. Other answers need nothing.
+func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+	if !answer.Required || !answer.NeedsReview {
+		return "", nil
+	}
+	switch answer.Source {
+	case "template":
+		return OutboxRefusal(fmt.Sprintf("A required question carries template wording you have not reviewed: %q. Save your own answer to it in the answer bank, then prepare this application again.", answer.Label)), nil
+	case "ai", "ai_backup":
+		var banked, scope, bankJob string
+		var bankApproved bool
+		err := pgx.ErrNoRows // a draft the bank never stored has nothing to approve
+		if answer.EntryID != "" {
+			err = tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,'') FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
+				userID, answer.EntryID).Scan(&banked, &bankApproved, &scope, &bankJob)
+		}
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bankApproved) {
+			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		// Drafts for several jobs can share one bank entry; approving it for
+		// one of them only is no approval for the others.
+		if scope == models.AnswerScopeJob && bankJob != jobID {
+			return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", answer.Label)), nil
+		}
+		if strings.TrimSpace(banked) != strings.TrimSpace(answer.Answer) {
+			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
+		}
+	}
+	return "", nil
+}
+
+// AnswerWithdrawnNotice explains why an approved entry went back to review
+// when an answer it carries changed or lost its approval in the answer bank.
+const AnswerWithdrawnNotice = "You had approved this application, but an answer it carries was changed or is no longer approved in the answer bank, so the application needs approving again."
+
+// syncAnswerApproval carries a change to one bank answer into the approved
+// entries that carry it, as syncCVBlocker does for a CV: an entry whose answer
+// no longer stands reviewed goes back to needs_review with a notice. It runs
+// after the change has committed, one entry per transaction, locking the entry
+// before the answer as approving and sending do, so it cannot deadlock with
+// them; a change made while an approval holds the answer waits for it, and
+// this then finds the entry approved. The sender checks every entry again
+// before it goes, so a failure here is logged rather than undoing the change.
+func (s *Store) syncAnswerApproval(ctx context.Context, userID, answerID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	rows, err := s.DB.Query(ctx, `SELECT id FROM application_outbox
+		WHERE user_id=$1 AND status='approved' AND answers @> jsonb_build_array(jsonb_build_object('entry_id',$2::text))`,
+		userID, answerID)
+	var ids []string
+	if err == nil {
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		slog.Warn("could not find the approved applications carrying a changed answer", "answer_id", answerID, "error", err)
+		return
+	}
+	for _, id := range ids {
+		if err := s.reviewAnswerApproval(ctx, userID, id, answerID); err != nil {
+			slog.Warn("could not carry an answer's change into an approved application", "entry_id", id, "answer_id", answerID, "error", err)
+		}
+	}
+}
+
+// reviewAnswerApproval sends one approved entry back to review when an answer
+// it carries from answerID no longer stands reviewed.
+func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID string) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
+		WHERE user_id=$1 AND id=$2 AND status='approved' FOR UPDATE`, userID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // taken for sending, recomposed or cancelled meanwhile
+	}
+	if err != nil {
+		return err
+	}
+	for _, answer := range entry.Answers {
+		if answer.EntryID != answerID {
+			continue
+		}
+		refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer)
+		if err != nil {
+			return err
+		}
+		if refusal == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
+				notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
+			WHERE user_id=$1 AND id=$2`, userID, id, AnswerWithdrawnNotice); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	return nil
 }
 
 // CancelOutboxEntry drops an entry from the queue. A sent one is history and
