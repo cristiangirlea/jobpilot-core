@@ -883,7 +883,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`, `PUT` | `/api/profile` | Read or save the main profile |
+| `GET`, `PUT` | `/api/profile` | Read the main profile, or save the fields the body names; a field left out keeps its saved value (contract 22) |
 | `GET`, `POST` | `/api/profile/repairs` | List the newest 100 repair proposals, or propose one from a stored base CV (`source_cv_id`); proposing changes nothing |
 | `GET` | `/api/profile/repairs/{id}` | One proposal: the source CV, both profile snapshots, the changes and the warnings |
 | `POST` | `/api/profile/repairs/{id}/decision` | `apply`, `reject` or `restore` with `expected_fingerprint`; browser sessions only, 409 when the profile or the source CV changed |
@@ -1499,6 +1499,7 @@ Preserve these rules when extending the product:
 
 - A job is global; a match is per user.
 - Every private query is scoped by authenticated `user_id`.
+- A profile save applies only the fields it sends, to the profile read under that user's profile lock; a client sends only what the user changed, so a CV import or another tab is never overwritten with a stale copy.
 - A hard rejection always wins over score.
 - Rejected jobs may be visible for explanation but cannot be applied to.
 - Backend authorization and safety checks must not depend on the frontend.
