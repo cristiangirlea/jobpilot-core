@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Accounts: each call a Google sign-in makes to Google gives up after 10 seconds, and the sign-in after 20, so a slow answer from Google fails that sign-in instead of holding up the ones after it (#112)
 - AI: each account spends its own share of the call budget as well as the server's (`LLM_USER_CALLS_PER_HOUR`, the whole budget unless set lower); members are told on the drafting pages and in Settings that their drafts come from the templates and how to connect an assistant of their own through the MCP server; a follow-up written by the template says so; the admins' Generation mode card names the provider in use; and a call budget that is not a whole number of zero or more now stops the API at startup, so check `LLM_CALLS_PER_HOUR` before deploying (#110)
 - Profile: a save changes only the fields it sends, applied to the profile as saved at that moment, so a profile page opened before a CV import, a profile repair or a save in another tab no longer puts back the values those changed; the web app and the API must be deployed together (#108)
 - Outbox: an approved application goes back to review, with a notice, when a drafted answer it carries is edited, withdrawn, narrowed to another job or deleted in the answer bank; approving the answer again lets the application be approved again without preparing it anew (#106)
