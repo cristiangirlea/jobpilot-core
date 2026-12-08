@@ -202,6 +202,18 @@ func TestFlowCookieIsNotASessionToken(t *testing.T) {
 	}
 }
 
+func TestNewOIDCBoundsProviderCallsByDefault(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		o, err := NewOIDC(context.Background(), OIDCConfig{Endpoints: Google, ClientID: "id", ClientSecret: "s", RedirectURL: "https://x.test/cb", Secret: "s", Timeout: timeout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.client.Timeout != DefaultOIDCTimeout || o.callback != 2*DefaultOIDCTimeout {
+			t.Fatalf("Timeout %v gave a client timeout of %v and a callback deadline of %v, want %v and %v", timeout, o.client.Timeout, o.callback, DefaultOIDCTimeout, 2*DefaultOIDCTimeout)
+		}
+	}
+}
+
 func TestNewOIDCNeedsEveryValue(t *testing.T) {
 	if _, err := NewOIDC(context.Background(), OIDCConfig{Endpoints: Google, ClientID: "id", RedirectURL: "https://x.test/cb", Secret: "s"}); err == nil {
 		t.Fatal("a configuration without a client secret was accepted")
@@ -253,5 +265,88 @@ func TestHandoffCodesNeedTheirBindingWorkOnceAndExpire(t *testing.T) {
 	h.now = func() time.Time { return time.Now().Add(2 * handoffTTL) }
 	if _, ok := h.Redeem(late, lateBinding); ok {
 		t.Fatal("an expired code was redeemed")
+	}
+}
+
+// signInWithin runs a whole sign-in and fails the test if it is still waiting
+// after limit, so a sign-in that never ends cannot hang the test run.
+func signInWithin(t *testing.T, o *OIDC, p *oidctest.Provider, limit time.Duration) error {
+	t.Helper()
+	cookie, q := start(t, o, p)
+	p.Expect(q.Get("code_challenge"), goodClaims(p, q.Get("nonce")))
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := callback(o, cookie, "code="+oidctest.Code+"&state="+url.QueryEscape(q.Get("state")))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("the sign-in was still waiting after %v", limit)
+		return nil
+	}
+}
+
+func boundedOIDC(t *testing.T, p *oidctest.Provider, timeout time.Duration) *OIDC {
+	t.Helper()
+	o, err := NewOIDC(context.Background(), OIDCConfig{Provider: "google", Endpoints: endpoints(p), ClientID: testClient, ClientSecret: "s", RedirectURL: "https://api.example.test/api/auth/google/callback", Secret: "test-secret", Timeout: timeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func TestOIDCGivesUpOnAStalledTokenEndpoint(t *testing.T) {
+	p := oidctest.New(t)
+	o := boundedOIDC(t, p, time.Second)
+	// oauth2 tries the exchange a second way when the first fails, so every
+	// token request stalls until the provider recovers.
+	p.Stall(100, 0)
+	if err := signInWithin(t, o, p, 10*time.Second); !errors.Is(err, ErrSignIn) {
+		t.Fatalf("a stalled code exchange gave %v, want ErrSignIn", err)
+	}
+	p.Stall(0, 0)
+	if err := signInWithin(t, o, p, 10*time.Second); err != nil {
+		t.Fatalf("the next sign-in failed: %v", err)
+	}
+}
+
+// go-oidc shares one key fetch between sign-ins and detaches it from their
+// cancellation, so only the client's own timeout ends a stalled one: the next
+// sign-in succeeds only if the first fetch was given up.
+func TestOIDCGivesUpOnAStalledKeyEndpoint(t *testing.T) {
+	p := oidctest.New(t)
+	o := boundedOIDC(t, p, time.Second)
+	p.Stall(0, 1)
+	if err := signInWithin(t, o, p, 10*time.Second); !errors.Is(err, ErrSignIn) {
+		t.Fatalf("a stalled key fetch gave %v, want ErrSignIn", err)
+	}
+	if err := signInWithin(t, o, p, 10*time.Second); err != nil {
+		t.Fatalf("the next sign-in failed: %v", err)
+	}
+}
+
+// The exchange gets the bounded client too: with a callback budget far longer
+// than the client's timeout, the client is what ends a stalled exchange.
+func TestOIDCExchangeUsesTheBoundedClient(t *testing.T) {
+	p := oidctest.New(t)
+	o := boundedOIDC(t, p, 300*time.Millisecond)
+	o.callback = time.Minute
+	p.Stall(100, 0)
+	if err := signInWithin(t, o, p, 10*time.Second); !errors.Is(err, ErrSignIn) {
+		t.Fatalf("a stalled code exchange gave %v, want ErrSignIn", err)
+	}
+}
+
+// The callback's own deadline ends a sign-in that the client's timeout would
+// let wait longer.
+func TestOIDCCallbackHasADeadline(t *testing.T) {
+	p := oidctest.New(t)
+	o := boundedOIDC(t, p, time.Minute)
+	o.callback = 300 * time.Millisecond
+	p.Stall(0, 100)
+	if err := signInWithin(t, o, p, 10*time.Second); !errors.Is(err, ErrSignIn) {
+		t.Fatalf("a stalled key fetch gave %v, want ErrSignIn", err)
 	}
 }

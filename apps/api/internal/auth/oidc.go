@@ -41,6 +41,8 @@ type OIDCConfig struct {
 	ClientSecret string
 	RedirectURL  string
 	Secret       string
+	// Timeout bounds each call to the provider; zero means DefaultOIDCTimeout.
+	Timeout time.Duration
 }
 
 // Identity is what a provider vouches for: who the person is to it (Subject)
@@ -61,6 +63,8 @@ type OIDC struct {
 	key      []byte
 	secure   bool
 	now      func() time.Time
+	client   *http.Client
+	callback time.Duration
 }
 
 const (
@@ -70,19 +74,30 @@ const (
 	bindCookie = "jobpilot_oidc_bind"
 )
 
+// DefaultOIDCTimeout bounds each call to the provider: the code exchange and
+// each fetch of its signing keys.
+const DefaultOIDCTimeout = 10 * time.Second
+
 var ErrSignIn = errors.New("the sign-in could not be completed")
 
 func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 	if cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.RedirectURL == "" || cfg.Secret == "" {
 		return nil, errors.New("a client id, client secret, redirect URL and secret are all required")
 	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultOIDCTimeout
+	}
+	// The key set keeps this client and shares one fetch between sign-ins
+	// without their cancellation, so only its timeout ends a stalled fetch.
+	client := &http.Client{Timeout: timeout}
 	provider := (&oidc.ProviderConfig{
 		IssuerURL:  cfg.Endpoints.Issuer,
 		AuthURL:    cfg.Endpoints.AuthURL,
 		TokenURL:   cfg.Endpoints.TokenURL,
 		JWKSURL:    cfg.Endpoints.JWKSURL,
 		Algorithms: []string{oidc.RS256},
-	}).NewProvider(ctx)
+	}).NewProvider(oidc.ClientContext(ctx, client))
 	// A key of its own, so a flow cookie can never pass for a session token
 	// signed with the same secret.
 	mac := hmac.New(sha256.New, []byte(cfg.Secret))
@@ -100,6 +115,8 @@ func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 		key:      mac.Sum(nil),
 		secure:   strings.HasPrefix(cfg.RedirectURL, "https://"),
 		now:      time.Now,
+		client:   client,
+		callback: 2 * timeout,
 	}, nil
 }
 
@@ -150,7 +167,11 @@ func (o *OIDC) finish(r *http.Request, f flow) (Identity, error) {
 	if code == "" {
 		return Identity{}, fmt.Errorf("%w: no authorization code", ErrSignIn)
 	}
-	tok, err := o.oauth.Exchange(r.Context(), code, oauth2.VerifierOption(f.Verifier))
+	// Two calls' worth: the exchange (oauth2 may try it twice) and the keys.
+	ctx, cancel := context.WithTimeout(r.Context(), o.callback)
+	defer cancel()
+	ctx = oidc.ClientContext(ctx, o.client)
+	tok, err := o.oauth.Exchange(ctx, code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: code exchange: %v", ErrSignIn, err)
 	}
@@ -158,7 +179,7 @@ func (o *OIDC) finish(r *http.Request, f flow) (Identity, error) {
 	if raw == "" {
 		return Identity{}, fmt.Errorf("%w: no ID token", ErrSignIn)
 	}
-	return o.verify(r.Context(), raw, f.Nonce)
+	return o.verify(ctx, raw, f.Nonce)
 }
 
 func (o *OIDC) verify(ctx context.Context, raw, nonce string) (Identity, error) {
