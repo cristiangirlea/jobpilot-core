@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Profile: a save changes only the fields it sends, applied to the profile as saved at that moment, so a profile page opened before a CV import, a profile repair or a save in another tab no longer puts back the values those changed; the web app and the API must be deployed together (#108)
 - Outbox: an approved application goes back to review, with a notice, when a drafted answer it carries is edited, withdrawn, narrowed to another job or deleted in the answer bank; approving the answer again lets the application be approved again without preparing it anew (#106)
 - Accounts: on a server that sends email, sign-up gives the same answer whether or not the email already has an account; a new address gets a link where its owner chooses the password and the account is created, a taken one gets a notice instead, and the web app and the API must be deployed together; without email, sign-up works as before (#100)
 - CV: a skills line that ends in years, such as "Backend: Go, Rust, 5 years", is no longer stored whole as one skill, a length of time on its own is never a skill, and years written as "4–6 years", "5+ years" or "3 yrs" stay with a skill named alone on its line (#103)
