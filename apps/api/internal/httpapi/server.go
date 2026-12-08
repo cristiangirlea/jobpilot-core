@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -97,6 +99,11 @@ import (
 //	   bank entry sends an approved outbox entry back to needs_review, with
 //	   a notice, when a required drafted answer it carries from that entry no
 //	   longer stands reviewed.
+//	22: PUT /api/profile changes only the fields its body names, applied to
+//	   the profile as saved at that moment, and answers with the saved
+//	   profile; a field left out keeps its value, and null keeps a text or
+//	   number field's value but empties a list. seniority sent without seniorities
+//	   replaces the list with that one level.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -106,7 +113,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 21
+const Contract = 22
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -459,56 +466,102 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 	x, err := s.Store.Profile(r.Context(), auth.UserID(r.Context()))
 	respond(w, x, err)
 }
+
+// profileInvalid is a profile save refused with 422; nothing is saved.
+type profileInvalid string
+
+func (e profileInvalid) Error() string { return string(e) }
+
+// decodeProfile reads a profile body the way decode does: one JSON value of
+// known fields, decoded onto whatever v already holds.
+func decodeProfile(body []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+
+// putProfile changes only the fields its body names, on top of the profile as
+// it stands under the profile lock, so a page loaded before a CV import or
+// another save keeps what they wrote. A whole profile replaces every field.
 func (s *Server) putProfile(w http.ResponseWriter, r *http.Request) {
-	var x models.Profile
-	if !decode(w, r, &x) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = decodeProfile(body, &models.Profile{})
+	}
+	if err != nil {
+		problem(w, 400, "Invalid JSON request: "+err.Error())
 		return
 	}
-	if x.Email != "" {
-		if _, err := mail.ParseAddress(x.Email); err != nil {
-			problem(w, 422, "Profile email is invalid.")
-			return
-		}
+	// Which fields the body sent with a value, matched as the decoder matches
+	// keys; null leaves a text field as it is, so it counts as not sent.
+	var sent struct {
+		Email       json.RawMessage `json:"email"`
+		Seniority   json.RawMessage `json:"seniority"`
+		Seniorities json.RawMessage `json:"seniorities"`
 	}
-	if x.YearsExperience < 0 || x.SalaryExpectation < 0 || x.RateExpectation < 0 {
-		problem(w, 422, "Experience and compensation values cannot be negative.")
+	_ = json.NewDecoder(bytes.NewReader(body)).Decode(&sent)
+	given := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+	saved, err := s.Store.UpdateProfile(r.Context(), auth.UserID(r.Context()), func(x *models.Profile) error {
+		email := x.Email
+		if err := decodeProfile(body, x); err != nil {
+			return err
+		}
+		// Checked when sent or changed: a repeated key can change it and still end in null.
+		if x.Email != "" && (given(sent.Email) || x.Email != email) {
+			if _, err := mail.ParseAddress(x.Email); err != nil {
+				return profileInvalid("Profile email is invalid.")
+			}
+		}
+		if x.YearsExperience < 0 || x.SalaryExpectation < 0 || x.RateExpectation < 0 {
+			return profileInvalid("Experience and compensation values cannot be negative.")
+		}
+		x.DesiredTitles = nonNil(x.DesiredTitles)
+		switch {
+		case len(sent.Seniorities) > 0 && !given(sent.Seniority):
+			x.Seniority = "" // the list alone decides
+		case len(sent.Seniorities) == 0 && given(sent.Seniority):
+			x.Seniorities = nil // a single level alone replaces the list
+		}
+		if len(x.Seniorities) == 0 && strings.TrimSpace(x.Seniority) != "" {
+			x.Seniorities = []string{x.Seniority}
+		}
+		allowedSeniorities := map[string]bool{"intern": true, "junior": true, "mid": true, "senior": true, "lead": true, "staff": true, "principal": true, "manager": true, "director": true}
+		seenSeniorities := map[string]bool{}
+		normalizedSeniorities := make([]string, 0, len(x.Seniorities))
+		for _, value := range x.Seniorities {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if !allowedSeniorities[value] {
+				return profileInvalid("Choose one or more valid seniority levels.")
+			}
+			if !seenSeniorities[value] {
+				seenSeniorities[value] = true
+				normalizedSeniorities = append(normalizedSeniorities, value)
+			}
+		}
+		x.Seniorities = normalizedSeniorities
+		x.Seniority = ""
+		if len(x.Seniorities) > 0 {
+			x.Seniority = x.Seniorities[0]
+		}
+		x.Certifications = nonNil(x.Certifications)
+		x.Languages = nonNil(x.Languages)
+		x.WorkPreference = nonNil(x.WorkPreference)
+		x.PreferredCountries = nonNil(x.PreferredCountries)
+		x.PreferredTimezones = nonNil(x.PreferredTimezones)
+		x.IndustryPreferences = nonNil(x.IndustryPreferences)
+		return nil
+	})
+	var invalid profileInvalid
+	if errors.As(err, &invalid) {
+		problem(w, 422, string(invalid))
 		return
 	}
-	x.DesiredTitles = nonNil(x.DesiredTitles)
-	if len(x.Seniorities) == 0 && strings.TrimSpace(x.Seniority) != "" {
-		x.Seniorities = []string{x.Seniority}
-	}
-	allowedSeniorities := map[string]bool{"intern": true, "junior": true, "mid": true, "senior": true, "lead": true, "staff": true, "principal": true, "manager": true, "director": true}
-	seenSeniorities := map[string]bool{}
-	normalizedSeniorities := make([]string, 0, len(x.Seniorities))
-	for _, value := range x.Seniorities {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if !allowedSeniorities[value] {
-			problem(w, 422, "Choose one or more valid seniority levels.")
-			return
-		}
-		if !seenSeniorities[value] {
-			seenSeniorities[value] = true
-			normalizedSeniorities = append(normalizedSeniorities, value)
-		}
-	}
-	x.Seniorities = normalizedSeniorities
-	x.Seniority = ""
-	if len(x.Seniorities) > 0 {
-		x.Seniority = x.Seniorities[0]
-	}
-	x.Certifications = nonNil(x.Certifications)
-	x.Languages = nonNil(x.Languages)
-	x.WorkPreference = nonNil(x.WorkPreference)
-	x.PreferredCountries = nonNil(x.PreferredCountries)
-	x.PreferredTimezones = nonNil(x.PreferredTimezones)
-	x.IndustryPreferences = nonNil(x.IndustryPreferences)
-	err := s.Store.SaveProfile(r.Context(), auth.UserID(r.Context()), x)
 	if err == nil {
 		err = s.reevaluateJobs(r)
 	}
 	if err == nil {
-		write(w, 200, x)
+		write(w, 200, saved)
 	} else {
 		internal(w, err)
 	}

@@ -4,21 +4,43 @@ import {useEffect,useState} from "react";
 import {Shell} from "@/components/Shell";
 import {ProfileNav} from "@/components/ProfileNav";
 import {ErrorMessage,Field,Header,ListInput,Notice} from "@/components/UI";
-import {api} from "@/lib/api";
+import {api,notRescored} from "@/lib/api";
 import {Profile} from "@/lib/types";
 
 const seniorityOptions=["intern","junior","mid","senior","lead","staff","principal","manager","director"];
 const empty:Profile={name:"",given_name:"",family_name:"",email:"",phone:"",location:"",linkedin:"",github:"",portfolio:"",current_title:"",desired_titles:[],seniorities:[],years_experience:0,certifications:[],languages:[],salary_expectation:0,rate_expectation:0,currency:"EUR",work_preference:[],preferred_countries:[],preferred_timezones:[],work_authorization:"",notice_period:"",industry_preferences:[],summary:"",experiences:[],skills:[],projects:[]};
+
+const forForm=(value:Profile):Profile=>({...empty,...value,seniorities:value.seniorities?.length?value.seniorities:value.seniority?[value.seniority]:[]});
+// Only the fields edited since `from`, so a save keeps what a CV import or another tab saved meanwhile.
+// Roles, skills and projects have their own pages; the seniority list alone stands for the level.
+function changedFields(from:Profile,to:Profile):Partial<Profile>{
+  const changed:Record<string,unknown>={};
+  for(const key of Object.keys(to) as (keyof Profile)[]){
+    if(["experiences","skills","projects","seniority"].includes(key))continue;
+    if(JSON.stringify(to[key])!==JSON.stringify(from[key]))changed[key]=to[key];
+  }
+  return changed;
+}
 
 export default function Setup(){
   const [profile,setProfile]=useState<Profile>(empty);
   const [error,setError]=useState("");
   const [saved,setSaved]=useState("");
   const [loading,setLoading]=useState(true);
-  useEffect(()=>{api<Profile>("/profile").then(value=>setProfile({...empty,...value,seniorities:value.seniorities?.length?value.seniorities:value.seniority?[value.seniority]:[]})).catch(e=>setError(e.message)).finally(()=>setLoading(false))},[]);
+  const [loaded,setLoaded]=useState<Profile>(empty);
+  useEffect(()=>{api<Profile>("/profile").then(value=>{const shown=forForm(value);setProfile(shown);setLoaded(shown)}).catch(e=>setError(e.message)).finally(()=>setLoading(false))},[]);
   const update=(key:keyof Profile,value:unknown)=>setProfile(current=>({...current,[key]:value}));
   const toggleSeniority=(value:string)=>setProfile(current=>({...current,seniorities:current.seniorities.includes(value)?current.seniorities.filter(item=>item!==value):[...current.seniorities,value]}));
-  async function save(e:React.FormEvent){e.preventDefault();setError("");setSaved("");try{await api("/profile",{method:"PUT",body:JSON.stringify(profile)});setSaved("Profile saved. Existing jobs were re-scored with your selected seniority levels.")}catch(e){setError(e instanceof Error?e.message:"Unable to save profile")}}
+  async function save(e:React.FormEvent){e.preventDefault();setError("");setSaved("");const sent=profile;try{
+    const stored=forForm(await api<Profile>("/profile",{method:"PUT",body:JSON.stringify(changedFields(loaded,sent))}));
+    // The form now shows what is saved, keeping anything typed while the save was on its way.
+    setLoaded(stored);setProfile(current=>({...stored,...changedFields(sent,current)}));
+    setSaved("Profile saved. Existing jobs were re-scored with your selected seniority levels.")
+  }catch(e){
+    // Saved but not re-scored: the next save must send only newer edits.
+    if(notRescored(e))setLoaded(sent);
+    setError(e instanceof Error?e.message:"Unable to save profile")
+  }}
 
   return <Shell>
     <Header eyebrow="Candidate profile" title="The facts matching starts from" description="Fill this manually. JobPilot never infers or invents experience."/>

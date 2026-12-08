@@ -104,6 +104,28 @@ func (s *Store) Blacklist(c context.Context, u string) ([]models.BlacklistEntry,
 func (s *Store) SaveProfile(c context.Context, u string, p models.Profile) error {
 	return s.writeProfile(c, u, func(ps *profileStore) error { return ps.SaveProfile(c, u, p) })
 }
+
+// UpdateProfile reads the profile, lets change edit it and saves it, all under
+// the user's lock, so a field another writer saved before it is kept. It
+// returns the profile as saved; an error from change saves nothing.
+func (s *Store) UpdateProfile(c context.Context, u string, change func(*models.Profile) error) (models.Profile, error) {
+	var saved models.Profile
+	err := s.writeProfile(c, u, func(ps *profileStore) error {
+		p, err := ps.Profile(c, u)
+		if err != nil {
+			return err
+		}
+		if err = change(&p); err != nil {
+			return err
+		}
+		if err = ps.SaveProfile(c, u, p); err != nil {
+			return err
+		}
+		saved, err = ps.Profile(c, u)
+		return err
+	})
+	return saved, err
+}
 func (s *Store) AddExperience(c context.Context, u string, x models.WorkExperience) (models.WorkExperience, error) {
 	err := s.writeProfile(c, u, func(ps *profileStore) (e error) { x, e = ps.AddExperience(c, u, x); return })
 	return x, err
