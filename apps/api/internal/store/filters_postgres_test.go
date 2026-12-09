@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	database "jobpilot/core/api/internal/db"
 	"jobpilot/core/api/internal/models"
@@ -526,5 +527,124 @@ func TestFilterCreatesAtOnceKeepOneActivePostgres(t *testing.T) {
 		a, b := all[0], all[1]
 		a.Active, b.Active = true, true
 		run(round, []models.FilterPreset{preset(fmt.Sprintf("Round %d", round)), a, b})
+	}
+}
+
+// The database keeps one active preset per account, whoever writes the row,
+// and migration 036 turns off any extra one an account was left with, keeping
+// its newest.
+func TestOneActiveFilterPresetPerAccountPostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+	user := func(name string) string {
+		t.Helper()
+		u, err := st.CreateUser(ctx, name+"-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, u.ID) })
+		return u.ID
+	}
+
+	u := user("one-active")
+	if _, err := pool.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active) VALUES($1,'First',true)`, u); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active) VALUES($1,'Second',true)`, u)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("a second active preset should be refused by the database, got %v", err)
+	}
+	// Turning the active preset off leaves the account with none; turning it
+	// on again is allowed.
+	all, err := st.Filters(ctx, u)
+	if err != nil || len(all) != 1 {
+		t.Fatalf("presets: %v %v", all, err)
+	}
+	first := all[0]
+	first.Active = false
+	if first, err = st.SaveFilter(ctx, u, first); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveFilter(ctx, u); err != nil || active != nil {
+		t.Fatalf("after turning the only preset off: %v %v", active, err)
+	}
+	first.Active = true
+	if _, err = st.SaveFilter(ctx, u, first); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveFilter(ctx, u); err != nil || active == nil || active.ID != first.ID {
+		t.Fatalf("after turning it on again: %v %v", active, err)
+	}
+
+	// The migration, run on an account left with four active presets before
+	// the index existed, the newest two created at the same moment. Rolled
+	// back, so the index stays.
+	migration, err := os.ReadFile("../../../../migrations/036_one_active_filter_preset.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, other := user("left-active"), user("other-active")
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(ctx, `DROP INDEX filter_presets_one_active`); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"Oldest", "Older"} {
+		if _, err = tx.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active,created_at) VALUES($1,$2,true,now()-make_interval(hours=>$3))`, left, name, 3-i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tie := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+	for _, name := range []string{"Tie A", "Tie B"} {
+		if _, err = tx.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active,created_at) VALUES($1,$2,true,$3)`, left, name, tie); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, dropped := "", ""
+	if err = tx.QueryRow(ctx, `SELECT min(name) FILTER (WHERE rank=1), min(name) FILTER (WHERE rank=2) FROM (SELECT name, row_number() OVER (ORDER BY id) AS rank FROM filter_presets WHERE user_id=$1 AND name LIKE 'Tie %') t`, left).Scan(&kept, &dropped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active) VALUES($1,'Only',true)`, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	rows, err := tx.Query(ctx, `SELECT name, active::text || '/' || version::text FROM filter_presets WHERE user_id IN ($1,$2)`, left, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name, state string
+		if err = rows.Scan(&name, &state); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = state
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"Oldest": "false/2", "Older": "false/2", kept: "true/1", dropped: "false/2", "Only": "true/1"}
+	for name, state := range want {
+		if got[name] != state {
+			t.Fatalf("after the migration: %v, want %v", got, want)
+		}
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO filter_presets(user_id,name,active) VALUES($1,'Again',true)`, left); err == nil {
+		t.Fatal("the migration should leave the index in place")
 	}
 }

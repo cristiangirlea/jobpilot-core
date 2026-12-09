@@ -167,3 +167,85 @@ func TestFilterPutRefusesAStaleVersionPostgres(t *testing.T) {
 		t.Fatalf("a save without a version: %d %s", unversioned.Code, unversioned.Body)
 	}
 }
+
+// A filter save's re-score waits for a matching pass in progress and scores
+// with the filter as it stands then: a save that lands meanwhile is what the
+// stored matches show, not the save that started the re-score.
+func TestFilterSaveRescoresWithTheLatestFilterPostgres(t *testing.T) {
+	st := accountsStore(t)
+	ctx := context.Background()
+	const secret = "filter-rescore-secret"
+	u, session := profileUser(t, st, "filter-rescore", secret)
+	run := time.Now().Format("20060102150405.000000000")
+	job, err := st.CreateDiscoveredJob(ctx, u.ID, "", "", "", "", run, models.JobInput{Title: "Platform Engineer", Company: "Filter Rescore " + run, Description: "Build Go services", ApplyURL: "https://example.test/filter-rescore/" + run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.DB.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,70)`, u.ID, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	empty := models.FilterPreset{Name: "Main", Active: true, IncludedTitles: []string{}, ExcludedTitleWords: []string{}, Locations: []string{},
+		RemoteTypes: []string{}, Currency: "EUR", EmploymentTypes: []string{}, ExcludedIndustries: []string{}, RequiredSkills: []string{},
+		IncludedTechnologies: []string{}, ExcludedTechnologies: []string{}}
+	f, err := st.SaveFilter(ctx, u.ID, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := discovery.NewService(st)
+	h := (&Server{Store: st, Discovery: svc, Secret: secret}).Handler()
+
+	// Without another save, the job passes this filter.
+	baseline := call(t, h, http.MethodPut, "/api/filters/"+f.ID, session, `{"name":"Main","active":true,"version":`+strconv.FormatInt(f.Version, 10)+`}`)
+	if baseline.Code != http.StatusOK {
+		t.Fatalf("baseline save: %d %s", baseline.Code, baseline.Body)
+	}
+	if err = json.Unmarshal(baseline.Body.Bytes(), &f); err != nil {
+		t.Fatal(err)
+	}
+	if matched, err := st.Job(ctx, u.ID, job.ID); err != nil || matched.Match.Rejected {
+		t.Fatalf("the job should pass the filter before the exclusion: %+v %v", matched.Match, err)
+	}
+
+	unlock := svc.LockMatching(u.ID)
+	done := make(chan int, 1)
+	go func() {
+		done <- call(t, h, http.MethodPut, "/api/filters/"+f.ID, session, `{"name":"Main renamed","active":true,"version":`+strconv.FormatInt(f.Version, 10)+`}`).Code
+	}()
+	// The save commits first; only its re-score is held back.
+	var renamed models.FilterPreset
+	for deadline := time.Now().Add(10 * time.Second); renamed.Name != "Main renamed"; time.Sleep(20 * time.Millisecond) {
+		active, err := st.ActiveFilter(ctx, u.ID)
+		if err != nil || active == nil {
+			unlock()
+			t.Fatalf("active filter: %v %v", active, err)
+		}
+		renamed = *active
+		if time.Now().After(deadline) {
+			unlock()
+			t.Fatal("the save did not commit")
+		}
+	}
+	select {
+	case code := <-done:
+		unlock()
+		t.Fatalf("the save's re-score did not wait for the matching lock (answered %d)", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// Another save lands while the first one's re-score waits.
+	renamed.ExcludedTitleWords = []string{"Engineer"}
+	if _, err = st.SaveFilter(ctx, u.ID, renamed); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	matched, err := st.Job(ctx, u.ID, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !matched.Match.Rejected {
+		t.Fatal("the re-score used the filter as it was saved, not as it stood when the re-score ran")
+	}
+}

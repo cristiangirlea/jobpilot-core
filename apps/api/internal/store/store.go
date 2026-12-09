@@ -261,9 +261,7 @@ func (s *Store) SaveFilter(ctx context.Context, u string, x models.FilterPreset)
 	if _, err = tx.Exec(ctx, filterLockSQL, u); err != nil {
 		return x, err
 	}
-	if x.ID == "" {
-		err = tx.QueryRow(ctx, `INSERT INTO filter_presets(user_id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,history_cutoff_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20,'')::date) RETURNING id,version`, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.ID, &x.Version)
-	} else {
+	if x.ID != "" {
 		var stored int64
 		if err = tx.QueryRow(ctx, `SELECT version FROM filter_presets WHERE id=$1 AND user_id=$2`, x.ID, u).Scan(&stored); err != nil {
 			return x, err
@@ -271,15 +269,21 @@ func (s *Store) SaveFilter(ctx context.Context, u string, x models.FilterPreset)
 		if x.Version != 0 && x.Version != stored {
 			return x, ErrFilterChanged
 		}
+	}
+	// The others are turned off before this one is written: the database
+	// refuses a second active preset even for the moment in between.
+	if x.Active {
+		if _, err = tx.Exec(ctx, `UPDATE filter_presets SET active=false,version=version+1 WHERE user_id=$1 AND active AND id IS DISTINCT FROM NULLIF($2,'')::uuid`, u, x.ID); err != nil {
+			return x, err
+		}
+	}
+	if x.ID == "" {
+		err = tx.QueryRow(ctx, `INSERT INTO filter_presets(user_id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,history_cutoff_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20,'')::date) RETURNING id,version`, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.ID, &x.Version)
+	} else {
 		err = tx.QueryRow(ctx, `UPDATE filter_presets SET name=$3,active=$4,included_titles=$5,excluded_title_words=$6,locations=$7,remote_types=$8,min_salary=$9,currency=$10,employment_types=$11,excluded_industries=$12,required_skills=$13,included_technologies=$14,excluded_technologies=$15,max_age_days=$16,reject_eligibility_requirements=$17,reject_unlisted_languages=$18,history_mode=$19,history_lookback=$20,history_cutoff_date=NULLIF($21,'')::date,version=version+1 WHERE id=$1 AND user_id=$2 RETURNING version`, x.ID, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.Version)
 	}
 	if err != nil {
 		return x, err
-	}
-	if x.Active {
-		if _, err = tx.Exec(ctx, `UPDATE filter_presets SET active=false,version=version+1 WHERE user_id=$1 AND active AND id<>$2`, u, x.ID); err != nil {
-			return x, err
-		}
 	}
 	err = tx.Commit(ctx)
 	return x, err
