@@ -105,6 +105,10 @@ type FilterPreset struct {
 
 	RejectEligibilityRequirements bool `json:"reject_eligibility_requirements"`
 	RejectUnlistedLanguages       bool `json:"reject_unlisted_languages"`
+
+	// Version is raised by every change to the stored preset. A save that
+	// names a version refuses to overwrite a newer one; zero skips the check.
+	Version int64 `json:"version,omitempty"`
 }
 
 type JobInput struct {

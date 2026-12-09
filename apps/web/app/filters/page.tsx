@@ -31,7 +31,11 @@ export default function Filters(){
     try{
       await api(`/filters${form.id?`/${form.id}`:""}`,{method:form.id?"PUT":"POST",body:JSON.stringify(form)});
       setForm(newFilter());setSaved("Filter saved. Existing jobs were re-evaluated with the active rules.");load();
-    }catch(e){setError(e instanceof Error?e.message:"Unable to save filter")}
+    }catch(e){
+      setError(e instanceof Error?e.message:"Unable to save filter");
+      // Another save changed this preset after it was opened: list it as it now stands.
+      if((e as {code?:string}).code==="filter_changed")load();
+    }
   }
   function edit(item:Filter){setForm({...item,history_mode:item.history_mode??"warn",history_lookback:item.history_lookback??"all",history_since:item.history_since??"",reject_eligibility_requirements:item.reject_eligibility_requirements??false,reject_unlisted_languages:item.reject_unlisted_languages??false,included_technologies:item.included_technologies||[],excluded_technologies:item.excluded_technologies||[]});window.scrollTo({top:0,behavior:"smooth"})}
   async function remove(id?:string){if(!id)return;setError("");try{await api(`/filters/${id}`,{method:"DELETE"});load()}catch(e){setError(e instanceof Error?e.message:"Unable to delete filter")}}

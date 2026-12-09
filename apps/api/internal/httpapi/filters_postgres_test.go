@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -97,5 +98,72 @@ func TestFilterPutPreservesOmittedGatesPostgres(t *testing.T) {
 				t.Fatal("missing stored filter")
 			}
 		})
+	}
+}
+
+// A save from a preset that changed after it was opened answers 409 with
+// filter_changed and keeps the other save's change; without a version it
+// saves as before.
+func TestFilterPutRefusesAStaleVersionPostgres(t *testing.T) {
+	st := accountsStore(t)
+	ctx := context.Background()
+	u, err := st.CreateUser(ctx, "filter-stale-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = st.DB.Exec(ctx, `DELETE FROM users WHERE id=$1`, u.ID) })
+	const secret = "filter-stale-test-secret"
+	token, err := auth.Token(u.ID, u.Email, secret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Store: st, Discovery: discovery.NewService(st), Secret: secret, TokenTTL: time.Hour}).Handler()
+	created := call(t, h, http.MethodPost, "/api/filters", token, `{"name":"Main","active":true,"locations":["Lisbon"],"excluded_technologies":["PHP"]}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", created.Code, created.Body)
+	}
+	var f models.FilterPreset
+	if err := json.Unmarshal(created.Body.Bytes(), &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Version != 1 {
+		t.Fatalf("a new preset should answer version 1: %s", created.Body)
+	}
+	path := "/api/filters/" + f.ID
+	body := func(version int64, locations, excluded string) string {
+		return `{"name":"Main","active":true,"version":` + strconv.FormatInt(version, 10) + `,"locations":` + locations + `,"excluded_technologies":` + excluded + `,"reject_eligibility_requirements":false,"reject_unlisted_languages":false,"history_mode":"warn","history_lookback":"all","history_since":""}`
+	}
+	first := call(t, h, http.MethodPut, path, token, body(1, `["Lisbon"]`, `["PHP","Perl"]`))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first save: %d %s", first.Code, first.Body)
+	}
+	stale := call(t, h, http.MethodPut, path, token, body(1, `["Porto"]`, `["PHP"]`))
+	var problem struct{ Error, Code string }
+	_ = json.Unmarshal(stale.Body.Bytes(), &problem)
+	if stale.Code != http.StatusConflict || problem.Code != FilterChangedCode || problem.Error == "" {
+		t.Fatalf("a save from version 1 after version 2 was stored: %d %s", stale.Code, stale.Body)
+	}
+	listed := call(t, h, http.MethodGet, "/api/filters", token, "")
+	var presets []models.FilterPreset
+	if err := json.Unmarshal(listed.Body.Bytes(), &presets); err != nil || len(presets) != 1 {
+		t.Fatalf("list: %s %v", listed.Body, err)
+	}
+	if p := presets[0]; p.Version != 2 || len(p.ExcludedTechnologies) != 2 || p.Locations[0] != "Lisbon" {
+		t.Fatalf("the refused save must change nothing: %+v", p)
+	}
+	// A body without the rule fields, as older clients send, is filled in
+	// from the stored preset; with a stale version it is still refused.
+	partial := call(t, h, http.MethodPut, path, token, `{"name":"Main","active":true,"version":1,"locations":["Porto"],"excluded_technologies":["PHP"]}`)
+	if partial.Code != http.StatusConflict {
+		t.Fatalf("a stale save without the rule fields: %d %s", partial.Code, partial.Body)
+	}
+	versioned := call(t, h, http.MethodPost, "/api/filters", token, `{"name":"Second","version":7}`)
+	var second models.FilterPreset
+	if err := json.Unmarshal(versioned.Body.Bytes(), &second); err != nil || versioned.Code != http.StatusCreated || second.Version != 1 {
+		t.Fatalf("a new preset starts at version 1 whatever it names: %d %s", versioned.Code, versioned.Body)
+	}
+	unversioned := call(t, h, http.MethodPut, path, token, `{"name":"Main","active":true,"locations":["Porto"],"excluded_technologies":["PHP"],"reject_eligibility_requirements":false,"reject_unlisted_languages":false,"history_mode":"warn","history_lookback":"all","history_since":""}`)
+	if unversioned.Code != http.StatusOK {
+		t.Fatalf("a save without a version: %d %s", unversioned.Code, unversioned.Body)
 	}
 }

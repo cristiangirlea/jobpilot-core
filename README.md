@@ -354,7 +354,7 @@ Hard rejection occurs for an excluded title, excluded technology, incompatible l
 
 Unknown job metadata usually produces a warning rather than a false rejection. A remote role with a permitted remote policy but ambiguous geographic eligibility also warns rather than rejecting only from text mismatch.
 
-Saving or deleting a filter preset re-evaluates existing jobs. The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
+Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
 
 ## Job discovery
 
@@ -902,7 +902,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`, `POST` | `/api/filters` | List or create filter presets |
-| `PUT`, `DELETE` | `/api/filters/{id}` | Save or delete a filter preset |
+| `PUT`, `DELETE` | `/api/filters/{id}` | Save or delete a filter preset; a save naming an older `version` than the stored one is refused with `409` `filter_changed` (contract 23) |
 | `GET`, `POST` | `/api/jobs` | List matched jobs or manually import one |
 | `POST`, `DELETE` | `/api/jobs/{id}/report` | Report a posting as no longer available, or take the report back |
 | `GET` | `/api/jobs/{id}` | Job and user-specific match details; `{id}` may also be the job's slug, such as `arbeitnow-remote-python-backend-engineer-berlin-100001` |
@@ -1072,7 +1072,7 @@ The catalog an agent host downloads at the start of every session is 40,955 byte
 | `get_filters` | read | Filter presets, so the agent can explain exactly why a job was rejected |
 | `list_blacklist` | read | The user's excluded companies and reasons |
 | `add_to_blacklist` | write | Exclude a company and re-score the user's jobs; removal stays in the web app |
-| `set_filters` | write | Create a filter preset or change one by id: only the named rules change, including `history_mode`, `history_lookback`, `history_since`, and opt-in `reject_eligibility_requirements` and `reject_unlisted_languages` (both default off); `active` makes it the only active one, and every save re-scores the user's jobs |
+| `set_filters` | write | Create a filter preset or change one by id: only the named rules change, including `history_mode`, `history_lookback`, `history_since`, and opt-in `reject_eligibility_requirements` and `reject_unlisted_languages` (both default off); `active` makes it the only active one, and every save re-scores the user's jobs; if another save changed the preset meanwhile, it reads it again and reapplies only its own changes |
 | `import_external_application` | write | Preview external history, then commit with the returned token; no catalog job or sending |
 | `list_external_applications` | read | Private external history with original dates, evidence and CV reference; paginated |
 | `list_applications` | read | Applications with their job, optionally filtered by status |
@@ -1218,6 +1218,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself; in `on` mode it also names the extraction the visible score used. |
 | `033_session_generation.sql` | Adds `users.session_generation` (default 0), raised by a password reset; a browser session carries the generation it was signed for, and an earlier one is refused. |
 | `034_pending_signups.sql` | Sign-ups waiting for their emailed link while the server sends email; only digests of the link's token and of the invite are stored. |
+| `035_filter_preset_version.sql` | Adds `filter_presets.version` (default 1), raised by every change to a preset, so a save from an older version can be refused. |
 
 Core entities:
 

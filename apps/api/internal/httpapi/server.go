@@ -104,6 +104,10 @@ import (
 //	   profile; a field left out keeps its value, and null keeps a text or
 //	   number field's value but empties a list. seniority sent without seniorities
 //	   replaces the list with that one level.
+//	23: filter presets carry version, raised by every change to the preset
+//	   (also when another preset's activation turns it off); a PUT naming a
+//	   version older than the stored one changes nothing and answers 409 with
+//	   code filter_changed. A PUT without version saves as before.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -113,7 +117,11 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 22
+const Contract = 23
+
+// FilterChangedCode is the code of the 409 a filter save gets when the preset
+// changed after the version it names.
+const FilterChangedCode = "filter_changed"
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
@@ -769,6 +777,10 @@ func (s *Server) saveFilter(w http.ResponseWriter, r *http.Request) {
 	x.IncludedTechnologies = nonNil(x.IncludedTechnologies)
 	x.ExcludedTechnologies = nonNil(x.ExcludedTechnologies)
 	x, e := s.Store.SaveFilter(r.Context(), auth.UserID(r.Context()), x)
+	if errors.Is(e, store.ErrFilterChanged) {
+		write(w, http.StatusConflict, map[string]string{"error": e.Error(), "code": FilterChangedCode})
+		return
+	}
 	if e == nil {
 		e = s.reevaluateJobs(r)
 	}

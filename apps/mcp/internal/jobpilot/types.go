@@ -396,6 +396,10 @@ type FilterPreset struct {
 
 	RejectEligibilityRequirements bool `json:"reject_eligibility_requirements"`
 	RejectUnlistedLanguages       bool `json:"reject_unlisted_languages"`
+
+	// Version is the stored preset's version (API contract 23); sent back,
+	// it makes the API refuse the save if the preset changed in between.
+	Version int64 `json:"version,omitempty"`
 }
 
 type DiscoverySource struct {
