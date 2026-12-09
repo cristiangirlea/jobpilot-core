@@ -354,7 +354,7 @@ Hard rejection occurs for an excluded title, excluded technology, incompatible l
 
 Unknown job metadata usually produces a warning rather than a false rejection. A remote role with a permitted remote policy but ambiguous geographic eligibility also warns rather than rejecting only from text mismatch.
 
-Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
+Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. An account has at most one active preset, which the database enforces, and the re-score after a save scores with the filter as it stands when the re-score runs, so a save that lands meanwhile is never undone by an earlier one's re-score (the lock that orders re-scores is per process, and the API runs as one). The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
 
 ## Job discovery
 
@@ -1219,6 +1219,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `033_session_generation.sql` | Adds `users.session_generation` (default 0), raised by a password reset; a browser session carries the generation it was signed for, and an earlier one is refused. |
 | `034_pending_signups.sql` | Sign-ups waiting for their emailed link while the server sends email; only digests of the link's token and of the invite are stored. |
 | `035_filter_preset_version.sql` | Adds `filter_presets.version` (default 1), raised by every change to a preset, so a save from an older version can be refused. |
+| `036_one_active_filter_preset.sql` | Allows one active filter preset per account: an account left with several keeps its newest (on a tie, the lowest id), and a unique index refuses a second. |
 
 Core entities:
 
