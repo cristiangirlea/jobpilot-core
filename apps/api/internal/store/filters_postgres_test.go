@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestFilterGateRulesPostgres(t *testing.T) {
 		if err := json.Unmarshal([]byte(changes), &f); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.SaveFilter(ctx, u.ID, f); err != nil {
+		if f, err = st.SaveFilter(ctx, u.ID, f); err != nil {
 			t.Fatal(err)
 		}
 		check(f.ID, f.RejectEligibilityRequirements, f.RejectUnlistedLanguages)
@@ -217,5 +218,313 @@ func TestFilterPresetsAgainstPostgres(t *testing.T) {
 	}
 	if active(bob.ID) != bobOwn.ID {
 		t.Fatal("activating Ana's preset must not touch Bob's")
+	}
+}
+
+// Two saves that start from the same stored preset must not silently undo one
+// another: the one that names an older version than the stored one changes
+// nothing and gets ErrFilterChanged. A save without a version, as older
+// clients send, still saves.
+func TestFilterSavesCheckTheVersionPostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+	u, err := st.CreateUser(ctx, "filter-version-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, u.ID)
+	preset := func(name string, active bool) models.FilterPreset {
+		return models.FilterPreset{Name: name, Active: active, IncludedTitles: []string{}, ExcludedTitleWords: []string{}, Locations: []string{"Lisbon"},
+			RemoteTypes: []string{"remote"}, Currency: "EUR", EmploymentTypes: []string{}, ExcludedIndustries: []string{}, RequiredSkills: []string{},
+			IncludedTechnologies: []string{}, ExcludedTechnologies: []string{"PHP"}, MaxAgeDays: 30}
+	}
+	stored := func(id string) models.FilterPreset {
+		t.Helper()
+		all, err := st.Filters(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range all {
+			if f.ID == id {
+				return f
+			}
+		}
+		t.Fatalf("preset %s is missing", id)
+		return models.FilterPreset{}
+	}
+
+	opened, err := st.SaveFilter(ctx, u.ID, preset("Main", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Version != 1 || stored(opened.ID).Version != 1 {
+		t.Fatalf("a new preset should start at version 1, got %d and %d", opened.Version, stored(opened.ID).Version)
+	}
+
+	// Two clients opened version 1. The first changes the exclusions.
+	first := opened
+	first.ExcludedTechnologies = []string{"PHP", "Perl"}
+	saved, err := st.SaveFilter(ctx, u.ID, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != 2 || stored(opened.ID).Version != 2 {
+		t.Fatalf("a save should raise the version to 2, got %d and %d", saved.Version, stored(opened.ID).Version)
+	}
+	// The second still holds version 1 and changes the locations.
+	second := opened
+	second.Locations = []string{"Porto"}
+	if _, err := st.SaveFilter(ctx, u.ID, second); !errors.Is(err, ErrFilterChanged) {
+		t.Fatalf("a save from an older version should be refused, got %v", err)
+	}
+	if got := stored(opened.ID); len(got.ExcludedTechnologies) != 2 || got.Locations[0] != "Lisbon" || got.Version != 2 {
+		t.Fatalf("a refused save must change nothing, got %+v", got)
+	}
+	// Read again, it saves.
+	second = stored(opened.ID)
+	second.Locations = []string{"Porto"}
+	if saved, err = st.SaveFilter(ctx, u.ID, second); err != nil || saved.Version != 3 {
+		t.Fatalf("a save from the current version: %+v %v", saved, err)
+	}
+	if got := stored(opened.ID); len(got.ExcludedTechnologies) != 2 || got.Locations[0] != "Porto" {
+		t.Fatalf("both changes should be kept, got %+v", got)
+	}
+
+	// Activating another preset turns this one off and raises its version, so
+	// a save still holding it as active cannot switch it back on unseen.
+	stale := stored(opened.ID)
+	other, err := st.SaveFilter(ctx, u.ID, preset("Other", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(opened.ID); got.Active || got.Version != stale.Version+1 {
+		t.Fatalf("the preset turned off should be inactive at version %d, got %+v", stale.Version+1, got)
+	}
+	stale.MaxAgeDays = 7
+	if _, err := st.SaveFilter(ctx, u.ID, stale); !errors.Is(err, ErrFilterChanged) {
+		t.Fatalf("a save from before the switch should be refused, got %v", err)
+	}
+	if got := stored(other.ID); !got.Active || got.Version != 1 {
+		t.Fatalf("the refused save must leave the other preset active and unchanged, got %+v", got)
+	}
+
+	// No version: saves as before.
+	legacy := stored(opened.ID)
+	legacy.Version = 0
+	legacy.Name = "Renamed"
+	if saved, err = st.SaveFilter(ctx, u.ID, legacy); err != nil || saved.Name != "Renamed" || saved.Version != stored(opened.ID).Version {
+		t.Fatalf("a save without a version: %+v %v", saved, err)
+	}
+
+	// Another account's preset is not found either, whatever version is
+	// named, so a refusal never tells that it exists.
+	stranger, err := st.CreateUser(ctx, "filter-version-other-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, stranger.ID)
+	theirs := stored(opened.ID)
+	theirs.Version = 1
+	if _, err := st.SaveFilter(ctx, stranger.ID, theirs); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("saving another account's preset should find nothing, got %v", err)
+	}
+
+	// A missing preset is still not found, whatever version is named.
+	gone := preset("Gone", false)
+	gone.ID, gone.Version = "00000000-0000-0000-0000-000000000000", 1
+	if _, err := st.SaveFilter(ctx, u.ID, gone); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("saving a missing preset should find nothing, got %v", err)
+	}
+}
+
+// Two saves from the same version at the same moment: exactly one is stored.
+func TestFilterSavesAtOnceKeepOnePostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+	u, err := st.CreateUser(ctx, "filter-race-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, u.ID)
+	base := models.FilterPreset{Name: "Race", Active: true, IncludedTitles: []string{}, ExcludedTitleWords: []string{}, Locations: []string{},
+		RemoteTypes: []string{}, Currency: "EUR", EmploymentTypes: []string{}, ExcludedIndustries: []string{}, RequiredSkills: []string{},
+		IncludedTechnologies: []string{}, ExcludedTechnologies: []string{}}
+	opened, err := st.SaveFilter(ctx, u.ID, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second preset each save switches on, so both also turn the other off.
+	spare, err := st.SaveFilter(ctx, u.ID, models.FilterPreset{Name: "Spare", IncludedTitles: []string{}, ExcludedTitleWords: []string{}, Locations: []string{},
+		RemoteTypes: []string{}, Currency: "EUR", EmploymentTypes: []string{}, ExcludedIndustries: []string{}, RequiredSkills: []string{},
+		IncludedTechnologies: []string{}, ExcludedTechnologies: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 20; round++ {
+		all, err := st.Filters(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a, b models.FilterPreset
+		for _, f := range all {
+			switch f.ID {
+			case opened.ID:
+				a = f
+			case spare.ID:
+				b = f
+			}
+		}
+		a.Active, b.Active = true, true
+		a.MaxAgeDays, b.MaxAgeDays = round+1, round+1
+		errs := make(chan error, 2)
+		for _, f := range []models.FilterPreset{a, b} {
+			go func(f models.FilterPreset) {
+				_, err := st.SaveFilter(ctx, u.ID, f)
+				errs <- err
+			}(f)
+		}
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil && !errors.Is(err, ErrFilterChanged) {
+				t.Fatalf("round %d: a save failed with %v", round, err)
+			}
+		}
+		active := 0
+		after, err := st.Filters(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range after {
+			if f.Active {
+				active++
+			}
+		}
+		if active != 1 {
+			t.Fatalf("round %d: %d presets are active, want 1: %+v", round, active, after)
+		}
+	}
+
+	// The same preset saved twice from one version: one wins, one is refused.
+	current, err := st.Filters(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var same models.FilterPreset
+	for _, f := range current {
+		if f.ID == opened.ID {
+			same = f
+		}
+	}
+	errs := make(chan error, 2)
+	for _, loc := range []string{"Lisbon", "Porto"} {
+		f := same
+		f.Locations = []string{loc}
+		go func() {
+			_, err := st.SaveFilter(ctx, u.ID, f)
+			errs <- err
+		}()
+	}
+	saved, refused := 0, 0
+	for i := 0; i < 2; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			saved++
+		case errors.Is(err, ErrFilterChanged):
+			refused++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if saved != 1 || refused != 1 {
+		t.Fatalf("two saves from one version: %d saved, %d refused; want one of each", saved, refused)
+	}
+}
+
+// Saves that create presets while others are saved, including the first
+// presets of an account, queue on the account's lock: no deadlock, and one
+// active preset at the end of each round.
+func TestFilterCreatesAtOnceKeepOneActivePostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+	u, err := st.CreateUser(ctx, "filter-creates-"+time.Now().Format("20060102150405.000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, `DELETE FROM users WHERE id=$1`, u.ID)
+	preset := func(name string) models.FilterPreset {
+		return models.FilterPreset{Name: name, Active: true, IncludedTitles: []string{}, ExcludedTitleWords: []string{}, Locations: []string{},
+			RemoteTypes: []string{}, Currency: "EUR", EmploymentTypes: []string{}, ExcludedIndustries: []string{}, RequiredSkills: []string{},
+			IncludedTechnologies: []string{}, ExcludedTechnologies: []string{}}
+	}
+	activeCount := func(round int) {
+		t.Helper()
+		all, err := st.Filters(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, f := range all {
+			if f.Active {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("round %d: %d presets are active, want 1: %+v", round, n, all)
+		}
+	}
+	run := func(round int, saves []models.FilterPreset) {
+		t.Helper()
+		errs := make(chan error, len(saves))
+		for _, f := range saves {
+			go func(f models.FilterPreset) {
+				_, err := st.SaveFilter(ctx, u.ID, f)
+				errs <- err
+			}(f)
+		}
+		for range saves {
+			if err := <-errs; err != nil && !errors.Is(err, ErrFilterChanged) {
+				t.Fatalf("round %d: a save failed with %v", round, err)
+			}
+		}
+		activeCount(round)
+	}
+	// The account has no presets yet: two active ones created at once.
+	run(0, []models.FilterPreset{preset("First"), preset("Second")})
+	// Then each round creates an active preset while two stored ones are
+	// switched on from their current versions.
+	for round := 1; round <= 10; round++ {
+		all, err := st.Filters(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := all[0], all[1]
+		a.Active, b.Active = true, true
+		run(round, []models.FilterPreset{preset(fmt.Sprintf("Round %d", round)), a, b})
 	}
 }

@@ -56,6 +56,15 @@ type fakeAPI struct {
 	sourceGone     bool
 	appSource      string
 	appWriteDenied bool
+
+	// filterVersion is the stored preset's version, listed when non-zero as
+	// an API at contract 23 does; staleSaves refuses that many saves with
+	// filter_changed, as if another save had landed first each time.
+	filterVersion int64
+	staleSaves    int
+	// filterExcluded, when set, replaces the listed excluded_technologies, as
+	// the other save that refused this one changed them.
+	filterExcluded string
 }
 
 func (f *fakeAPI) lastJobQuery() string {
@@ -211,7 +220,16 @@ func (f *fakeAPI) handler() http.Handler {
 		send(w, 201, acceptedJob)
 	})
 	m.HandleFunc("GET /api/filters", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 200, `[{"id":"f-1","name":"Backend remote","active":true,"included_titles":["Backend Engineer"],"excluded_title_words":["unpaid"],"locations":["Romania"],"remote_types":["remote"],"min_salary":90000,"currency":"EUR","employment_types":["full-time"],"excluded_industries":["Gambling"],"required_skills":["Go"],"included_technologies":["Go"],"excluded_technologies":["PHP"],"max_age_days":30}]`)
+		f.mu.Lock()
+		version, excluded := "", `["PHP"]`
+		if f.filterVersion != 0 {
+			version = fmt.Sprintf(`,"version":%d`, f.filterVersion)
+		}
+		if f.filterExcluded != "" {
+			excluded = f.filterExcluded
+		}
+		f.mu.Unlock()
+		send(w, 200, `[{"id":"f-1","name":"Backend remote","active":true,"included_titles":["Backend Engineer"],"excluded_title_words":["unpaid"],"locations":["Romania"],"remote_types":["remote"],"min_salary":90000,"currency":"EUR","employment_types":["full-time"],"excluded_industries":["Gambling"],"required_skills":["Go"],"included_technologies":["Go"],"excluded_technologies":`+excluded+`,"max_age_days":30`+version+`}]`)
 	})
 	saveFilter := func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -219,7 +237,17 @@ func (f *fakeAPI) handler() http.Handler {
 		f.mu.Lock()
 		f.filterSaves = append(f.filterSaves, r.Method+" "+r.URL.Path)
 		f.filterBodies = append(f.filterBodies, body)
+		stale := f.staleSaves > 0 && r.Method == http.MethodPut
+		if stale {
+			f.staleSaves--
+			f.filterVersion++
+			f.filterExcluded = `["PHP","Perl"]`
+		}
 		f.mu.Unlock()
+		if stale {
+			send(w, 409, `{"error":"This filter was changed since it was opened; your changes were not saved. Open it again to see the change.","code":"filter_changed"}`)
+			return
+		}
 		if name, _ := body["name"].(string); name == "Refused" {
 			send(w, 422, `{"error":"Filter name is required and numeric limits cannot be negative."}`)
 			return

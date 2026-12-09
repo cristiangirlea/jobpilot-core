@@ -129,6 +129,8 @@ func (c *Client) Configured() bool { return c.configErr == nil }
 type APIError struct {
 	Status  int
 	Message string
+	// Code is the API's machine-readable code for the error, when it has one.
+	Code string
 }
 
 func (e *APIError) Error() string { return fmt.Sprintf("jobpilot api: %d: %s", e.Status, e.Message) }
@@ -292,6 +294,7 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any, t
 	if resp.StatusCode >= 300 {
 		var problem struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(data, &problem)
 		message := problem.Error
@@ -304,7 +307,7 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any, t
 		if runes := []rune(message); len(runes) > maxErrorMessage {
 			message = string(runes[:maxErrorMessage]) + "..."
 		}
-		return &APIError{Status: resp.StatusCode, Message: message}
+		return &APIError{Status: resp.StatusCode, Message: message, Code: problem.Code}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil

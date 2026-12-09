@@ -65,6 +65,14 @@ type setFiltersInput struct {
 
 var remoteTypes = []string{"remote", "hybrid", "onsite"}
 
+// filterChangedCode is the API's code for a filter save refused because the
+// preset changed after the version it named; set_filters reads it again and
+// reapplies its changes, filterSaveAttempts times in all.
+const (
+	filterChangedCode  = "filter_changed"
+	filterSaveAttempts = 3
+)
+
 // applyFilterChanges lays the named changes over a stored preset (or an empty
 // one when creating) and checks the result the way the API would, so a bad
 // value is explained before anything is saved. Remote types are checked
@@ -235,33 +243,45 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		if (in.HistoryMode != nil || in.HistoryLookback != nil || in.HistorySince != nil) && !c.supports(ctx, historyPolicyContract) {
 			return nil, FilterPreset{}, errors.New("this API predates history_mode, history_lookback and history_since, or its version could not be confirmed, and would ignore them; omit these fields or update the API to contract 15 or later")
 		}
-		base := FilterPreset{}
-		if id := strings.TrimSpace(in.ID); id != "" {
-			// Only the caller's own presets are listed, so an id that is not
-			// there is someone else's or gone, and nothing is sent.
-			filters, err := c.Filters(ctx)
+		// The changes are applied to the preset as stored, with its version,
+		// so a save that lands after another one is refused instead of
+		// undoing it; the changes are then applied again to what it saved.
+		for attempt := 1; ; attempt++ {
+			base := FilterPreset{}
+			if id := strings.TrimSpace(in.ID); id != "" {
+				// Only the caller's own presets are listed, so an id that is not
+				// there is someone else's or gone, and nothing is sent.
+				filters, err := c.Filters(ctx)
+				if err != nil {
+					return nil, FilterPreset{}, toolError(err)
+				}
+				found := false
+				for _, f := range filters {
+					if f.ID == id {
+						base, found = f, true
+					}
+				}
+				if !found {
+					return nil, FilterPreset{}, fmt.Errorf("no filter preset has id %q; call get_filters for the ids, or leave id out to create one", id)
+				}
+			}
+			preset, err := applyFilterChanges(base, in)
+			if err != nil {
+				return nil, FilterPreset{}, err
+			}
+			out, err := c.SaveFilter(ctx, filterSave{FilterPreset: preset, HistoryMode: in.HistoryMode, HistoryLookback: in.HistoryLookback, HistorySince: in.HistorySince})
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.Code == filterChangedCode {
+				if attempt < filterSaveAttempts {
+					continue
+				}
+				return nil, FilterPreset{}, fmt.Errorf("the preset kept changing while this call saved it, so none of its changes were saved; call get_filters and try again")
+			}
 			if err != nil {
 				return nil, FilterPreset{}, toolError(err)
 			}
-			found := false
-			for _, f := range filters {
-				if f.ID == id {
-					base, found = f, true
-				}
-			}
-			if !found {
-				return nil, FilterPreset{}, fmt.Errorf("no filter preset has id %q; call get_filters for the ids, or leave id out to create one", id)
-			}
+			return nil, out, nil
 		}
-		preset, err := applyFilterChanges(base, in)
-		if err != nil {
-			return nil, FilterPreset{}, err
-		}
-		out, err := c.SaveFilter(ctx, filterSave{FilterPreset: preset, HistoryMode: in.HistoryMode, HistoryLookback: in.HistoryLookback, HistorySince: in.HistorySince})
-		if err != nil {
-			return nil, FilterPreset{}, toolError(err)
-		}
-		return nil, out, nil
 	})
 
 	addTool(s, &mcp.Tool{
