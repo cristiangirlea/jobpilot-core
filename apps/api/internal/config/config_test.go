@@ -407,6 +407,40 @@ func TestLLMCLIDirIsReadFromTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestUserCallsPerHourDefaultsToTheServerBudget(t *testing.T) {
+	t.Setenv("LLM_CALLS_PER_HOUR", "40")
+	t.Setenv("LLM_USER_CALLS_PER_HOUR", "")
+	if got := mustLoadLLM(t); got.CallsPerHour != 40 || got.UserCallsPerHour != 40 {
+		t.Fatalf("unset share: %d of %d", got.UserCallsPerHour, got.CallsPerHour)
+	}
+	for in, want := range map[string]int{"10": 10, " 0 ": 0} {
+		t.Setenv("LLM_USER_CALLS_PER_HOUR", in)
+		if got := mustLoadLLM(t); got.UserCallsPerHour != want {
+			t.Fatalf("LLM_USER_CALLS_PER_HOUR=%q gave %d, want %d", in, got.UserCallsPerHour, want)
+		}
+	}
+	for _, in := range []string{"-1", "ten", "1.5"} {
+		t.Setenv("LLM_USER_CALLS_PER_HOUR", in)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LLM_USER_CALLS_PER_HOUR") {
+			t.Fatalf("LLM_USER_CALLS_PER_HOUR=%q: %v", in, err)
+		}
+	}
+	t.Setenv("LLM_USER_CALLS_PER_HOUR", "")
+	for _, in := range []string{"-1", "12O", "", "  "} {
+		t.Setenv("LLM_CALLS_PER_HOUR", in)
+		_, err := Load()
+		if strings.TrimSpace(in) == "" {
+			if err != nil {
+				t.Fatalf("an empty LLM_CALLS_PER_HOUR should keep the default: %v", err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "LLM_CALLS_PER_HOUR") {
+			t.Fatalf("LLM_CALLS_PER_HOUR=%q should stop the API: %v", in, err)
+		}
+	}
+}
+
 func TestCLIArgsRefuseAnUnclosedQuote(t *testing.T) {
 	for _, in := range []string{`--model 'some model --strict-mcp-config`, `-p --tools "`} {
 		if _, err := splitArgs(in); err == nil {

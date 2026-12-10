@@ -20,6 +20,8 @@ type Options struct {
 	OllamaURL      string
 	Timeout        time.Duration
 	CallsPerHour   int
+	// UserCallsPerHour is each account's share of CallsPerHour.
+	UserCallsPerHour int
 }
 
 // Build resolves Options into a client. An unset or "none" provider yields a
@@ -40,7 +42,7 @@ func Build(options Options, cache Cache) (*Client, error) {
 	default:
 		return nil, fmt.Errorf("unknown LLM_PROVIDER %q (expected none, cli, or ollama)", options.Provider)
 	}
-	client := New(primary, cache, options.CallsPerHour, time.Hour)
+	client := New(primary, cache, options.CallsPerHour, time.Hour).WithUserLimit(options.UserCallsPerHour)
 	switch strings.ToLower(strings.TrimSpace(options.BackupProvider)) {
 	case "", "none", "off", "disabled":
 		return client, nil

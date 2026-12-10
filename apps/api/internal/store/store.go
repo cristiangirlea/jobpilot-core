@@ -206,7 +206,7 @@ func (s *profileStore) AddBlacklist(ctx context.Context, u string, x models.Blac
 }
 
 func (s *Store) Filters(ctx context.Context, u string) ([]models.FilterPreset, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,COALESCE(to_char(history_cutoff_date,'YYYY-MM-DD'),'') FROM filter_presets WHERE user_id=$1 ORDER BY created_at DESC`, u)
+	rows, err := s.DB.Query(ctx, `SELECT id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,COALESCE(to_char(history_cutoff_date,'YYYY-MM-DD'),''),version FROM filter_presets WHERE user_id=$1 ORDER BY created_at DESC`, u)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (s *Store) Filters(ctx context.Context, u string) ([]models.FilterPreset, e
 	out := []models.FilterPreset{}
 	for rows.Next() {
 		var x models.FilterPreset
-		if err = rows.Scan(&x.ID, &x.Name, &x.Active, &x.IncludedTitles, &x.ExcludedTitleWords, &x.Locations, &x.RemoteTypes, &x.MinSalary, &x.Currency, &x.EmploymentTypes, &x.ExcludedIndustries, &x.RequiredSkills, &x.IncludedTechnologies, &x.ExcludedTechnologies, &x.MaxAgeDays, &x.RejectEligibilityRequirements, &x.RejectUnlistedLanguages, &x.HistoryMode, &x.HistoryLookback, &x.HistorySince); err != nil {
+		if err = rows.Scan(&x.ID, &x.Name, &x.Active, &x.IncludedTitles, &x.ExcludedTitleWords, &x.Locations, &x.RemoteTypes, &x.MinSalary, &x.Currency, &x.EmploymentTypes, &x.ExcludedIndustries, &x.RequiredSkills, &x.IncludedTechnologies, &x.ExcludedTechnologies, &x.MaxAgeDays, &x.RejectEligibilityRequirements, &x.RejectUnlistedLanguages, &x.HistoryMode, &x.HistoryLookback, &x.HistorySince, &x.Version); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -233,6 +233,19 @@ func (s *Store) ActiveFilter(ctx context.Context, u string) (*models.FilterPrese
 	}
 	return nil, nil
 }
+
+// filterLockSQL holds one account's filter-preset lock for a transaction.
+const filterLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('filters:' || $1::text, 0))`
+
+// ErrFilterChanged refuses a save that names an older version of a preset
+// than the stored one, so two saves that started from the same preset cannot
+// silently undo each other.
+var ErrFilterChanged = errors.New("This filter was changed since it was opened; your changes were not saved. Open it again to see the change.")
+
+// SaveFilter creates a preset when x has no id and replaces the stored one
+// otherwise. With x.Version set, a stored preset changed since that version is
+// left alone and ErrFilterChanged returned. Every change raises the version,
+// including a preset turned off because another one became active.
 func (s *Store) SaveFilter(ctx context.Context, u string, x models.FilterPreset) (models.FilterPreset, error) {
 	if err := ValidateHistoryPolicy(&x); err != nil {
 		return x, err
@@ -242,19 +255,32 @@ func (s *Store) SaveFilter(ctx context.Context, u string, x models.FilterPreset)
 		return x, err
 	}
 	defer tx.Rollback(ctx)
+	// Every save takes the account's lock before reading anything, also on an
+	// account with no presets yet: the version read below stays current until
+	// the update, and saves queue instead of deadlocking on each other's rows.
+	if _, err = tx.Exec(ctx, filterLockSQL, u); err != nil {
+		return x, err
+	}
+	if x.ID != "" {
+		var stored int64
+		if err = tx.QueryRow(ctx, `SELECT version FROM filter_presets WHERE id=$1 AND user_id=$2`, x.ID, u).Scan(&stored); err != nil {
+			return x, err
+		}
+		if x.Version != 0 && x.Version != stored {
+			return x, ErrFilterChanged
+		}
+	}
+	// The others are turned off before this one is written: the database
+	// refuses a second active preset even for the moment in between.
 	if x.Active {
-		if _, err = tx.Exec(ctx, `UPDATE filter_presets SET active=false WHERE user_id=$1`, u); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE filter_presets SET active=false,version=version+1 WHERE user_id=$1 AND active AND id IS DISTINCT FROM NULLIF($2,'')::uuid`, u, x.ID); err != nil {
 			return x, err
 		}
 	}
 	if x.ID == "" {
-		err = tx.QueryRow(ctx, `INSERT INTO filter_presets(user_id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,history_cutoff_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20,'')::date) RETURNING id`, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.ID)
+		err = tx.QueryRow(ctx, `INSERT INTO filter_presets(user_id,name,active,included_titles,excluded_title_words,locations,remote_types,min_salary,currency,employment_types,excluded_industries,required_skills,included_technologies,excluded_technologies,max_age_days,reject_eligibility_requirements,reject_unlisted_languages,history_mode,history_lookback,history_cutoff_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULLIF($20,'')::date) RETURNING id,version`, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.ID, &x.Version)
 	} else {
-		tag, e := tx.Exec(ctx, `UPDATE filter_presets SET name=$3,active=$4,included_titles=$5,excluded_title_words=$6,locations=$7,remote_types=$8,min_salary=$9,currency=$10,employment_types=$11,excluded_industries=$12,required_skills=$13,included_technologies=$14,excluded_technologies=$15,max_age_days=$16,reject_eligibility_requirements=$17,reject_unlisted_languages=$18,history_mode=$19,history_lookback=$20,history_cutoff_date=NULLIF($21,'')::date WHERE id=$1 AND user_id=$2`, x.ID, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince)
-		err = e
-		if err == nil && tag.RowsAffected() == 0 {
-			err = pgx.ErrNoRows
-		}
+		err = tx.QueryRow(ctx, `UPDATE filter_presets SET name=$3,active=$4,included_titles=$5,excluded_title_words=$6,locations=$7,remote_types=$8,min_salary=$9,currency=$10,employment_types=$11,excluded_industries=$12,required_skills=$13,included_technologies=$14,excluded_technologies=$15,max_age_days=$16,reject_eligibility_requirements=$17,reject_unlisted_languages=$18,history_mode=$19,history_lookback=$20,history_cutoff_date=NULLIF($21,'')::date,version=version+1 WHERE id=$1 AND user_id=$2 RETURNING version`, x.ID, u, x.Name, x.Active, x.IncludedTitles, x.ExcludedTitleWords, x.Locations, x.RemoteTypes, x.MinSalary, x.Currency, x.EmploymentTypes, x.ExcludedIndustries, x.RequiredSkills, x.IncludedTechnologies, x.ExcludedTechnologies, x.MaxAgeDays, x.RejectEligibilityRequirements, x.RejectUnlistedLanguages, x.HistoryMode, x.HistoryLookback, x.HistorySince).Scan(&x.Version)
 	}
 	if err != nil {
 		return x, err

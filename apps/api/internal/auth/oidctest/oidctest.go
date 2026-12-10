@@ -32,6 +32,10 @@ type Provider struct {
 	claims    map[string]any
 	exchanges int
 	noIDToken bool
+	// stallToken and stallKeys count the requests to hold without an
+	// answer until the client gives up.
+	stallToken, stallKeys int
+	closed                chan struct{}
 }
 
 func New(t *testing.T) *Provider {
@@ -40,9 +44,12 @@ func New(t *testing.T) *Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Provider{Key: key}
+	p := &Provider{Key: key, closed: make(chan struct{})}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		if p.stall(r, &p.stallToken) {
+			return
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.exchanges++
@@ -61,6 +68,9 @@ func New(t *testing.T) *Provider {
 		_ = json.NewEncoder(w).Encode(body)
 	})
 	m.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
+		if p.stall(r, &p.stallKeys) {
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
 			"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
 			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
@@ -69,8 +79,34 @@ func New(t *testing.T) *Provider {
 	})
 	srv := httptest.NewServer(m)
 	t.Cleanup(srv.Close)
+	// Runs before srv.Close, which waits for stalled handlers to return.
+	t.Cleanup(func() { close(p.closed) })
 	p.URL = srv.URL
 	return p
+}
+
+// Stall makes the next token requests and key requests wait without an
+// answer until the client gives up on them.
+func (p *Provider) Stall(token, keys int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stallToken, p.stallKeys = token, keys
+}
+
+func (p *Provider) stall(r *http.Request, n *int) bool {
+	p.mu.Lock()
+	held := *n > 0
+	if held {
+		*n--
+	}
+	p.mu.Unlock()
+	if held {
+		select {
+		case <-r.Context().Done():
+		case <-p.closed:
+		}
+	}
+	return held
 }
 
 // Expect sets the PKCE challenge the browser was sent with and the claims of

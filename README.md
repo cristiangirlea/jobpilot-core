@@ -354,7 +354,7 @@ Hard rejection occurs for an excluded title, excluded technology, incompatible l
 
 Unknown job metadata usually produces a warning rather than a false rejection. A remote role with a permitted remote policy but ambiguous geographic eligibility also warns rather than rejecting only from text mismatch.
 
-Saving or deleting a filter preset re-evaluates existing jobs. The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
+Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. An account has at most one active preset, which the database enforces, and the re-score after a save scores with the filter as it stands when the re-score runs, so a save that lands meanwhile is never undone by an earlier one's re-score (the lock that orders re-scores is per process, and the API runs as one). The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
 
 ## Job discovery
 
@@ -582,6 +582,7 @@ Each answer has a **scope**, chosen when it is saved or approved (web, MCP `save
 Safety rules:
 
 - A generated answer is stored **unapproved** and is never served until the user approves it.
+- An approval of an application covers its required drafted answers as the bank held them then: editing, withdrawing, narrowing or deleting the bank answer behind one sends the approved applications carrying it back to review, and the sender checks them again before anything goes.
 - A question with no supporting fact is left unanswered rather than guessed. Consent and data-policy questions are always left to a human.
 - The rejected-job application lock applies here too: resolving answers for a rejected job returns `409`.
 
@@ -719,7 +720,7 @@ An entry records two separate things:
 Approval is the user's consent to send exactly what the entry says, so it is checked again at that moment, not taken from compose time: only an entry waiting for approval (`ready`, or `needs_review` with its blockers cleared) can be approved, and one already approved stays as it is; its CV must still exist and be approved; every required answer a model or the template drafted must have been reviewed (an AI draft approved in the answer bank with the wording the entry carries; template wording never counts, so the user saves their own answer and prepares the entry again); and the posting must still be open. The entry stays locked from the checks to the approval. Only a signed-in browser session can approve: the route refuses agent tokens, whatever their scopes, because the consent cannot come from an agent.
 - **Notices** inform without blocking: voluntary demographic questions left blank, or a cover letter that fell back to the template. Treating these as blockers would make an application permanently unapprovable, since there is nothing for the user to fix.
 
-Statuses are `needs_review`, `ready`, `approved`, `sending`, `sent`, `failed`, and `cancelled`. Recomposing an entry the user already approved resets it to await approval again: a prior approval was given for what the entry said then, not for whatever it says now. A sent entry is never overwritten, and one being sent can be neither composed, approved nor cancelled (409).
+Statuses are `needs_review`, `ready`, `approved`, `sending`, `sent`, `failed`, and `cancelled`. Recomposing an entry the user already approved resets it to await approval again: a prior approval was given for what the entry said then, not for whatever it says now. For the same reason an approved entry goes back to `needs_review`, with a notice, when its CV loses approval, and when an answer bank entry behind one of its required drafted answers is edited, withdrawn, narrowed to another job or deleted; approving that answer again lets the entry be approved again without preparing it anew. A sent entry is never overwritten, and one being sent can be neither composed, approved nor cancelled (409).
 
 ### Sending approved applications
 
@@ -882,7 +883,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`, `PUT` | `/api/profile` | Read or save the main profile |
+| `GET`, `PUT` | `/api/profile` | Read the main profile, or save the fields the body names; a field left out keeps its saved value (contract 22) |
 | `GET`, `POST` | `/api/profile/repairs` | List the newest 100 repair proposals, or propose one from a stored base CV (`source_cv_id`); proposing changes nothing |
 | `GET` | `/api/profile/repairs/{id}` | One proposal: the source CV, both profile snapshots, the changes and the warnings |
 | `POST` | `/api/profile/repairs/{id}/decision` | `apply`, `reject` or `restore` with `expected_fingerprint`; browser sessions only, 409 when the profile or the source CV changed |
@@ -901,7 +902,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`, `POST` | `/api/filters` | List or create filter presets |
-| `PUT`, `DELETE` | `/api/filters/{id}` | Save or delete a filter preset |
+| `PUT`, `DELETE` | `/api/filters/{id}` | Save or delete a filter preset; a save naming an older `version` than the stored one is refused with `409` `filter_changed` (contract 23) |
 | `GET`, `POST` | `/api/jobs` | List matched jobs or manually import one |
 | `POST`, `DELETE` | `/api/jobs/{id}/report` | Report a posting as no longer available, or take the report back |
 | `GET` | `/api/jobs/{id}` | Job and user-specific match details; `{id}` may also be the job's slug, such as `arbeitnow-remote-python-backend-engineer-berlin-100001` |
@@ -1071,7 +1072,7 @@ The catalog an agent host downloads at the start of every session is 40,955 byte
 | `get_filters` | read | Filter presets, so the agent can explain exactly why a job was rejected |
 | `list_blacklist` | read | The user's excluded companies and reasons |
 | `add_to_blacklist` | write | Exclude a company and re-score the user's jobs; removal stays in the web app |
-| `set_filters` | write | Create a filter preset or change one by id: only the named rules change, including `history_mode`, `history_lookback`, `history_since`, and opt-in `reject_eligibility_requirements` and `reject_unlisted_languages` (both default off); `active` makes it the only active one, and every save re-scores the user's jobs |
+| `set_filters` | write | Create a filter preset or change one by id: only the named rules change, including `history_mode`, `history_lookback`, `history_since`, and opt-in `reject_eligibility_requirements` and `reject_unlisted_languages` (both default off); `active` makes it the only active one, and every save re-scores the user's jobs; if another save changed the preset meanwhile, it reads it again and reapplies only its own changes |
 | `import_external_application` | write | Preview external history, then commit with the returned token; no catalog job or sending |
 | `list_external_applications` | read | Private external history with original dates, evidence and CV reference; paginated |
 | `list_applications` | read | Applications with their job, optionally filtered by status |
@@ -1168,7 +1169,7 @@ JobPilot's own login is the only gate in front of it, so sign-up and login are g
 - **Invites.** An account listed in `ADMIN_EMAILS` creates them under **Settings > Invites**, or with `POST /api/invites`. A code (`jpi_` prefix) is shown once, stored only as its SHA-256 digest, lasts 1 to 90 days (14 by default), and is claimed in the same transaction that creates the account, so it works once and a refused sign-up does not spend it. While the server sends email, that is when the emailed link is opened, and the mode in force then applies. A missing, unknown, used or expired code all get the same 403. Fifty open invites per admin. The register page reads `?invite=` from its address, so a link can carry the code.
 - **Roles** (#128). With `ADMIN_EMAILS` set, the accounts it names are admins and every other account is a member. A member works with its own data (profile, CV, filters, jobs, matches, applications, answers, outbox), as every account always has. What is shared or spends the server owner's resources belongs to the admins:
   - **Discovery:** sources, boards, settings, runs and the scheduler. Member requests get 403, and the scheduler skips members' schedules. Every new job an admin's run stores is scored for every account against its own profile and filters. A member's jobs page shows how fresh the catalog is, with **Find jobs for my profile** to score anything new; nothing is fetched on their behalf. Only discovered jobs are shared this way: a job someone imports by link stays with them, so no account can place a posting in another's inbox.
-  - **The AI provider:** members draft with the deterministic templates; `/api/ai/status` is for admins.
+  - **The AI provider:** members draft with the deterministic templates, and the web app tells them so where drafts appear (the outbox, answers, CV, application and settings pages), with the way to an AI of their own: an assistant they connect through the MCP server. `/api/ai/status` is for admins. Each admin's calls count against `LLM_USER_CALLS_PER_HOUR` as well as the server's `LLM_CALLS_PER_HOUR`; the share is the whole budget unless set, so set it lower to keep one admin from spending what the others need.
   - **Agent tokens:** members hold and use them only as `USER_AGENT_TOKENS` allows (`off` by default, `read` or `write`). This is checked at use as well as at creation, so lowering it applies to tokens already issued. Admins' tokens reach discovery too, for an admin's MCP server.
   Without `ADMIN_EMAILS` there are no roles and every account has full access, as a single-user install always had. Admin is decided by email. While the server sends email, an account counts as admin (and may manage invites) only once its address is verified; without email nothing is verified, so register each admin account before naming it in `ADMIN_EMAILS`, or someone who signs up first with that address on an open server becomes admin. `GET /api/me` tells the web app which applies, and it hides what a member cannot use.
 - **Rate limits.** Login: 30 attempts per client address and 10 per email in 15 minutes; a successful login clears the email's count. Sign-up: 10 per address and 5 per email an hour. Past a limit the answer is 429 with `Retry-After`, before any database or bcrypt work. Emails are counted by their SHA-256 digest, so the table's size does not depend on what a caller sends. Counts are kept in memory (`internal/ratelimit`), which suits the single API replica; a restart forgets them. The address is the connection's unless `CLIENT_IP_HEADER` names a header the proxy in front overwrites (`CF-Connecting-IP` behind a Cloudflare Tunnel); IPv6 addresses count by their /64.
@@ -1217,6 +1218,8 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `032_match_shadow_evaluation.sql` | Adds nullable `job_matches.shadow_evaluation` to store what the job's extraction would have scored. The API never returns the stored evaluation itself; in `on` mode it also names the extraction the visible score used. |
 | `033_session_generation.sql` | Adds `users.session_generation` (default 0), raised by a password reset; a browser session carries the generation it was signed for, and an earlier one is refused. |
 | `034_pending_signups.sql` | Sign-ups waiting for their emailed link while the server sends email; only digests of the link's token and of the invite are stored. |
+| `035_filter_preset_version.sql` | Adds `filter_presets.version` (default 1), raised by every change to a preset, so a save from an older version can be refused. |
+| `036_one_active_filter_preset.sql` | Allows one active filter preset per account: an account left with several keeps its newest (on a tie, the lowest id), and a unique index refuses a second. |
 
 Core entities:
 
@@ -1298,7 +1301,10 @@ All optional. `LLM_PROVIDER=none` is the default and keeps the API fully determi
 | `LLM_OLLAMA_URL` | Base URL for the `ollama` provider and the backup; `http://ollama:11434` for the bundled server |
 | `LLM_MODEL` | Model name; optional for the CLI provider |
 | `LLM_TIMEOUT_SECONDS` | Per-call timeout, default `90` |
-| `LLM_CALLS_PER_HOUR` | Rolling call budget, default `120` |
+| `LLM_CALLS_PER_HOUR` | Rolling call budget for the server, default `120`; `0` for no limit |
+| `LLM_USER_CALLS_PER_HOUR` | Each account's own share of that budget, the same number unless set; `0` for no share of its own |
+
+For both, anything but a whole number of zero or more stops the API at startup, so a typo never lifts the limit. Only calls that reach the provider count: a cached answer is free, and a call refused by either budget spends neither.
 
 The `cli` provider bills against an existing subscription instead of per token, which makes it the cheapest option. It needs the CLI in the same environment as the API: in Compose, build the `ai` target of `apps/api/Dockerfile` (`API_IMAGE_TARGET=ai`), which adds pinned claude and codex CLIs to the same non-root image; natively, install the CLI yourself. The CLI runs in an empty folder and receives only the environment variables it needs, never the API's secrets such as `JWT_SECRET` or `DATABASE_URL`.
 
@@ -1450,7 +1456,7 @@ CI runs all of the above on every pull request and every merge to master, plus t
 Implemented safeguards:
 
 - bcrypt password hashing.
-- Optional sign-in with Google through OpenID Connect: the authorization-code flow with PKCE, state and nonce held in a signed, HttpOnly, ten-minute cookie, and an ID token checked for signature, issuer, audience, expiry and a verified email before it is trusted. A Google identity is never joined to an existing account by email, because an account's address may never have been verified, so it may have been registered by someone else: the account's owner links Google from Settings while signed in. Google creates an account only when `GOOGLE_ALLOW_SIGNUP=true`, sign-up is open (`REGISTRATION=open`; the callback cannot carry an invite, so with invites an invited person registers with the code and then links Google), and no account has its email; an account created that way has no password. The callback hands the web app a single-use code that lasts a minute instead of the token, so a session token never appears in a URL, and the code works only with a binding cookie set in the browser that finished the flow, so a code sent to someone else cannot sign them into the sender's account. The codes are held in memory, which assumes one API instance like the scheduler lock.
+- Optional sign-in with Google through OpenID Connect: the authorization-code flow with PKCE, state and nonce held in a signed, HttpOnly, ten-minute cookie, and an ID token checked for signature, issuer, audience, expiry and a verified email before it is trusted. A Google identity is never joined to an existing account by email, because an account's address may never have been verified, so it may have been registered by someone else: the account's owner links Google from Settings while signed in. Google creates an account only when `GOOGLE_ALLOW_SIGNUP=true`, sign-up is open (`REGISTRATION=open`; the callback cannot carry an invite, so with invites an invited person registers with the code and then links Google), and no account has its email; an account created that way has no password. The callback hands the web app a single-use code that lasts a minute instead of the token, so a session token never appears in a URL, and the code works only with a binding cookie set in the browser that finished the flow, so a code sent to someone else cannot sign them into the sender's account. The codes are held in memory, which assumes one API instance like the scheduler lock. Each call to Google, the code exchange and each fetch of its signing keys, gives up after 10 seconds, and a callback after 20, so a slow answer fails that sign-in instead of holding up the ones after it.
 - Signed, expiring JWT bearer tokens.
 - Protected routes and user-scoped SQL access.
 - Strict JSON parsing and request size limits.
@@ -1498,6 +1504,7 @@ Preserve these rules when extending the product:
 
 - A job is global; a match is per user.
 - Every private query is scoped by authenticated `user_id`.
+- A profile save applies only the fields it sends, to the profile read under that user's profile lock; a client sends only what the user changed, so a CV import or another tab is never overwritten with a stale copy.
 - A hard rejection always wins over score.
 - Rejected jobs may be visible for explanation but cannot be applied to.
 - Backend authorization and safety checks must not depend on the frontend.

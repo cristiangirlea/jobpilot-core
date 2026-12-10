@@ -254,6 +254,44 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("an answer withdrawn after the approval is not sent", func(t *testing.T) {
+		answer, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+			QuestionKey: "motivation", QuestionText: "Why this role?", QuestionNormalized: "why this role send " + run,
+			Answer: "I like building reliable services.", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "ai", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := st.CreateDiscoveredJob(ctx, ana.ID, "", "", "", "", "send-withdrawn-"+run, models.JobInput{
+			Title: "Backend Engineer", Company: "Send Test " + run, Description: "Build services.", ApplyURL: "https://example.test/withdrawn-" + run,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
+			JobID: job.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, ATSProvider: "greenhouse", CVDocumentID: cv.ID,
+			Form: map[string]any{"board": "fakeco", "job_id": "withdrawn"},
+			Answers: []models.OutboxAnswer{{Field: "why", Label: "Why this role?", Type: "textarea", Required: true,
+				Answer: answer.Answer, Source: "ai", NeedsReview: true, EntryID: answer.ID}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		backdate(entry.ID)
+		// Withdrawn in SQL, so the entry is still approved and only the
+		// sender's own check stands between it and the employer.
+		if _, err := pool.Exec(ctx, `UPDATE answer_bank SET approved=false WHERE id=$1`, answer.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := claim(0)
+		if !ok || got.Entry.ID != entry.ID || !strings.Contains(got.Refused, "not approved") || got.Entry.Status != models.OutboxFailed {
+			t.Fatalf("an entry whose answer lost its approval must not be sent, got %+v", got)
+		}
+	})
+
 	t.Run("the sender's claim takes a due entry of any user", func(t *testing.T) {
 		// Approved thirty years ago and claimed with a twenty-year delay: no
 		// other test's entry is that old, so the claim for every user takes

@@ -94,17 +94,18 @@ func main() {
 		}
 	}()
 	aiClient, err := llm.Build(llm.Options{
-		BackupProvider: cfg.LLM.BackupProvider,
-		BackupModel:    cfg.LLM.BackupModel,
-		BackupTimeout:  cfg.LLM.BackupTimeout,
-		Provider:       cfg.LLM.Provider,
-		Model:          cfg.LLM.Model,
-		CLICommand:     cfg.LLM.CLICommand,
-		CLIArgs:        cfg.LLM.CLIArgs,
-		CLIDir:         cfg.LLM.CLIDir,
-		OllamaURL:      cfg.LLM.OllamaURL,
-		Timeout:        cfg.LLM.Timeout,
-		CallsPerHour:   cfg.LLM.CallsPerHour,
+		BackupProvider:   cfg.LLM.BackupProvider,
+		BackupModel:      cfg.LLM.BackupModel,
+		BackupTimeout:    cfg.LLM.BackupTimeout,
+		Provider:         cfg.LLM.Provider,
+		Model:            cfg.LLM.Model,
+		CLICommand:       cfg.LLM.CLICommand,
+		CLIArgs:          cfg.LLM.CLIArgs,
+		CLIDir:           cfg.LLM.CLIDir,
+		OllamaURL:        cfg.LLM.OllamaURL,
+		Timeout:          cfg.LLM.Timeout,
+		CallsPerHour:     cfg.LLM.CallsPerHour,
+		UserCallsPerHour: cfg.LLM.UserCallsPerHour,
 	}, dataStore)
 	if err != nil {
 		slog.Error("invalid AI configuration", "error", err)

@@ -77,7 +77,8 @@ func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleF
 // SaveAnswer inserts or replaces the answer for a question in one scope: per
 // role family by default, as before scopes existed. An existing approved
 // answer is not silently downgraded by a generated draft: approval is only
-// ever cleared when the answer text actually changes.
+// ever cleared when the answer text actually changes. Approved applications
+// carrying the answer follow the change (syncAnswerApproval).
 func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
 	if entry.RoleFamily == "" {
 		entry.RoleFamily = "general"
@@ -91,7 +92,7 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 	if entry.Technologies == nil {
 		entry.Technologies = []string{}
 	}
-	return scanAnswer(s.DB.QueryRow(ctx, `INSERT INTO answer_bank
+	saved, err := scanAnswer(s.DB.QueryRow(ctx, `INSERT INTO answer_bank
 		(user_id,question_key,question_text,question_normalized,answer,role_family,scope,job_id,technologies,source,approved)
 		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,$9,$10,$11)
 		ON CONFLICT (user_id,question_normalized,scope_key) DO UPDATE SET
@@ -107,6 +108,10 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 		RETURNING `+answerColumns,
 		userID, entry.QuestionKey, entry.QuestionText, entry.QuestionNormalized, entry.Answer,
 		entry.RoleFamily, entry.Scope, entry.JobID, entry.Technologies, entry.Source, entry.Approved))
+	if err == nil {
+		s.syncAnswerApproval(ctx, userID, saved.ID)
+	}
+	return saved, err
 }
 
 // TouchAnswer records that an answer was actually used, which feeds the ranking
@@ -137,7 +142,8 @@ func (s *Store) ListAnswers(ctx context.Context, userID, status string) ([]model
 // UpdateAnswer edits and/or approves one entry. Editing the text is what an
 // approval usually is, so both travel together, and so does choosing where the
 // answer is reused: scope and jobID are left as they are when empty. Narrowing
-// to one job without a jobID uses the job the draft was written for.
+// to one job without a jobID uses the job the draft was written for. Approved
+// applications carrying the answer follow the change (syncAnswerApproval).
 func (s *Store) UpdateAnswer(ctx context.Context, userID, id, answer string, approved bool, scope, jobID string) (models.AnswerEntry, error) {
 	entry, err := scanAnswer(s.DB.QueryRow(ctx, `UPDATE answer_bank
 		SET answer=COALESCE(NULLIF($3,''),answer), approved=$4, source=CASE WHEN NULLIF($3,'') IS NULL THEN source ELSE 'human' END,
@@ -159,17 +165,22 @@ func (s *Store) UpdateAnswer(ctx context.Context, userID, id, answer string, app
 		}
 		return models.AnswerEntry{}, pgx.ErrNoRows
 	}
+	if err == nil {
+		s.syncAnswerApproval(ctx, userID, entry.ID)
+	}
 	return entry, err
 }
 
+// DeleteAnswer removes one answer; approved applications carrying it go back
+// to review (syncAnswerApproval).
 func (s *Store) DeleteAnswer(ctx context.Context, userID, id string) error {
-	tag, err := s.DB.Exec(ctx, `DELETE FROM answer_bank WHERE user_id=$1 AND id=$2`, userID, id)
-	if err != nil {
+	// The id as stored: the entries carry it in that spelling, and the path's
+	// may be spelled otherwise (upper case, say) and still name the row.
+	var deleted string
+	if err := s.DB.QueryRow(ctx, `DELETE FROM answer_bank WHERE user_id=$1 AND id=$2 RETURNING id::text`, userID, id).Scan(&deleted); err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
+	s.syncAnswerApproval(ctx, userID, deleted)
 	return nil
 }
 

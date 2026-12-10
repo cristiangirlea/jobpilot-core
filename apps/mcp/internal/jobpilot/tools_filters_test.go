@@ -322,3 +322,77 @@ func TestJobHistorySurvivesToolOutputs(t *testing.T) {
 		t.Fatalf("absent history must be omitted: %s", data)
 	}
 }
+
+func (f *fakeAPI) storeFilter(version int64, stale int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filterVersion, f.staleSaves = version, stale
+}
+
+// An API that lists versions gets the version back, so it can refuse a save
+// that would overwrite a newer one.
+func TestSetFiltersSendsTheVersionItRead(t *testing.T) {
+	cs, fake := session(t)
+	fake.storeFilter(4, 0)
+	if res, text := call(t, cs, "set_filters", map[string]any{"id": "f-1", "locations": []string{"Portugal"}}); res.IsError {
+		t.Fatal(text)
+	}
+	_, bodies := fake.savedFilters()
+	if len(bodies) != 1 || bodies[0]["version"] != float64(4) {
+		t.Fatalf("the save should carry version 4: %v", bodies)
+	}
+}
+
+// An API that lists no version is sent none: it refuses fields it does not know.
+func TestSetFiltersSendsNoVersionToAnOlderAPI(t *testing.T) {
+	cs, fake := session(t)
+	if res, text := call(t, cs, "set_filters", map[string]any{"id": "f-1", "locations": []string{"Portugal"}}); res.IsError {
+		t.Fatal(text)
+	}
+	if res, text := call(t, cs, "set_filters", map[string]any{"name": "New"}); res.IsError {
+		t.Fatal(text)
+	}
+	_, bodies := fake.savedFilters()
+	for _, body := range bodies {
+		if _, has := body["version"]; has {
+			t.Fatalf("no version should be sent: %v", body)
+		}
+	}
+}
+
+// A save refused because another one landed first is made again from the
+// preset as it now stands, with only this call's changes on top.
+func TestSetFiltersSavesAgainAfterAnotherSave(t *testing.T) {
+	cs, fake := session(t)
+	fake.storeFilter(4, 1)
+	res, text := call(t, cs, "set_filters", map[string]any{"id": "f-1", "locations": []string{"Portugal"}})
+	if res.IsError {
+		t.Fatal(text)
+	}
+	saves, bodies := fake.savedFilters()
+	if len(saves) != 2 || bodies[0]["version"] != float64(4) || bodies[1]["version"] != float64(5) {
+		t.Fatalf("one refused save from version 4, then one from version 5: %v %v", saves, bodies)
+	}
+	if locations, _ := bodies[1]["locations"].([]any); len(locations) != 1 || locations[0] != "Portugal" {
+		t.Fatalf("the change must be made again: %v", bodies[1])
+	}
+	if bodies[1]["name"] != "Backend remote" {
+		t.Fatalf("unnamed fields come from the preset read again: %v", bodies[1])
+	}
+	// The other save added Perl; this call's save keeps it.
+	if techs, _ := bodies[1]["excluded_technologies"].([]any); len(techs) != 2 || techs[1] != "Perl" {
+		t.Fatalf("the save made again must start from the preset as the other save left it: %v", bodies[1])
+	}
+}
+
+func TestSetFiltersStopsWhenThePresetKeepsChanging(t *testing.T) {
+	cs, fake := session(t)
+	fake.storeFilter(4, 10)
+	res, text := call(t, cs, "set_filters", map[string]any{"id": "f-1", "locations": []string{"Portugal"}})
+	if !res.IsError || !strings.Contains(text, "kept changing") || !strings.Contains(text, "none of its changes were saved") {
+		t.Fatalf("expected a refusal after the last attempt, got %v %q", res.IsError, text)
+	}
+	if saves, _ := fake.savedFilters(); len(saves) != filterSaveAttempts {
+		t.Fatalf("expected %d attempts, got %v", filterSaveAttempts, saves)
+	}
+}
