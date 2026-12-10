@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Outbox: approving an application, and sending it, check again every answer it reuses from the answer bank, required or not, so an answer edited, withdrawn, narrowed to another job or kind of role, or deleted after the application was prepared is never sent; the application goes back to review and asks to be prepared again (#123)
 - Accounts: an admin's invites are created one at a time, so invites created at the same moment can no longer take an admin past fifty open ones (#120)
 - CV: skill years are read only in the skills section and a sidebar, so a headline, a role or a sentence that ends in a length of time ("Backend Engineer 3 years") is no longer stored as a skill; a skills sidebar placed after the main column without a heading, or under a heading the parser does not know, is no longer read for years (#117)
 - Filters: an account has one active filter preset, kept by the database; an account left with several keeps its newest, and a filter save is re-scored with the filter as it stands when the re-score runs; the database needs migration 036 (#116)
