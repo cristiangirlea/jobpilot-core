@@ -116,6 +116,11 @@ import (
 //	   bank entry sends an approved entry back to needs_review, as for 21.
 //	   A required drafted answer whose bank entry is narrowed to another kind
 //	   of role no longer counts as approved for the entry's job either.
+//	25: GET /api/auth/google/start and /api/auth/google/callback are limited
+//	   per client address (the callback before it exchanges the code with
+//	   Google), and a Google sign-in that would create an account counts
+//	   against the sign-up limit per address. Past a limit the browser is
+//	   sent to the login page with error=google_rate_limited.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -125,7 +130,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 24
+const Contract = 25
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
