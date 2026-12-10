@@ -42,26 +42,42 @@ func scanInvite(row scanner) (models.Invite, error) {
 	return x, err
 }
 
+// inviteLockSQL holds one admin's invite lock for a transaction.
+const inviteLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('invites:' || $1::text, 0))`
+
 // CreateInvite mints a single-use code and returns it with the stored record.
 // The code is readable only now: like an agent token, only its digest is kept.
+// One admin's creations take turns, so the open-invite count they check is the
+// one their insert adds to.
 func (s *Store) CreateInvite(ctx context.Context, admin, note string, expires time.Time) (string, models.Invite, error) {
-	var open int
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM invites WHERE created_by=$1 AND used_at IS NULL AND expires_at>now()`, admin).Scan(&open); err != nil {
-		return "", models.Invite{}, err
-	}
-	if open >= MaxOpenInvites {
-		return "", models.Invite{}, ErrTooManyInvites
-	}
 	buf := make([]byte, 18)
 	if _, err := rand.Read(buf); err != nil {
 		return "", models.Invite{}, err
 	}
 	body := base64.RawURLEncoding.EncodeToString(buf)
 	code := InvitePrefix + body
-	x, err := scanInvite(s.DB.QueryRow(ctx,
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return "", models.Invite{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, inviteLockSQL, admin); err != nil {
+		return "", models.Invite{}, err
+	}
+	var open int
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM invites WHERE created_by=$1 AND used_at IS NULL AND expires_at>now()`, admin).Scan(&open); err != nil {
+		return "", models.Invite{}, err
+	}
+	if open >= MaxOpenInvites {
+		return "", models.Invite{}, ErrTooManyInvites
+	}
+	x, err := scanInvite(tx.QueryRow(ctx,
 		`INSERT INTO invites(created_by,note,code_hash,code_prefix,expires_at) VALUES($1,$2,$3,$4,$5) RETURNING `+inviteColumns,
 		admin, note, hashInvite(code), body[:6], expires))
 	if err != nil {
+		return "", models.Invite{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return "", models.Invite{}, err
 	}
 	return code, x, nil
