@@ -575,6 +575,34 @@ func fitToOptions(answer string, options []string) (string, bool) {
 	return fitToQuestion(answer, options, "")
 }
 
+// Fit is answer as a question with these options and kind takes it, as the
+// resolver fits a reused answer, and false when it cannot take it.
+func Fit(answer string, options []string, kind string) (string, bool) {
+	return fitToQuestion(answer, options, kind)
+}
+
+// Reaches says whether the resolver could still reuse entry for job as source
+// (SourceBank or SourceBankSimilar), as far as the entry's scope goes: a
+// job-only answer for its own job, a role-family answer for that family (an
+// exact reuse also from "general"; a similar one also for a close enough
+// stack), and an answer for every job anywhere.
+func Reaches(entry models.AnswerEntry, source string, job models.Job) bool {
+	switch entry.Scope {
+	case models.AnswerScopeJob:
+		return entry.JobID == job.ID
+	case models.AnswerScopeGlobal:
+		return true
+	}
+	family := RoleFamily(job.Title)
+	if entry.RoleFamily == family {
+		return true
+	}
+	if source == SourceBankSimilar {
+		return Overlap(TechnologySignature(12, job.Title, job.Description), entry.Technologies) >= similarityFloor
+	}
+	return entry.RoleFamily == "general" || entry.RoleFamily == ""
+}
+
 // fitToQuestion constrains an answer to a question's own options. A
 // "select all that apply" question accepts several, so a list of languages can
 // resolve there while a single-choice question still takes exactly one.

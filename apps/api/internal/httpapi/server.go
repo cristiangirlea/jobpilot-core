@@ -108,6 +108,14 @@ import (
 //	   (also when another preset's activation turns it off); a PUT naming a
 //	   version older than the stored one changes nothing and answers 409 with
 //	   code filter_changed. A PUT without version saves as before.
+//	24: approving an outbox entry, and the sender taking it, also check every
+//	   answer it reuses from the answer bank (source bank or bank_similar),
+//	   required or not: its bank entry must still exist, be approved, apply
+//	   to the entry's job and give the wording the entry carries; otherwise
+//	   approval is refused and the sender fails the entry. A change to that
+//	   bank entry sends an approved entry back to needs_review, as for 21.
+//	   A required drafted answer whose bank entry is narrowed to another kind
+//	   of role no longer counts as approved for the entry's job either.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -117,7 +125,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 23
+const Contract = 24
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
