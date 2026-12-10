@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: skill years are read only in the skills section and a sidebar, so a headline, a role or a sentence that ends in a length of time ("Backend Engineer 3 years") is no longer stored as a skill; a skills sidebar placed after the main column without a heading, or under a heading the parser does not know, is no longer read for years (#117)
+- Filters: an account has one active filter preset, kept by the database; an account left with several keeps its newest, and a filter save is re-scored with the filter as it stands when the re-score runs; the database needs migration 036 (#116)
 - Filters: two saves of the same filter preset, from two tabs or from the web app and an agent, no longer silently undo each other: a save made from an older copy is refused with a message, the web app lists the presets again and keeps the unsaved edits, and `set_filters` reapplies its own changes to the preset as it now stands; the database needs migration 035 (#114)
 - Accounts: each call a Google sign-in makes to Google gives up after 10 seconds, and the sign-in after 20, so a slow answer from Google fails that sign-in instead of holding up the ones after it (#112)
 - AI: each account spends its own share of the call budget as well as the server's (`LLM_USER_CALLS_PER_HOUR`, the whole budget unless set lower); members are told on the drafting pages and in Settings that their drafts come from the templates and how to connect an assistant of their own through the MCP server; a follow-up written by the template says so; the admins' Generation mode card names the provider in use; and a call budget that is not a whole number of zero or more now stops the API at startup, so check `LLM_CALLS_PER_HOUR` before deploying (#110)
