@@ -49,6 +49,13 @@ func introduction(lines []string, p Parsed) []string {
 		if len(body) == 0 && len(strings.Fields(line)) < 6 {
 			continue
 		}
+		// After a full sentence, "Golang 5 years" starts a sidebar, not more prose.
+		if len(body) > 0 {
+			last := body[len(body)-1]
+			if _, _, ok := skillWithYears(line); ok && strings.LastIndexAny(last, ".!?") == len(last)-1 {
+				break
+			}
+		}
 		body = append(body, line)
 	}
 	return body

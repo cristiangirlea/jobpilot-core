@@ -1,6 +1,9 @@
 package cv
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A line that ends in years names one skill only when nothing else is listed
 // before them; a duration on its own is never a skill.
@@ -72,24 +75,101 @@ func TestParseReadsYearsOnlyForALoneSkill(t *testing.T) {
 			[]string{"Rust 5 years", "Spark 3 yrs", "PostgreSQL 6 years", "Databases: PostgreSQL"},
 		},
 	} {
-		have := map[string]float64{}
-		for _, s := range Parse(tc.text).Skills {
-			have[s.Name] = s.Years
+		checkSkillYears(t, name, tc.text, tc.years, tc.not)
+	}
+}
+
+// A line that ends in years is read only where a CV lists skills: the skills
+// section and the sidebar, never a summary, a role or the headline.
+func TestParseReadsYearsOnlyWhereSkillsAre(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text  string
+		years map[string]float64
+		not   []string
+	}{
+		"a headline under the name": {
+			"JANE EXAMPLE\nSenior Go Developer 8+ years\njane@example.com\nSKILLS\nGo 8 years\n",
+			map[string]float64{"Go": 8},
+			[]string{"Senior Go Developer"},
+		},
+		"roles and prose in the experience section": {
+			"JANE EXAMPLE\nPlatform Engineer\njane@example.com\nWORK EXPERIENCE\nBackend Engineer 3 years\nExample Data Ltd, Mar 2018 - Dec 2021\nPromoted to Tech Lead in 2 years\n",
+			map[string]float64{},
+			[]string{"Backend Engineer", "Promoted to Tech Lead in"},
+		},
+		"a summary, a project and a certificate": {
+			"JANE EXAMPLE\nPlatform Engineer\nABOUT ME\nBackend Engineer 3 years\nPROJECTS\nPayments Gateway 2 years\nCERTIFICATIONS\nCloud Architect 3 years\nEDUCATION\nComputer Science 4 years\n",
+			map[string]float64{},
+			[]string{"Backend Engineer", "Payments Gateway", "Cloud Architect", "Computer Science"},
+		},
+		"a sidebar before, under Contact and under Languages": {
+			"Rust 4 years\nJANE EXAMPLE\nPlatform Engineer\nContact\njane@example.com\nKotlin 2 years\nLanguages\nGolang 5-6 years\nSQL 12 years\nWORK EXPERIENCE\nSenior Go Developer 8+ years\n",
+			map[string]float64{"Rust": 4, "Kotlin": 2, "Golang": 6, "SQL": 12},
+			[]string{"Senior Go Developer"},
+		},
+		"a skills section by another name": {
+			"JANE EXAMPLE\nPlatform Engineer\nEXPERTISE\nTerraform 5 years\nTECHNICAL SKILLS\nHelm 3 yrs\n",
+			map[string]float64{"Terraform": 5, "Helm": 3},
+			nil,
+		},
+		"a sidebar heading after the summary": {
+			"JANE EXAMPLE\nPlatform Engineer\nABOUT ME\nI design payment platforms.\nProgramming Languages\nGolang 5-6 years\nKey Skills\nKafka 4 years\nTOOLS & TECHNOLOGIES\nDocker 3 years\nTechnical Expertise\nHelm 2 years\nCORE COMPETENCIES\nTerraform 6 years\nWORK EXPERIENCE\nBackend Engineer 3 years\n",
+			map[string]float64{"Golang": 6, "Kafka": 4, "Docker": 3, "Helm": 2, "Terraform": 6},
+			[]string{"Backend Engineer"},
+		},
+		"a role that labels its technologies": {
+			"JANE EXAMPLE\nPlatform Engineer\nWORK EXPERIENCE\nSenior Engineer Jan 2020 - Present\nTechnologies\nGo, Kafka, PostgreSQL\nOwned the payments ledger and its move to event sourcing\nBackend Engineer Mar 2018 - Dec 2019\nTools:\nDocker, Helm\nPromoted to tech lead in 2 years\nClient: Example Bank\nEDUCATION\nUniversity of Lowmoor\n",
+			map[string]float64{},
+			[]string{"Promoted to tech lead in", "Example Bank"},
+		},
+		"no headline under the name": {
+			"JANE EXAMPLE\nSKILLS\nGolang 5-6 years\nSQL 12 years\nLanguages\nRust 2 years\n",
+			map[string]float64{"Golang": 6, "SQL": 12, "Rust": 2},
+			nil,
+		},
+		"an unheaded introduction that wraps onto years": {
+			"JANE EXAMPLE\nPlatform Engineer\njane@example.com\nI design payment platforms for European banks and was\npromoted to tech lead in 2 years\nWORK EXPERIENCE\nExample Data Ltd\n",
+			map[string]float64{},
+			[]string{"promoted to tech lead in"},
+		},
+		"years after an unheaded introduction": {
+			"JANE EXAMPLE\nPlatform Engineer\njane@example.com\nI design and run payment platforms for European banks.\nGolang 5 years\nSQL 12 years\nWORK EXPERIENCE\nExample Data Ltd\n",
+			map[string]float64{"Golang": 5, "SQL": 12},
+			nil,
+		},
+	} {
+		checkSkillYears(t, name, tc.text, tc.years, tc.not)
+	}
+}
+
+// A "Technologies" label inside a role is not a skills heading, so the role keeps its description.
+func TestParseKeepsARoleWithATechnologiesLabel(t *testing.T) {
+	p := Parse("JANE EXAMPLE\nPlatform Engineer\nWORK EXPERIENCE\nSenior Engineer Jan 2020 - Present\nTechnologies\nGo, Kafka, PostgreSQL\nOwned the payments ledger and its move to event sourcing\nEDUCATION\nUniversity of Lowmoor\n")
+	if len(p.Experiences) == 0 || !strings.Contains(p.Experiences[0].Description, "Owned the payments ledger") {
+		t.Errorf("the role lost its description: %+v", p.Experiences)
+	}
+}
+
+// checkSkillYears asserts the exact set of skills Parse reads and their years.
+func checkSkillYears(t *testing.T, name, text string, years map[string]float64, not []string) {
+	t.Helper()
+	have := map[string]float64{}
+	for _, s := range Parse(text).Skills {
+		have[s.Name] = s.Years
+	}
+	for skill, want := range years {
+		if got, ok := have[skill]; !ok || got != want {
+			t.Errorf("%s: skill %q years = %v (present %v), want %v; got %v", name, skill, got, ok, want, have)
 		}
-		for skill, years := range tc.years {
-			if got, ok := have[skill]; !ok || got != years {
-				t.Errorf("%s: skill %q years = %v (present %v), want %v; got %v", name, skill, got, ok, years, have)
-			}
+	}
+	for skill, got := range have {
+		if _, ok := years[skill]; !ok {
+			t.Errorf("%s: unexpected skill %q with %v years; got %v", name, skill, got, have)
 		}
-		for skill, years := range have {
-			if _, ok := tc.years[skill]; !ok {
-				t.Errorf("%s: unexpected skill %q with %v years; got %v", name, skill, years, have)
-			}
-		}
-		for _, skill := range tc.not {
-			if _, ok := have[skill]; ok {
-				t.Errorf("%s: %q is not a skill, got %v", name, skill, have)
-			}
+	}
+	for _, skill := range not {
+		if _, ok := have[skill]; ok {
+			t.Errorf("%s: %q is not a skill, got %v", name, skill, have)
 		}
 	}
 }
