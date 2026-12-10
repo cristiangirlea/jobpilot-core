@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/models"
 )
 
@@ -329,6 +330,9 @@ func (r OutboxRefusal) Error() string { return string(r) }
 //   - every required answer drafted by a provider or a template has been
 //     reviewed: an AI draft is approved in the answer bank with the wording the
 //     entry carries, and template wording is never taken as reviewed;
+//   - every answer reused from the bank, required or not, still comes from an
+//     approved bank answer the resolver could reuse for this job, giving the
+//     wording it carries;
 //   - the posting is still open.
 //
 // The checks live here rather than in the handler because they are a safety
@@ -439,10 +443,15 @@ func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models
 }
 
 // answerRefusal is why one answer of an entry for jobID does not stand reviewed
-// now, or "". Required drafts from either AI provider need a matching approved
-// bank answer, read under a share lock; required template wording needs a
-// user-reviewed replacement. Other answers need nothing.
+// now, or "". An answer reused from the bank, required or not, needs its bank
+// answer still approved with the wording it carries; required drafts from
+// either AI provider need a matching approved bank answer; both are read under
+// a share lock. Required template wording needs a user-reviewed replacement.
+// Other answers need nothing.
 func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+	if answer.Source == answers.SourceBank || answer.Source == answers.SourceBankSimilar {
+		return reusedRefusal(ctx, tx, userID, jobID, answer)
+	}
 	if !answer.Required || !answer.NeedsReview {
 		return "", nil
 	}
@@ -450,29 +459,96 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	case "template":
 		return OutboxRefusal(fmt.Sprintf("A required question carries template wording you have not reviewed: %q. Save your own answer to it in the answer bank, then prepare this application again.", answer.Label)), nil
 	case "ai", "ai_backup":
-		var banked, scope, bankJob string
-		var bankApproved bool
-		err := pgx.ErrNoRows // a draft the bank never stored has nothing to approve
-		if answer.EntryID != "" {
-			err = tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,'') FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
-				userID, answer.EntryID).Scan(&banked, &bankApproved, &scope, &bankJob)
-		}
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bankApproved) {
-			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
-		}
+		banked, found, err := lockedBankAnswer(ctx, tx, userID, answer.EntryID)
 		if err != nil {
 			return "", err
 		}
+		if !found || !banked.Approved {
+			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
+		}
 		// Drafts for several jobs can share one bank entry; approving it for
 		// one of them only is no approval for the others.
-		if scope == models.AnswerScopeJob && bankJob != jobID {
-			return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", answer.Label)), nil
+		if refusal, err := reachRefusal(ctx, tx, jobID, banked, answers.SourceBank, answer.Label); err != nil || refusal != "" {
+			return refusal, err
 		}
-		if strings.TrimSpace(banked) != strings.TrimSpace(answer.Answer) {
+		if strings.TrimSpace(banked.Answer) != strings.TrimSpace(answer.Answer) {
 			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
 		}
 	}
 	return "", nil
+}
+
+// reusedRefusal is why an answer reused from the bank no longer stands as the
+// bank answer it was taken from, or "". It is sent whether required or not, so
+// it is checked either way. The wording is compared as the form takes it, the
+// way the resolver fitted it, so a select still matches its option.
+func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+	banked, found, err := lockedBankAnswer(ctx, tx, userID, answer.EntryID)
+	if err != nil {
+		return "", err
+	}
+	if !found || !banked.Approved {
+		return OutboxRefusal(fmt.Sprintf("The saved answer to %q was deleted or is no longer approved in the answer bank. Prepare this application again.", answer.Label)), nil
+	}
+	if refusal, err := reachRefusal(ctx, tx, jobID, banked, answer.Source, answer.Label); err != nil || refusal != "" {
+		return refusal, err
+	}
+	if fitted, ok := answers.Fit(banked.Answer, answer.Options, answer.Type); !ok || !sameSent(fitted, answer.Answer, answer.Type) {
+		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
+	}
+	return "", nil
+}
+
+// lockedBankAnswer reads the user's bank answer id under a share lock; found
+// is false when there is none, or when id is empty.
+func lockedBankAnswer(ctx context.Context, tx pgx.Tx, userID, id string) (models.AnswerEntry, bool, error) {
+	var banked models.AnswerEntry
+	if id == "" {
+		return banked, false, nil
+	}
+	err := tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
+		userID, id).Scan(&banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return banked, false, nil
+	}
+	return banked, err == nil, err
+}
+
+// reachRefusal is why the resolver would no longer give banked to jobID as
+// source, going by its scope, or "". The job's text is read as the resolver
+// read it, so a reuse it allowed for a close stack still counts.
+func reachRefusal(ctx context.Context, tx pgx.Tx, jobID string, banked models.AnswerEntry, source, label string) (OutboxRefusal, error) {
+	if banked.Scope == models.AnswerScopeJob && banked.JobID != jobID {
+		return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", label)), nil
+	}
+	if banked.Scope != models.AnswerScopeRoleFamily {
+		return "", nil
+	}
+	job := models.Job{ID: jobID}
+	if err := tx.QueryRow(ctx, `SELECT title, description FROM jobs WHERE id=$1`, jobID).Scan(&job.Title, &job.Description); err != nil {
+		return "", err
+	}
+	if answers.Reaches(banked, source, job) {
+		return "", nil
+	}
+	return OutboxRefusal(fmt.Sprintf("The saved answer to %q is no longer one the answer bank offers for this job. Check its scope in the answer bank, then prepare this application again.", label)), nil
+}
+
+// sameSent says whether two answers to a question of this kind send the same
+// thing: the same text, or for a multiselect the same options in any order.
+func sameSent(a, b, kind string) bool {
+	if kind != "multiselect" {
+		return strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	chosen := func(answer string) []string {
+		options := strings.Split(answer, ",")
+		for i := range options {
+			options[i] = strings.TrimSpace(options[i])
+		}
+		slices.Sort(options)
+		return options
+	}
+	return slices.Equal(chosen(a), chosen(b))
 }
 
 // AnswerWithdrawnNotice explains why an approved entry went back to review

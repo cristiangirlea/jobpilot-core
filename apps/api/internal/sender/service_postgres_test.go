@@ -2,6 +2,7 @@ package sender
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,7 +47,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 	guarded := newEmployer(t)
 	guarded.page = strings.Replace(formPage, "</form>", `<script src="https://js.hcaptcha.com/1/api.js"></script></form>`, 1)
 
-	approve := func(name, provider string) models.OutboxEntry {
+	approve := func(name, provider string, extra ...models.OutboxAnswer) models.OutboxEntry {
 		t.Helper()
 		job, err := st.CreateDiscoveredJob(ctx, ana.ID, "", "", "", "", "sweep-"+name+"-"+run, models.JobInput{
 			Title: "Backend Engineer", Company: "Sweep Test " + run, Description: "Build services.", ApplyURL: "https://example.test/" + name + "-" + run,
@@ -57,7 +58,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
 			JobID: job.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, ATSProvider: provider,
 			CVDocumentID: cv.ID, CoverLetter: "Dear team,\nI would like to apply.",
-			Form: map[string]any{"board": "fakeco", "job_id": "1"}, Answers: answers(),
+			Form: map[string]any{"board": "fakeco", "job_id": "1"}, Answers: append(answers(), extra...),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -167,6 +168,78 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		}
 		if got := stored(entry.ID); recorded != nil || got.Status != models.OutboxSent || fake.posted() != 1 || len(fake.files) != 0 {
 			t.Fatalf("want one post without a CV and NULL version: version %v, status %s, posts %d, files %v", recorded, got.Status, fake.posted(), fake.files)
+		}
+	})
+
+	// An answer reused from the answer bank is checked again when the entry is
+	// taken, as approval checked it. The changes are made in SQL, so the step
+	// that sends approved entries back to review on a bank change never runs:
+	// the sender's own check is what stops them.
+	t.Run("a reused answer changed after approval is never posted", func(t *testing.T) {
+		elsewhere, err := st.CreateDiscoveredJob(ctx, ana.ID, "", "", "", "", "sweep-elsewhere-"+run, models.JobInput{
+			Title: "Backend Engineer", Company: "Sweep Test " + run, Description: "Build services.", ApplyURL: "https://example.test/elsewhere-" + run,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes := map[string]string{
+			"edited":                  `UPDATE answer_bank SET answer='Something else entirely.' WHERE id=$1`,
+			"withdrawn":               `UPDATE answer_bank SET approved=false WHERE id=$1`,
+			"deleted":                 `DELETE FROM answer_bank WHERE id=$1`,
+			"narrowed to another job": `UPDATE answer_bank SET scope='job', job_id='` + elsewhere.ID + `' WHERE id=$1`,
+			"narrowed to other roles": `UPDATE answer_bank SET scope='role_family', role_family='frontend', technologies='{}' WHERE id=$1`,
+		}
+		for _, source := range []string{"bank", "bank_similar"} {
+			for _, required := range []bool{true, false} {
+				for change, sql := range changes {
+					name := fmt.Sprintf("%s %s, required %v", change, source, required)
+					t.Run(name, func(t *testing.T) {
+						banked, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+							QuestionKey: "motivation", QuestionText: "Why us?", QuestionNormalized: "why us? " + name + " " + run,
+							Answer: "I like building reliable services.", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true,
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						entry := approve("reused-"+strings.ReplaceAll(name, " ", "-"), "greenhouse", models.OutboxAnswer{
+							Field: "question_why", Label: "Why us?", Type: "textarea", Required: required, Answer: banked.Answer, Source: source, EntryID: banked.ID,
+						})
+						if _, err := pool.Exec(ctx, sql, banked.ID); err != nil {
+							t.Fatal(err)
+						}
+						fake := newEmployer(t)
+						fake.page = strings.Replace(formPage, `<textarea name="cover_letter">`, `<textarea name="question_why"></textarea><textarea name="cover_letter">`, 1)
+						sweep(fake)
+						if got := stored(entry.ID); got.Status != models.OutboxFailed || !strings.Contains(got.Error, "Why us?") {
+							t.Fatalf("the entry must come back unsent, naming the answer, got %s: %s", got.Status, got.Error)
+						}
+						if fake.posted() != 0 {
+							t.Fatal("nothing may be posted for an entry whose reused answer changed")
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("an untouched reused answer is posted as approved", func(t *testing.T) {
+		for _, source := range []string{"bank", "bank_similar"} {
+			banked, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+				QuestionKey: "motivation", QuestionText: "Why us?", QuestionNormalized: "why us? untouched " + source + " " + run,
+				Answer: "I like building reliable services.", RoleFamily: "backend", Scope: models.AnswerScopeRoleFamily, Source: "human", Approved: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := approve("reused-untouched-"+source, "greenhouse", models.OutboxAnswer{
+				Field: "question_why", Label: "Why us?", Type: "textarea", Required: true, Answer: banked.Answer, Source: source, EntryID: banked.ID,
+			})
+			fake := newEmployer(t)
+			fake.page = strings.Replace(formPage, `<textarea name="cover_letter">`, `<textarea name="question_why"></textarea><textarea name="cover_letter">`, 1)
+			sweep(fake)
+			if got := stored(entry.ID); got.Status != models.OutboxSent || fake.posted() != 1 || fake.parts["question_why"] != banked.Answer {
+				t.Fatalf("%s: want one post carrying the reused answer, got %s (%s), %d posts, %q", source, got.Status, got.Error, fake.posted(), fake.parts["question_why"])
+			}
 		}
 	})
 
