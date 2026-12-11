@@ -197,7 +197,8 @@ apps/
     lib/api.ts                         authenticated API client
     lib/types.ts                       frontend data types
   mcp/                                 separate Go module
-    main.go                            stdio MCP server entrypoint
+    main.go                            MCP server entrypoint (stdio, or --http)
+    http.go                            Streamable HTTP on loopback, behind a bearer token
     internal/jobpilot/client.go        REST client: bearer token or login
     internal/jobpilot/tools.go         tool set and host instructions
     internal/jobpilot/types.go         wire mirrors and agent-facing summaries
@@ -1067,9 +1068,9 @@ claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Aut
 - The token file holds one token of 32 to 4,096 visible ASCII characters; a trailing line break is allowed. Every request must send `Authorization: Bearer <token>`, or it gets 401. Keep the file readable by your account only. This token only opens the MCP endpoint: it is not the API token, which the server never hands out.
 - A `Host` or `Origin` other than loopback gets 403, so a web page cannot reach the server through a DNS name that points at 127.0.0.1.
 - The configuration (`JOBPILOT_API_URL`, the API token or login, `JOBPILOT_CV_DIR`) comes from the server's own environment, exactly as over stdio; a client's settings do not reach it. Every session acts as the one account whose token the server holds, so run one server per account.
-- Sessions idle for 24 hours end. On an interrupt the server gives open requests five seconds, then closes them.
+- Sessions idle for 24 hours end. On an interrupt or `SIGTERM` the server stops taking connections and gives open requests five seconds to finish, then closes them.
 
-On startup the server reads `GET /api/health`. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the one the server was written against is also a warning, and the one tool where the difference would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly.
+On startup the server reads `GET /api/health`, and reads it again before a contract-dependent call once the last read is five minutes old, since one `--http` server outlives upgrades and rollbacks of the API. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the one the server was written against is also a warning, and the one tool where the difference would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly.
 
 The catalog an agent host downloads at the start of every session is 40,955 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 

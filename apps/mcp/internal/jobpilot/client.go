@@ -97,7 +97,12 @@ type Client struct {
 	mu       sync.Mutex
 	token    string
 	contract int
+	checked  time.Time
 }
+
+// contractTTL is how long a contract read is trusted: one --http server
+// outlives upgrades and rollbacks of the API it serves.
+var contractTTL = 5 * time.Minute
 
 // ConfigError explains why the server cannot call the API and what the user
 // can do about it. It travels back as an ordinary tool error, which is the
@@ -108,7 +113,7 @@ func (e *ConfigError) Error() string {
 	return fmt.Sprintf("the JobPilot MCP server is not configured (%v). "+
 		"To fix it, mint an agent token in the JobPilot checkout with `pwsh -File scripts/agent-token.ps1 -Write`, "+
 		"register it with the claude mcp add command the script prints (or set JOBPILOT_TOKEN, and JOBPILOT_API_URL if the API is not on localhost:8080), "+
-		"then restart the session so the server starts with it", e.Reason)
+		"then restart the MCP server (the session, or the jobpilot-mcp --http process, whose own environment it reads) so it starts with it", e.Reason)
 }
 
 func (e *ConfigError) Unwrap() error { return e.Reason }
@@ -172,8 +177,26 @@ func (c *Client) CheckContract(ctx context.Context) (Health, error) {
 	}
 	c.mu.Lock()
 	c.contract = h.Contract
+	c.checked = time.Now()
 	c.mu.Unlock()
 	return h, nil
+}
+
+// refreshContract reads the contract again once the last read is older than
+// contractTTL. It reports whether a contract is known; a failed re-read keeps
+// the last one.
+func (c *Client) refreshContract(ctx context.Context) bool {
+	c.mu.Lock()
+	known := c.contract != contractUnknown
+	fresh := known && time.Since(c.checked) < contractTTL
+	c.mu.Unlock()
+	if fresh {
+		return true
+	}
+	if _, err := c.CheckContract(ctx); err != nil {
+		return known
+	}
+	return true
 }
 
 // PredatesContract reports whether the API was seen to be older than this
@@ -181,18 +204,20 @@ func (c *Client) CheckContract(ctx context.Context) (Health, error) {
 func (c *Client) PredatesContract() bool { return c.predates(requiredContract) }
 
 // supports reports whether the API is known to meet version. With no
-// successful check yet it checks now, and an API it still cannot check counts
-// as not supporting it.
+// successful check yet, or an old one, it checks now, and an API it has never
+// been able to check counts as not supporting it.
 func (c *Client) supports(ctx context.Context, version int) bool {
-	c.mu.Lock()
-	known := c.contract != contractUnknown
-	c.mu.Unlock()
-	if !known {
-		if _, err := c.CheckContract(ctx); err != nil {
-			return false
-		}
+	if !c.refreshContract(ctx) {
+		return false
 	}
 	return !c.predates(version)
+}
+
+// predatesNow is PredatesContract after re-reading a contract older than
+// contractTTL.
+func (c *Client) predatesNow(ctx context.Context) bool {
+	c.refreshContract(ctx)
+	return c.PredatesContract()
 }
 
 // predates reports whether the API was seen to be older than version.

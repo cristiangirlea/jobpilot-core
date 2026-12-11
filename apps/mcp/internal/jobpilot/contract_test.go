@@ -68,6 +68,50 @@ func TestSupportsChecksUntilTheAPIAnswers(t *testing.T) {
 	}
 }
 
+// One --http server outlives the API it started against: once a read is older
+// than contractTTL the next gate reads the contract again, so an upgrade is
+// seen and a rollback is too, and a failed re-read keeps the last value.
+func TestContractIsReadAgainAfterItsTTL(t *testing.T) {
+	var contract atomic.Int64
+	var down atomic.Bool
+	contract.Store(6)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":"ok","contract":%d}`, contract.Load())
+	}))
+	defer srv.Close()
+	client, err := NewClient(Options{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if !client.supports(ctx, scopesContract) {
+		t.Fatal("contract 6 supports scopes")
+	}
+	contract.Store(0) // rolled back to an API that replaces notes
+	if !client.supports(ctx, scopesContract) || client.predatesNow(ctx) {
+		t.Fatal("within its TTL the last read stands")
+	}
+	old := contractTTL
+	contractTTL = 0
+	t.Cleanup(func() { contractTTL = old })
+	if client.supports(ctx, scopesContract) || !client.predatesNow(ctx) {
+		t.Fatal("after its TTL a rolled-back API must be seen")
+	}
+	contract.Store(7)
+	if !client.supports(ctx, scopesContract) || client.predatesNow(ctx) {
+		t.Fatal("after its TTL an upgraded API must be seen")
+	}
+	down.Store(true)
+	if !client.supports(ctx, scopesContract) {
+		t.Fatal("a failed re-read keeps the last contract")
+	}
+}
+
 // Against an API that replaces notes on every update, a status-only call
 // would erase them, so it is refused with instructions rather than sent.
 func TestStatusOnlyUpdateIsRefusedAgainstAnOldAPI(t *testing.T) {

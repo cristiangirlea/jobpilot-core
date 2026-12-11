@@ -22,7 +22,7 @@ import (
 const httpPath = "/mcp"
 
 // httpSessionIdle ends a session no request has used for this long.
-const httpSessionIdle = 24 * time.Hour
+var httpSessionIdle = 24 * time.Hour
 
 // readHTTPToken takes the file's one line; a trailing line break is allowed, inner space is not.
 func readHTTPToken(path string) (string, error) {
@@ -66,12 +66,13 @@ func listenLoopback(addr string) (net.Listener, error) {
 }
 
 // isLoopbackHost reports whether a host, with or without a port, names this machine's loopback.
+// "localhost" matches as written, as the SDK's own rebinding check does.
 func isLoopbackHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	if strings.EqualFold(host, "localhost") {
+	if host == "localhost" {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)

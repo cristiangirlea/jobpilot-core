@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,7 +132,7 @@ func TestListenLoopback(t *testing.T) {
 
 func TestIsLoopbackHost(t *testing.T) {
 	for host, want := range map[string]bool{
-		"127.0.0.1:8746": true, "localhost": true, "LocalHost:1": true, "[::1]:8746": true, "::1": true, "127.9.9.9": true,
+		"127.0.0.1:8746": true, "localhost": true, "LocalHost:1": false, "[::1]:8746": true, "::1": true, "127.9.9.9": true,
 		"": false, "example.com": false, "localhost.example.com:1": false, "0.0.0.0": false, "192.0.2.1:8746": false, "[fe80::1%25eth0]:1": false,
 	} {
 		if got := isLoopbackHost(host); got != want {
@@ -184,11 +186,11 @@ func connectHTTP(t *testing.T, ctx context.Context, endpoint, token string) (*mc
 	return mcp.NewClient(&mcp.Implementation{Name: "http-test", Version: "0"}, nil).Connect(ctx, transport, nil)
 }
 
-func profileText(t *testing.T, ctx context.Context, cs *mcp.ClientSession) string {
-	t.Helper()
+// profileText returns an error rather than failing the test, so goroutines may call it.
+func profileText(ctx context.Context, cs *mcp.ClientSession) (string, error) {
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_profile"})
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	var text strings.Builder
 	for _, c := range res.Content {
@@ -197,9 +199,23 @@ func profileText(t *testing.T, ctx context.Context, cs *mcp.ClientSession) strin
 		}
 	}
 	if res.IsError {
-		t.Fatalf("get_profile failed: %s", text.String())
+		return "", fmt.Errorf("get_profile failed: %s", text.String())
 	}
-	return text.String()
+	return text.String(), nil
+}
+
+func toolNames(t *testing.T, ctx context.Context, cs *mcp.ClientSession) []string {
+	t.Helper()
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func TestHTTPHandlerServesSessionsAndRefusesStrangers(t *testing.T) {
@@ -235,8 +251,8 @@ func TestHTTPHandlerServesSessionsAndRefusesStrangers(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, cs := range sessions {
 		wg.Go(func() {
-			if text := profileText(t, ctx, cs); !strings.Contains(text, "Test Candidate") {
-				t.Errorf("profile through HTTP: %s", text)
+			if text, err := profileText(ctx, cs); err != nil || !strings.Contains(text, "Test Candidate") {
+				t.Errorf("profile through HTTP: %q, %v", text, err)
 			}
 		})
 	}
@@ -278,6 +294,8 @@ func TestHTTPHandlerServesSessionsAndRefusesStrangers(t *testing.T) {
 		"foreign host":         {func(r *http.Request) { r.Host = "jobpilot.example" }, http.StatusForbidden},
 		"rebinding host":       {func(r *http.Request) { r.Host = "localhost.example:80" }, http.StatusForbidden},
 		"foreign origin":       {func(r *http.Request) { r.Header.Set("Origin", "https://jobpilot.example") }, http.StatusForbidden},
+		"file origin":          {func(r *http.Request) { r.Header.Set("Origin", "file://") }, http.StatusForbidden},
+		"upper-case host":      {func(r *http.Request) { r.Host = "LOCALHOST:8746" }, http.StatusForbidden},
 		"opaque origin":        {func(r *http.Request) { r.Header.Set("Origin", "null") }, http.StatusForbidden},
 		"other path":           {func(r *http.Request) { r.URL.Path = "/api/profile" }, http.StatusNotFound},
 	} {
@@ -287,9 +305,127 @@ func TestHTTPHandlerServesSessionsAndRefusesStrangers(t *testing.T) {
 			t.Errorf("%s: 401 without WWW-Authenticate: Bearer", name)
 		}
 	}
-	// A loopback origin, such as a local inspector, passes the origin check.
-	if res := post(func(r *http.Request) { r.Header.Set("Origin", "http://localhost:6274") }); res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized {
-		t.Errorf("a loopback origin was refused: %d", res.StatusCode)
+	// Loopback hosts and origins, such as a local inspector's, open a session.
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
+	for name, mutate := range map[string]func(*http.Request){
+		"localhost origin": func(r *http.Request) { r.Header.Set("Origin", "http://localhost:6274") },
+		"IPv6 origin":      func(r *http.Request) { r.Header.Set("Origin", "http://[::1]:6274") },
+		"IPv6 host":        func(r *http.Request) { r.Host = "[::1]:8746" },
+	} {
+		res := post(func(r *http.Request) {
+			r.Body = io.NopCloser(strings.NewReader(initialize))
+			r.ContentLength = int64(len(initialize))
+			mutate(r)
+		})
+		if res.StatusCode != http.StatusOK || res.Header.Get("Mcp-Session-Id") == "" {
+			t.Errorf("%s: initialize gave %d", name, res.StatusCode)
+		}
+	}
+}
+
+func TestIdleHTTPSessionsEnd(t *testing.T) {
+	old := httpSessionIdle
+	httpSessionIdle = 300 * time.Millisecond
+	t.Cleanup(func() { httpSessionIdle = old })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpHandler(jobpilot.NewServer(jobpilot.Unconfigured(errors.New("test")), "test", logger), testHTTPToken))
+	defer srv.Close()
+	send := func(body, session string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+httpPath, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+testHTTPToken)
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		if session != "" {
+			req.Header.Set("Mcp-Session-Id", session)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		return res
+	}
+	res := send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`, "")
+	session := res.Header.Get("Mcp-Session-Id")
+	if res.StatusCode != http.StatusOK || session == "" {
+		t.Fatalf("initialize gave %d", res.StatusCode)
+	}
+	if res := send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, session); res.StatusCode >= 300 {
+		t.Fatalf("initialized gave %d", res.StatusCode)
+	}
+	if res := send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, session); res.StatusCode != http.StatusOK {
+		t.Fatalf("a live session gave %d", res.StatusCode)
+	}
+	time.Sleep(time.Second)
+	if res := send(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, session); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("an idle session should have ended (404), got %d", res.StatusCode)
+	}
+}
+
+// A call already running when the server is told to stop gets its answer.
+func TestServeHTTPFinishesARunningCallOnShutdown(t *testing.T) {
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/profile" {
+			http.NotFound(w, r)
+			return
+		}
+		once.Do(func() { close(arrived) })
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"name":"Test Candidate"}`)
+	}))
+	defer api.Close()
+	client, err := jobpilot.NewClient(jobpilot.Options{BaseURL: api.URL, Token: "jpat_api-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := listenLoopback("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(ctx, jobpilot.NewServer(client, "test", logger), ln, testHTTPToken, logger) }()
+	callCtx, callCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer callCancel()
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             "http://" + ln.Addr().String() + httpPath,
+		HTTPClient:           &http.Client{Transport: bearer{token: testHTTPToken, next: http.DefaultTransport}},
+		MaxRetries:           -1,
+		DisableStandaloneSSE: true,
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "http-test", Version: "0"}, nil).Connect(callCtx, transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	answer := make(chan error, 1)
+	go func() {
+		text, err := profileText(callCtx, cs)
+		if err == nil && !strings.Contains(text, "Test Candidate") {
+			err = fmt.Errorf("unexpected profile %q", text)
+		}
+		answer <- err
+	}()
+	<-arrived
+	cancel()
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := <-answer; err != nil {
+		t.Fatalf("the running call should get its answer: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the server should stop cleanly: %v", err)
 	}
 }
 
@@ -345,23 +481,33 @@ func TestBinaryServesOverHTTP(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	ready := regexp.MustCompile(`transport=http url=(http://127\.0\.0\.1:\d+/mcp)`)
 	endpoint := make(chan string, 1)
+	scanned := make(chan []string, 1)
 	go func() {
+		var leaks []string
 		scanner := bufio.NewScanner(stderr)
 		sent := false
 		for scanner.Scan() {
 			line := scanner.Text()
 			if strings.Contains(line, testHTTPToken) || strings.Contains(line, "jpat_api-token") {
-				t.Errorf("a log line exposed a token: %s", line)
+				leaks = append(leaks, line)
 			}
 			if m := ready.FindStringSubmatch(line); m != nil && !sent {
 				endpoint <- m[1]
 				sent = true
 			}
 		}
+		scanned <- leaks
 	}()
+	// Kill, then let the reader finish, and only then Wait, as os/exec requires.
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		if leaks := <-scanned; len(leaks) > 0 {
+			t.Errorf("a log line exposed a token: %s", leaks[0])
+		}
+		_ = cmd.Wait()
+	})
 	var url string
 	select {
 	case url = <-endpoint:
@@ -373,8 +519,20 @@ func TestBinaryServesOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	if text := profileText(t, ctx, cs); !strings.Contains(text, "Test Candidate") {
-		t.Fatalf("profile through the binary: %s", text)
+	if text, err := profileText(ctx, cs); err != nil || !strings.Contains(text, "Test Candidate") {
+		t.Fatalf("profile through the binary: %q, %v", text, err)
+	}
+	// The same catalog as the same binary over stdio, upload_cv included.
+	overHTTP := toolNames(t, ctx, cs)
+	stdio := exec.Command(bin)
+	stdio.Env = cmd.Env
+	ss, err := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: stdio}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	if overStdio := toolNames(t, ctx, ss); !slices.Equal(overHTTP, overStdio) || !slices.Contains(overHTTP, "upload_cv") {
+		t.Fatalf("tools over HTTP %v differ from stdio %v", overHTTP, overStdio)
 	}
 	if len(seen()) == 0 {
 		t.Fatal("the fake API was never called")
