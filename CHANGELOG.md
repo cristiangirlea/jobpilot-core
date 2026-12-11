@@ -8,6 +8,8 @@ deployed commit.
 
 ## [Unreleased]
 
+- Accounts: sign-in with Google is limited per client address (30 starts and 30 returns from Google in 15 minutes), and an account Google creates counts against the sign-up limit per address like one made with the form; past a limit the login page says so (#126)
+- Go: move both modules to Go 1.27.5 and the API to go-jose 4.1.6 and x/net 0.64.0, for the security fixes in those releases; rebuild the images to get them (#125)
 - Outbox: approving an application, and sending it, check again every answer it reuses from the answer bank, required or not, so an answer edited, withdrawn, narrowed to another job or kind of role, or deleted after the application was prepared is never sent; the application goes back to review and asks to be prepared again (#123)
 - Accounts: an admin's invites are created one at a time, so invites created at the same moment can no longer take an admin past fifty open ones (#120)
 - CV: skill years are read only in the skills section and a sidebar, so a headline, a role or a sentence that ends in a length of time ("Backend Engineer 3 years") is no longer stored as a skill; a skills sidebar placed after the main column without a heading, or under a heading the parser does not know, is no longer read for years (#117)
