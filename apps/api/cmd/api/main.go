@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/config"
@@ -124,6 +125,18 @@ func main() {
 		os.Exit(1)
 	}
 	api := &httpapi.Server{Store: dataStore, Discovery: discoveryService, LLM: aiClient, ModelBudget: cfg.LLM.ModelBudget(), ATS: formReader(cfg), Secret: cfg.JWTSecret, TokenTTL: cfg.TokenTTL, FrontendURL: cfg.FrontendURL, Google: google, GoogleSignup: cfg.Google.AllowSignup, Registration: cfg.Registration, AdminEmails: cfg.AdminEmails, ClientIPHeader: cfg.ClientIPHeader, Mailer: mails, UserAgentTokens: cfg.UserAgentTokens, ExtractionModel: cfg.ExtractionModel, ExtractionScoring: cfg.ExtractionScoring}
+	warning, err := api.CheckAdmins(ctx)
+	if errors.Is(err, httpapi.ErrUnsafeSignUp) {
+		slog.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	if err != nil {
+		slog.Error("could not check the admin accounts", "error", err)
+		os.Exit(1)
+	}
+	if warning != "" {
+		slog.Warn(warning)
+	}
 	// Scheduled discovery runs only for admins (#128): it is theirs to automate.
 	discoveryService.MayDiscover = api.IsAdmin
 	go discoveryService.Start(ctx)
