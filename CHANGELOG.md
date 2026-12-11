@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Jobs: Find jobs for my profile runs once per account every 30 seconds, from the web app or an agent; a call sooner is told how long to wait (#128)
 - Accounts: sign-in with Google is limited per client address (30 starts and 30 returns from Google in 15 minutes), and an account Google creates counts against the sign-up limit per address like one made with the form; past a limit the login page says so (#126)
 - Go: move both modules to Go 1.27.5 and the API to go-jose 4.1.6 and x/net 0.64.0, for the security fixes in those releases; rebuild the images to get them (#125)
 - Outbox: approving an application, and sending it, check again every answer it reuses from the answer bank, required or not, so an answer edited, withdrawn, narrowed to another job or kind of role, or deleted after the application was prepared is never sent; the application goes back to review and asks to be prepared again (#123)

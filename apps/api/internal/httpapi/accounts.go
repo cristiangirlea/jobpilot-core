@@ -43,8 +43,8 @@ var (
 )
 
 // authLimits are the rate limits on login and sign-up, per client address
-// and per email. Counted in memory, which is right for one API instance (see
-// package ratelimit).
+// and per email, and on the few other routes that need one. Counted in
+// memory, which is right for one API instance (see package ratelimit).
 type authLimits struct {
 	loginIP, loginEmail, registerIP, registerEmail *ratelimit.Limiter
 	// Password reset requests per address and per email, the three link
@@ -53,6 +53,8 @@ type authLimits struct {
 	// Google sign-ins started and finished per address; an account Google
 	// creates also counts against registerIP.
 	googleStartIP, googleCallbackIP *ratelimit.Limiter
+	// Find jobs for my profile per account: a first pass scores the whole catalog.
+	findUser *ratelimit.Limiter
 }
 
 func newAuthLimits() *authLimits {
@@ -67,6 +69,7 @@ func newAuthLimits() *authLimits {
 		resendUser:       ratelimit.New(3, time.Hour),
 		googleStartIP:    ratelimit.New(30, 15*time.Minute),
 		googleCallbackIP: ratelimit.New(30, 15*time.Minute),
+		findUser:         ratelimit.New(1, 30*time.Second),
 	}
 }
 
