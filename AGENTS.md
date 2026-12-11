@@ -19,7 +19,7 @@ the part you need.
 | Path | Holds |
 |---|---|
 | `apps/api` | Go module `jobpilot/core/api`. `cmd/api` (server), `cmd/seed`, `cmd/extract` (the extraction batch for the admin's PC); `internal/httpapi/server.go` (every route), `store` (SQL, user isolation), `matching`, `discovery`, `generator`, `ats` (employer form readers), `cv`, `answers`, `llm`, `auth` (JWT, `jpat_` agent tokens). |
-| `apps/mcp` | Separate Go module `jobpilot/core/mcp`: stdio MCP server. A client of the REST API only; tools in `internal/jobpilot/tools*.go`. |
+| `apps/mcp` | Separate Go module `jobpilot/core/mcp`: MCP server over stdio, or Streamable HTTP on loopback (`--http`). A client of the REST API only; tools in `internal/jobpilot/tools*.go`. |
 | `apps/web` | Next.js App Router, React, Tailwind. `lib/api.ts` is the client, `lib/types.ts` mirrors `apps/api/internal/models`. |
 | `migrations/` | Numbered SQL files, `migrate.sh` (each file once, advisory lock) and its image. |
 | `scripts/` | PowerShell smoke tests (`smoke.ps1`, `seniority-filter-smoke.ps1`, `discovery-live.ps1`) and `agent-token.ps1`; `infra-bump.sh`, which opens a deploy pull request in a private infra repository (README, "Kubernetes"), tested by `infra-bump-test.sh`; `check-integration.sh`, `/check`'s integration step on a stack of its own; `staging.sh` (`make staging-up REF=...`, `staging-down`), staging on demand, tested by `staging-test.sh`. |

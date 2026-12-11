@@ -18,7 +18,7 @@ const maxCVBytes = 12 << 20
 // is off by default because the server runs with the owner's token on the
 // owner's machine: without a folder, an agent told to by a web page or a job
 // posting could send any file it can name.
-var errCVDirUnset = errors.New("uploading a CV is off: set JOBPILOT_CV_DIR on the MCP server to the folder holding your CV files, restart the session, and pass a file from that folder. Until then, upload the CV in the web app")
+var errCVDirUnset = errors.New("uploading a CV is off: set JOBPILOT_CV_DIR in the MCP server's environment to the folder holding your CV files, restart the server (the session, or the jobpilot-mcp --http process), and pass a file from that folder. Until then, upload the CV in the web app")
 
 // cvFile is a CV read from the allowed folder, ready to send.
 type cvFile struct {
@@ -44,7 +44,7 @@ func readCVFile(dir, name string) (cvFile, error) {
 	// started the server in, and "~" is not expanded, so either would read
 	// from a folder nobody chose.
 	if !filepath.IsAbs(dir) {
-		return cvFile{}, fmt.Errorf("JOBPILOT_CV_DIR must be an absolute path, such as C:\\Users\\you\\CVs or /home/you/cvs, not %q (\"~\" is not expanded); set the full path and restart the session", dir)
+		return cvFile{}, fmt.Errorf("JOBPILOT_CV_DIR must be an absolute path, such as C:\\Users\\you\\CVs or /home/you/cvs, not %q (\"~\" is not expanded); set the full path and restart the server (the session, or the jobpilot-mcp --http process)", dir)
 	}
 	root := filepath.Clean(dir)
 	rel := filepath.Clean(name)
