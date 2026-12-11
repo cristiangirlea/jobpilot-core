@@ -1052,7 +1052,22 @@ Drop `-Write` for a read-only token, and pass `-ExpiresInDays 90` for one that l
 | `JOBPILOT_EMAIL`, `JOBPILOT_PASSWORD` | Fallback when no token is set; the server logs in on first use and once more after a `401`. Prefer an agent token: it is revocable and can be read-only, while a password is not and gives away the account |
 | `JOBPILOT_CV_DIR` | The one folder `upload_cv` may read a CV from, as an absolute path (`~` is not expanded, and a relative path is refused). Unset, the default, turns the tool off. Point it at a folder holding only CV files, never your home folder |
 
-The transport is stdio, so the binary logs to stderr only. Each tool call is logged with its name, duration and whether it failed; arguments are never logged, because they carry profile facts and application text. `make mcp` stamps the build with `git describe`, which `--version` prints.
+The binary logs to stderr only, over either transport. Each tool call is logged with its name, duration and whether it failed; arguments are never logged, because they carry profile facts and application text. `make mcp` stamps the build with `git describe`, which `--version` prints.
+
+### One server for every session (`--http`)
+
+Over stdio every host session starts its own `jobpilot-mcp`. With many sessions open on one machine, `--http` runs a single server that all of them reach over MCP Streamable HTTP:
+
+```bash
+jobpilot-mcp --http 127.0.0.1:8746 --http-token-file /path/to/jobpilot-mcp-http.token
+claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Authorization: Bearer <http token>"
+```
+
+- The address must be loopback (`127.0.0.1`, `::1` or `localhost`); anything else is refused at start, as is a misspelt or unknown argument. `localhost` is bound as `127.0.0.1`.
+- The token file holds one token of 32 to 4,096 visible ASCII characters; a trailing line break is allowed. Every request must send `Authorization: Bearer <token>`, or it gets 401. Keep the file readable by your account only. This token only opens the MCP endpoint: it is not the API token, which the server never hands out.
+- A `Host` or `Origin` other than loopback gets 403, so a web page cannot reach the server through a DNS name that points at 127.0.0.1.
+- The configuration (`JOBPILOT_API_URL`, the API token or login, `JOBPILOT_CV_DIR`) comes from the server's own environment, exactly as over stdio; a client's settings do not reach it. Every session acts as the one account whose token the server holds, so run one server per account.
+- Sessions idle for 24 hours end. On an interrupt the server gives open requests five seconds, then closes them.
 
 On startup the server reads `GET /api/health`. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the one the server was written against is also a warning, and the one tool where the difference would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly.
 

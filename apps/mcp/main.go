@@ -1,6 +1,7 @@
 // Command jobpilot-mcp serves the JobPilot REST API to an MCP host such as
-// Claude Code over stdio. It is a client of a running API; it holds no state
-// and never touches the database directly.
+// Claude Code over stdio, or with --http to every local session from one
+// process over Streamable HTTP on loopback. It is a client of a running API;
+// it holds no state and never touches the database directly.
 //
 // Configuration is environment only:
 //
@@ -14,6 +15,9 @@
 //	JOBPILOT_CV_DIR    the one folder upload_cv may read a CV from, as an
 //	                   absolute path; unset, upload_cv refuses
 //
+// With --http ADDR --http-token-file FILE it listens on a loopback address
+// and answers only requests that send "Authorization: Bearer <token>".
+//
 // stdout carries the protocol, so every log line goes to stderr.
 package main
 
@@ -23,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -37,14 +42,32 @@ var version = "dev"
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
-	for _, arg := range os.Args[1:] {
-		switch arg {
-		case "-h", "--help", "help":
-			usage()
-			return
-		case "--version", "version":
-			fmt.Fprintln(os.Stderr, "jobpilot-mcp", version)
-			return
+	args, err := parseArgs(os.Args[1:])
+	switch {
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "jobpilot-mcp:", err)
+		usage()
+		os.Exit(2)
+	case args.help:
+		usage()
+		return
+	case args.version:
+		fmt.Fprintln(os.Stderr, "jobpilot-mcp", version)
+		return
+	}
+	// The listener and its token are checked before anything else: a server
+	// that cannot listen safely must not start at all.
+	var (
+		listener  net.Listener
+		httpToken string
+	)
+	if args.httpAddr != "" {
+		if httpToken, err = readHTTPToken(args.tokenFile); err == nil {
+			listener, err = listenLoopback(args.httpAddr)
+		}
+		if err != nil {
+			logger.Error("cannot serve over HTTP", "error", err)
+			os.Exit(1)
 		}
 	}
 	token, tokenErr := secret("JOBPILOT_TOKEN", "")
@@ -88,6 +111,14 @@ func main() {
 		contract = fmt.Sprint(health.Contract)
 	}
 	server := jobpilot.NewServer(client, version, logger)
+	if listener != nil {
+		logger.Info("JobPilot MCP server ready", "api", client.BaseURL(), "api_contract", contract, "transport", "http", "url", "http://"+listener.Addr().String()+httpPath)
+		if err = serveHTTP(ctx, server, listener, httpToken, logger); err != nil {
+			logger.Error("server stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	logger.Info("JobPilot MCP server ready", "api", client.BaseURL(), "api_contract", contract, "transport", "stdio")
 	// An interrupt cancels ctx and Run returns its error; that is a clean
 	// shutdown, not a failure.
@@ -98,9 +129,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Usage: jobpilot-mcp
+	fmt.Fprint(os.Stderr, `Usage: jobpilot-mcp [--http HOST:PORT --http-token-file FILE]
 
-Serves JobPilot to an MCP host over stdio. Environment:
+Serves JobPilot to an MCP host over stdio, or with --http to every local
+session from one process over Streamable HTTP at http://HOST:PORT/mcp.
+  --http HOST:PORT        a loopback address (127.0.0.1, ::1 or localhost)
+  --http-token-file FILE  one line of at least 32 visible ASCII characters;
+                          every request must send "Authorization: Bearer" it
+Environment:
   JOBPILOT_API_URL   API origin (default http://localhost:8080)
   JOBPILOT_TOKEN     agent token from Settings (preferred), or a login token
   JOBPILOT_TOKEN_FILE path to a file containing JOBPILOT_TOKEN
@@ -112,7 +148,57 @@ Serves JobPilot to an MCP host over stdio. Environment:
 
 Register with Claude Code:
   claude mcp add jobpilot -e JOBPILOT_TOKEN=<token> -- <path to jobpilot-mcp>
+or, with --http running:
+  claude mcp add --transport http jobpilot http://127.0.0.1:PORT/mcp --header "Authorization: Bearer <http token>"
 `)
+}
+
+type cliArgs struct {
+	help, version       bool
+	httpAddr, tokenFile string
+}
+
+// parseArgs refuses anything it does not know, so a misspelt --http never
+// falls back to stdio unnoticed.
+func parseArgs(argv []string) (cliArgs, error) {
+	var a cliArgs
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "-h", "--help", "help":
+			a.help = true
+			continue
+		case "--version", "version":
+			a.version = true
+			continue
+		case "--http", "--http-token-file":
+		default:
+			return a, fmt.Errorf("unknown argument %q", arg)
+		}
+		if !hasValue {
+			if i+1 >= len(argv) {
+				return a, fmt.Errorf("%s needs a value", name)
+			}
+			i++
+			value = argv[i]
+		}
+		if value == "" {
+			return a, fmt.Errorf("%s needs a value", name)
+		}
+		if name == "--http" {
+			a.httpAddr = value
+		} else {
+			a.tokenFile = value
+		}
+	}
+	if a.httpAddr != "" && a.tokenFile == "" {
+		return a, errors.New("--http needs --http-token-file")
+	}
+	if a.tokenFile != "" && a.httpAddr == "" {
+		return a, errors.New("--http-token-file is used only with --http")
+	}
+	return a, nil
 }
 
 func env(key, fallback string) string {
