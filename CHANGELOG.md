@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- MCP: `jobpilot-mcp --http 127.0.0.1:PORT --http-token-file FILE` serves every local session from one process over Streamable HTTP, on a loopback address only and behind a bearer token read from a file; the server reads the API's contract again every five minutes, so a long-running one notices an API upgrade or rollback (#131)
 - Jobs: Find jobs for my profile runs once per account every 30 seconds, from the web app or an agent; a call sooner is told how long to wait (#128)
 - Accounts: sign-in with Google is limited per client address (30 starts and 30 returns from Google in 15 minutes), and an account Google creates counts against the sign-up limit per address like one made with the form; past a limit the login page says so (#126)
 - Go: move both modules to Go 1.27.5 and the API to go-jose 4.1.6 and x/net 0.64.0, for the security fixes in those releases; rebuild the images to get them (#125)
