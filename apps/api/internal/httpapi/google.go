@@ -8,6 +8,7 @@ import (
 	"net/url"
 
 	"jobpilot/core/api/internal/auth"
+	"jobpilot/core/api/internal/ratelimit"
 	"jobpilot/core/api/internal/store"
 )
 
@@ -19,6 +20,9 @@ func (s *Server) authProviders(w http.ResponseWriter, r *http.Request) {
 func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 	if s.Google == nil {
 		problem(w, 404, "Sign-in with Google is not enabled.")
+		return
+	}
+	if s.googleLimited(w, r, s.limits.googleStartIP) {
 		return
 	}
 	s.Google.Start(w, r)
@@ -34,6 +38,10 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "Sign-in with Google is not enabled.")
 		return
 	}
+	// Counted before the code is exchanged with Google.
+	if s.googleLimited(w, r, s.limits.googleCallbackIP) {
+		return
+	}
 	id, link, err := s.Google.Callback(w, r)
 	if err != nil {
 		slog.Warn("google sign-in refused", "error", err)
@@ -44,7 +52,14 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 	if link {
 		grant.Identity = id
 	} else {
-		u, err := s.Store.SignInWithIdentity(r.Context(), id.Provider, id.Subject, id.Email, s.googleMayCreate(r.Context()))
+		u, err := s.Store.SignInWithIdentity(r.Context(), id.Provider, id.Subject, id.Email, false)
+		// Only a sign-in that would create an account counts as a sign-up.
+		if errors.Is(err, store.ErrNoAccount) && s.googleMayCreate(r.Context()) {
+			if s.googleLimited(w, r, s.limits.registerIP) {
+				return
+			}
+			u, err = s.Store.SignInWithIdentity(r.Context(), id.Provider, id.Subject, id.Email, true)
+		}
 		switch {
 		case errors.Is(err, store.ErrNoAccount):
 			s.toFrontend(w, r, "/login", url.Values{"error": {"google_no_account"}})
@@ -82,6 +97,17 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 // person signs up with the code and links Google afterwards.
 func (s *Server) googleMayCreate(ctx context.Context) bool {
 	return s.GoogleSignup && s.checkSignUp(ctx, "") == nil
+}
+
+// googleLimited sends the browser back to the login page when its address
+// has used up l, and reports whether it did. These routes are page loads, so
+// a 429 would leave the user on a bare error.
+func (s *Server) googleLimited(w http.ResponseWriter, r *http.Request, l *ratelimit.Limiter) bool {
+	if ok, _ := l.Allow(s.clientIP(r)); ok {
+		return false
+	}
+	s.toFrontend(w, r, "/login", url.Values{"error": {"google_rate_limited"}})
+	return true
 }
 
 func (s *Server) toFrontend(w http.ResponseWriter, r *http.Request, path string, q url.Values) {
