@@ -325,7 +325,7 @@ func TestHTTPHandlerServesSessionsAndRefusesStrangers(t *testing.T) {
 
 func TestIdleHTTPSessionsEnd(t *testing.T) {
 	old := httpSessionIdle
-	httpSessionIdle = 300 * time.Millisecond
+	httpSessionIdle = 2 * time.Second
 	t.Cleanup(func() { httpSessionIdle = old })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(httpHandler(jobpilot.NewServer(jobpilot.Unconfigured(errors.New("test")), "test", logger), testHTTPToken))
@@ -362,7 +362,8 @@ func TestIdleHTTPSessionsEnd(t *testing.T) {
 	if res := send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, session); res.StatusCode != http.StatusOK {
 		t.Fatalf("a live session gave %d", res.StatusCode)
 	}
-	time.Sleep(time.Second)
+	// Generous both ways: a loaded runner under -race must not end the live session early.
+	time.Sleep(5 * time.Second)
 	if res := send(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, session); res.StatusCode != http.StatusNotFound {
 		t.Fatalf("an idle session should have ended (404), got %d", res.StatusCode)
 	}
