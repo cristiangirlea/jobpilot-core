@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/auth"
+	"jobpilot/core/api/internal/config"
 	"jobpilot/core/api/internal/llm"
 )
 
@@ -167,4 +169,46 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]any{"admin": ok, "roles": s.rolesOn(), "agent_tokens": policy,
 		"email": u.Email, "email_verified": u.EmailVerified, "verification_required": s.verificationRequired()})
+}
+
+// ErrUnsafeSignUp is CheckAdmins' refusal, as opposed to a failed lookup.
+var ErrUnsafeSignUp = errors.New("unsafe sign-up configuration")
+
+// CheckAdmins runs at startup. While nothing is verified, an ADMIN_EMAILS
+// address no account has yet goes to whoever registers it first: refused
+// while anyone may sign up, a warning while an invite is needed. Open sign-up
+// without ADMIN_EMAILS, where every account has full access, also warns.
+// Accounts are never deleted and their email never changes, so what holds at
+// startup holds for the whole run.
+func (s *Server) CheckAdmins(ctx context.Context) (warning string, err error) {
+	mode := s.registrationMode()
+	if mode == config.RegistrationClosed {
+		return "", nil
+	}
+	if !s.rolesOn() {
+		if mode == config.RegistrationOpen {
+			return "REGISTRATION=open without ADMIN_EMAILS: every account that signs up has full access, including discovery, the AI provider and agent tokens. Name your account in ADMIN_EMAILS and set REGISTRATION=invite before others can reach this server.", nil
+		}
+		return "", nil
+	}
+	if s.verificationRequired() {
+		return "", nil
+	}
+	free := 0
+	for _, email := range s.AdminEmails {
+		taken, err := s.Store.EmailTaken(ctx, email)
+		if err != nil {
+			return "", fmt.Errorf("check the ADMIN_EMAILS accounts: %w", err)
+		}
+		if !taken {
+			free++
+		}
+	}
+	if free == 0 {
+		return "", nil
+	}
+	if mode == config.RegistrationOpen {
+		return "", fmt.Errorf("%w: REGISTRATION=open, the server sends no email, and an address in ADMIN_EMAILS has no account yet (%d of %d): whoever signs up with it first would become an admin. Start without that address in ADMIN_EMAILS, sign its account up, then name it again; or set SMTP_HOST so admin addresses must be verified", ErrUnsafeSignUp, free, len(s.AdminEmails))
+	}
+	return fmt.Sprintf("the server sends no email and an address in ADMIN_EMAILS has no account yet (%d of %d): anyone given an invite could sign up with it and become an admin. Give that person an invite first and name the address once their account exists, or set SMTP_HOST so admin addresses must be verified.", free, len(s.AdminEmails)), nil
 }

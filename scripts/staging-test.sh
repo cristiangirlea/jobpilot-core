@@ -67,11 +67,22 @@ st="$(git rev-parse --path-format=absolute --git-common-dir)/jobpilot-staging"
 clean="+ env -i STAGING_WEB_PORT=13000 STAGING_API_PORT=18081 <docker's own variables>"
 compose="$clean docker compose -p jobpilot-staging --project-directory $st/src -f $st/src/docker-compose.yml -f $root/deploy/staging/compose.override.yml"
 
-env OUTBOX_SENDER_ENABLED=true SMTP_HOST=smtp.example.com STAGING_DRY_RUN=1 sh scripts/staging.sh up master > "$work/master.out" 2>&1 || fail "up master: $(head -c 300 "$work/master.out")"
+env OUTBOX_SENDER_ENABLED=true SMTP_HOST=smtp.example.com STAGING_ADMIN_EMAILS=hostile@example.com STAGING_DRY_RUN=1 sh scripts/staging.sh up master > "$work/master.out" 2>&1 || fail "up master: $(head -c 300 "$work/master.out")"
 has "master: checks out origin/master" "$work/master.out" "+ git -C $root worktree add -q --detach $st/src $master"
 has "master: builds and starts the staging project in a stripped environment" "$work/master.out" "$compose up -d --build --wait"
 has "master: seeds the sample profile" "$work/master.out" "$compose run --rm --no-deps --entrypoint /app/seed api"
 has "master: creates the staging user, login kept in a file" "$work/master.out" "+ create staging@jobpilot.test through POST /api/auth/register, login in $st/login.txt"
+admin_compose="+ env -i STAGING_WEB_PORT=13000 STAGING_API_PORT=18081 STAGING_ADMIN_EMAILS=staging@jobpilot.test <docker's own variables> docker compose -p jobpilot-staging --project-directory $st/src -f $st/src/docker-compose.yml -f $root/deploy/staging/compose.override.yml"
+has "master: names the staging user admin and recreates the API" "$work/master.out" "$admin_compose up -d --no-build --wait api"
+created=$(grep -n "+ create staging@jobpilot.test" "$work/master.out" | cut -d: -f1)
+named=$(grep -nF -- "$admin_compose up -d --no-build --wait api" "$work/master.out" | cut -d: -f1)
+started=$(grep -nF -- "$compose up -d --build --wait" "$work/master.out" | cut -d: -f1)
+if [ -n "$created" ] && [ -n "$named" ] && [ -n "$started" ] && [ "$started" -lt "$created" ] && [ "$created" -lt "$named" ]; then
+  pass "master: starts without an admin, registers the user, then names it admin"
+else
+  fail "master: start, register and admin out of order (lines $started, $created, $named)"
+fi
+lacks "master: the shell's staging admin does not reach compose" "$work/master.out" "hostile@example.com"
 lacks "master: the shell's outbox setting does not reach compose" "$work/master.out" "OUTBOX_SENDER_ENABLED"
 lacks "master: the shell's SMTP host does not reach compose" "$work/master.out" "smtp.example.com"
 
@@ -144,7 +155,7 @@ if docker compose version > /dev/null 2>&1; then
     has "rendered: no backup AI provider" "$work/config.yml" "LLM_BACKUP_PROVIDER: none"
     has "rendered: sign-up is open" "$work/config.yml" "REGISTRATION: open"
     has "rendered: the staging JWT secret" "$work/config.yml" "JWT_SECRET: staging-only-not-a-secret"
-    has "rendered: only the staging admin" "$work/config.yml" "ADMIN_EMAILS: staging@jobpilot.test"
+    has "rendered: no admin until staging.sh names one" "$work/config.yml" 'ADMIN_EMAILS: ""'
     lacks "rendered: the shell's SMTP host is ignored" "$work/config.yml" "smtp.example.com"
     lacks "rendered: the shell's Google client is ignored" "$work/config.yml" "hostile-google"
     lacks "rendered: the shell's JWT secret is ignored" "$work/config.yml" "hostile-secret"
