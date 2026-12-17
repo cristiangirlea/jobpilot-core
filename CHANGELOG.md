@@ -8,6 +8,17 @@ deployed commit.
 
 ## [Unreleased]
 
+- Link check: a posting is closed on the same evidence in the background check and when an application is prepared: 404, 410, Greenhouse sending it back to its board with an error, or Personio sending its career site to Personio's home page; a redirect to any other site closes nothing (#142)
+- Technologies: a posting with many unclosed markup tags is read in one pass, however long it is (#141)
+- Answers: approving a draft without changing it keeps where its wording came from, so an AI draft still reads as one; changing the wording makes it yours; and saving an answer as approved or not approved stores what you asked for (#140)
+- Outbox: on a server that sends email, approving an application and sending it need a verified email address; an application approved before that is handed back with the reason and can be prepared again (#143)
+- CV: an upload from the MCP server never takes back the approval of a CV that is already stored and approved; it is refused with a message; update the API and the MCP server together (#139)
+- Matches: an excluded company, or an employer added to the profile, is refused from the moment it is saved, also when scoring the matches again fails (#138)
+- Discovery: a run scores each job by your profile, exclusions and filter as they are at that moment, so a change made during the run counts for the rest of it (#137)
+- Outbox: approving an application approves the version the page showed; if it was prepared again since, the approval is refused and the page shows the new content; the web app and the API must be deployed together, and the database needs migration 037 (#136)
+- Outbox: an application being sent is checked once more just before it goes to the employer, so a CV or an answer withdrawn in the meantime stops it and returns it to review (#135)
+- Profile: the setup page opens right after sign-up, also for an account that has saved nothing yet (#134)
+- Accounts: a server that sends no email refuses to start while sign-up is open and an address in `ADMIN_EMAILS` has no account yet, since whoever signed up with it first would become an admin; it warns when sign-up needs an invite instead, and when sign-up is open and no admin is named (#132)
 - MCP: `jobpilot-mcp --http 127.0.0.1:PORT --http-token-file FILE` serves every local session from one process over Streamable HTTP, on a loopback address only and behind a bearer token read from a file; the server reads the API's contract again every five minutes, so a long-running one notices an API upgrade or rollback (#131)
 - Jobs: Find jobs for my profile runs once per account every 30 seconds, from the web app or an agent; a call sooner is told how long to wait (#128)
 - Accounts: sign-in with Google is limited per client address (30 starts and 30 returns from Google in 15 minutes), and an account Google creates counts against the sign-up limit per address like one made with the form; past a limit the login page says so (#126)
