@@ -15,7 +15,7 @@ import (
 	"jobpilot/core/api/internal/models"
 )
 
-const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at`
+const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at,version`
 
 // outboxSelect reads entries with the CV each one carries, in one join. The
 // join is scoped to the entry's user, so a CV id that is not theirs never
@@ -44,7 +44,7 @@ func scanOutboxRow(row pgx.Row, withCV bool) (models.OutboxEntry, error) {
 	dest := []any{&entry.ID, &entry.JobID, &application, &entry.Status, &entry.Channel, &entry.ATSProvider,
 		&cvDocument, &entry.CVDecision, &entry.CoverLetter, &entry.CoverLetterSource,
 		&form, &answers, &entry.Blockers, &entry.Notices, &entry.NeedsReview, &entry.Error,
-		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt}
+		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt, &entry.Version}
 	var cv cvSummary
 	if withCV {
 		dest = append(dest, cv.dest()...)
@@ -234,7 +234,7 @@ func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models
 			cv_decision=EXCLUDED.cv_decision, cover_letter=EXCLUDED.cover_letter,
 			cover_letter_source=EXCLUDED.cover_letter_source, form=EXCLUDED.form,
 			answers=EXCLUDED.answers, blockers=EXCLUDED.blockers, notices=EXCLUDED.notices, needs_review=EXCLUDED.needs_review,
-			error='', approved_at=NULL, updated_at=now()
+			error='', approved_at=NULL, version=application_outbox.version+1, updated_at=now()
 		WHERE application_outbox.status NOT IN ('sent','sending')
 		RETURNING `+outboxColumns,
 		userID, entry.JobID, application, entry.Status, entry.Channel, entry.ATSProvider,
@@ -313,6 +313,10 @@ func (s *Store) OutboxEntryForJob(ctx context.Context, userID, jobID string) (mo
 	return scanOutbox(s.DB.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND job_id=$2`, userID, jobID))
 }
 
+// ErrOutboxChanged refuses the approval of an entry prepared again since the
+// version it names was shown.
+var ErrOutboxChanged = errors.New("This application was prepared again since you opened it, so this did not approve it. Check it as it is now.")
+
 // OutboxRefusal is why an entry cannot be approved or cancelled as asked: the
 // user's to fix, not a server fault, so the API answers 409 with it.
 type OutboxRefusal string
@@ -344,7 +348,10 @@ func (r OutboxRefusal) Error() string { return string(r) }
 // locked: SetCVApproval locks the CV before the entries, the other way round,
 // and it already carries a withdrawal into the entry (syncCVBlocker waits for
 // this lock, then moves an approved entry back to needs_review).
-func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string) (models.OutboxEntry, error) {
+//
+// version is the one the caller was shown. An entry prepared again since then
+// is refused, also when it was approved meanwhile: consent covers what was read.
+func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, version int64) (models.OutboxEntry, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -353,6 +360,12 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string) (mode
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id))
 	if err != nil {
 		return models.OutboxEntry{}, err
+	}
+	switch entry.Status {
+	case models.OutboxApproved, models.OutboxReady, models.OutboxNeedsReview:
+		if entry.Version != version {
+			return models.OutboxEntry{}, ErrOutboxChanged
+		}
 	}
 	switch entry.Status {
 	case models.OutboxApproved:

@@ -132,7 +132,7 @@ if ($entry.blockers.Count -lt 1) { throw "Compose should record at least one blo
 if (-not $entry.cover_letter) { throw "Compose should produce a cover letter without an AI provider" }
 $outboxList = Send-JobPilotRequest GET "/outbox"
 if (@($outboxList | Where-Object { $_.id -eq $entry.id }).Count -lt 1) { throw "Composed entry is missing from the outbox" }
-Assert-Conflict { Send-JobPilotRequest POST "/outbox/$($entry.id)/approve" } "Outbox approval with blockers"
+Assert-Conflict { Send-JobPilotRequest POST "/outbox/$($entry.id)/approve" @{ version = $entry.version } } "Outbox approval with blockers"
 
 # Rebuilding an entry must succeed rather than fail on the guard that keeps a
 # sent application immutable, and deleting something that is not there is a
@@ -186,7 +186,7 @@ $agentDocs = Send-JobPilotRequest POST "/jobs/$($accepted.job.id)/generate"
 if (-not $agentDocs.cover_letter) { throw "A write token should be able to generate documents" }
 Assert-Forbidden { Send-JobPilotRequest POST "/tokens" @{ name = "Nope"; scopes = @("read") } } "An agent token minting a token"
 # Approving an application is the user's consent to send it: no agent token gives it.
-Assert-Forbidden { Send-JobPilotRequest POST "/outbox/$($entry.id)/approve" } "A write token approving an application"
+Assert-Forbidden { Send-JobPilotRequest POST "/outbox/$($entry.id)/approve" @{ version = $entry.version } } "A write token approving an application"
 
 $script:Headers = $sessionHeaders
 $tokens = Send-JobPilotRequest GET "/tokens"
