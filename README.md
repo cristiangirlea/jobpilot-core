@@ -582,7 +582,7 @@ Each answer has a **scope**, chosen when it is saved or approved (web, MCP `save
 
 Safety rules:
 
-- A generated answer is stored **unapproved** and is never served until the user approves it.
+- A generated answer is stored **unapproved** and is never served until the user approves it. Approving it unchanged keeps its source, so it still reads as drafted by AI; only new wording makes the user its author. Saving wording that is already stored, approved or not, sets the approval that save asks for (contract 34); a draft generated again leaves the approval as it was.
 - An approval of an application covers its required drafted answers, and every answer it reuses from the bank, as the bank held them then: editing, withdrawing, narrowing or deleting the bank answer behind one sends the approved applications carrying it back to review, and the sender checks them again before anything goes.
 - A question with no supporting fact is left unanswered rather than guessed. Consent and data-policy questions are always left to a human.
 - The rejected-job application lock applies here too: resolving answers for a rejected job returns `409`.

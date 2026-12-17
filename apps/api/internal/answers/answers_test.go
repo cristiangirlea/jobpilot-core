@@ -172,7 +172,7 @@ func (f *fakeBank) CandidateAnswers(_ context.Context, _, questionKey, _, _ stri
 	return out, nil
 }
 
-func (f *fakeBank) SaveAnswer(_ context.Context, _ string, entry models.AnswerEntry) (models.AnswerEntry, error) {
+func (f *fakeBank) SaveDraftAnswer(_ context.Context, _ string, entry models.AnswerEntry) (models.AnswerEntry, error) {
 	entry.ID = "saved"
 	f.saved = append(f.saved, entry)
 	return entry, nil

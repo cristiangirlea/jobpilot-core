@@ -154,7 +154,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		entry := approved(t, "overwritten", carrying("Why this team?", answer, true))
 		over := answer
 		over.Answer, over.Approved = "A newer draft nobody has read.", false
-		if _, err := st.SaveAnswer(ctx, ana.ID, over); err != nil {
+		if _, err := st.SaveDraftAnswer(ctx, ana.ID, over); err != nil {
 			t.Fatal(err)
 		}
 		backInReview(t, "an answer overwritten by a draft", entry.ID)

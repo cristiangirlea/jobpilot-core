@@ -36,7 +36,7 @@ const similarityFloor = 0.34
 type Bank interface {
 	FindAnswer(ctx context.Context, userID, normalized, roleFamily, jobID string) (models.AnswerEntry, bool, error)
 	CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error)
-	SaveAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error)
+	SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error)
 	TouchAnswer(ctx context.Context, userID, id string) error
 }
 
@@ -193,7 +193,7 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 					Answer: answer, RoleFamily: family, JobID: subject.Job.ID, Technologies: signature,
 					Source: source, Approved: false,
 				}
-				if saved, saveErr := s.Bank.SaveAnswer(ctx, userID, entry); saveErr == nil {
+				if saved, saveErr := s.Bank.SaveDraftAnswer(ctx, userID, entry); saveErr == nil {
 					resolution.EntryID = saved.ID
 				}
 			}
