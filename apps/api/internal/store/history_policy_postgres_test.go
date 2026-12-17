@@ -220,7 +220,7 @@ func TestApplicationHistoryPolicyPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='approved',approved_at=now()-interval '1 minute' WHERE id=$1`, queued.ID); err != nil {
 			t.Fatal(err)
 		}
-		claim, ok, err := s.ClaimOutboxEntry(ctx, 0, u)
+		claim, ok, err := s.ClaimOutboxEntry(ctx, 0, false, u)
 		if err != nil || !ok || claim.Refused != ErrApplicationBlocked.Error() || claim.Entry.Status != models.OutboxFailed {
 			t.Fatalf("claim = %+v, %v, %v", claim, ok, err)
 		}

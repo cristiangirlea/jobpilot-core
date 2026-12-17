@@ -83,7 +83,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 	}
 	claim := func(delay time.Duration) (OutboxClaim, bool) {
 		t.Helper()
-		got, ok, err := st.ClaimOutboxEntry(ctx, delay, ana.ID)
+		got, ok, err := st.ClaimOutboxEntry(ctx, delay, false, ana.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +226,11 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
-		got, ok := claim(0)
+		// Ana's address is not verified either; that it may have arrived counts first.
+		got, ok, err := st.ClaimOutboxEntry(ctx, 0, true, ana.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !ok || got.Refused != SendAttemptedBefore || got.Entry.Status != models.OutboxFailed {
 			t.Fatalf("a posted entry approved again must be refused, got %+v", got)
 		}
@@ -300,7 +304,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=now()-interval '30 years' WHERE id=$1`, entry.ID); err != nil {
 			t.Fatal(err)
 		}
-		got, ok, err := st.ClaimOutboxEntry(ctx, 20*365*24*time.Hour, "")
+		got, ok, err := st.ClaimOutboxEntry(ctx, 20*365*24*time.Hour, false, "")
 		if err != nil || !ok || got.Entry.ID != entry.ID || got.UserID != ana.ID || got.Entry.Status != models.OutboxSending {
 			t.Fatalf("the claim for every user should take Ana's due entry, got %+v (ok %v, %v)", got, ok, err)
 		}

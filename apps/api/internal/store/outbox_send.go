@@ -15,6 +15,7 @@ const (
 	SendInterrupted     = "Sending was interrupted before anything reached the employer. Prepare the application again to send it, or apply on the employer's site."
 	SendOutcomeUnknown  = "Sending was interrupted while the application was on its way to the employer, so it may have arrived. Check with them before applying again; JobPilot will not send it a second time."
 	SendAttemptedBefore = "An earlier send of this application may have reached the employer, so JobPilot will not send it again. Check with them, and apply on their site if it did not arrive."
+	SendUnverified      = "Your email address is not verified, so nothing was sent. Open the link we sent you, or send a new one from Settings, then prepare the application again."
 )
 
 // ErrOutboxSending is returned when an entry is rebuilt while it is being sent.
@@ -36,9 +37,11 @@ type OutboxClaim struct {
 // first, as approving checked it: the CV, the reviewed answers, the posting,
 // and the user's rules for the job may all have changed since. An entry that
 // fails those checks, or that was posted once before, is marked failed instead.
+// With verifiedOnly, an entry of an account whose email is not verified is
+// refused too: it may have been approved before the server sent email.
 // ok is false when nothing is due. onlyUser limits the claim to one user's
 // entries, so a test never takes another's; the sender passes "".
-func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyUser string) (OutboxClaim, bool, error) {
+func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verifiedOnly bool, onlyUser string) (OutboxClaim, bool, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return OutboxClaim{}, false, err
@@ -47,10 +50,12 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyU
 
 	var claim OutboxClaim
 	var id string
-	var attempted bool
-	err = tx.QueryRow(ctx, `SELECT id, user_id, submit_attempted_at IS NOT NULL FROM application_outbox
+	var attempted, verified bool
+	err = tx.QueryRow(ctx, `SELECT id, user_id, submit_attempted_at IS NOT NULL,
+			EXISTS(SELECT 1 FROM users u WHERE u.id=user_id AND u.email_verified_at IS NOT NULL)
+		FROM application_outbox
 		WHERE status='approved' AND approved_at <= now() - make_interval(secs => $1) AND ($2='' OR user_id::text=$2)
-		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser).Scan(&id, &claim.UserID, &attempted)
+		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser).Scan(&id, &claim.UserID, &attempted, &verified)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxClaim{}, false, nil
 	}
@@ -65,6 +70,8 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyU
 	refusal := OutboxRefusal("")
 	if attempted {
 		refusal = SendAttemptedBefore
+	} else if verifiedOnly && !verified {
+		refusal = SendUnverified
 	}
 	if refusal == "" {
 		var rejected bool

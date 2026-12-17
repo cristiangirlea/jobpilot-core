@@ -164,6 +164,7 @@ func TestEmailVerificationAgainstPostgres(t *testing.T) {
 		{"POST", "/api/jobs/00000000-0000-0000-0000-000000000000/generate", `{}`},
 		{"POST", "/api/jobs/00000000-0000-0000-0000-000000000000/compose", `{}`},
 		{"POST", "/api/jobs/00000000-0000-0000-0000-000000000000/cv", `{}`},
+		{"POST", "/api/outbox/00000000-0000-0000-0000-000000000000/approve", ``},
 		{"POST", "/api/jobs/00000000-0000-0000-0000-000000000000/answers", `{"questions":[{"text":"Cover letter"}]}`},
 		// Someone who registered another person's address must not attach a
 		// Google login that would survive the owner's password reset.

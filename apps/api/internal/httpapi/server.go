@@ -123,6 +123,9 @@ import (
 //	   sent to the login page with error=google_rate_limited.
 //	26: POST /api/jobs/find runs once per account in 30 seconds; a call
 //	   inside that window scores nothing and answers 429 with Retry-After.
+//	33: while the server sends email, POST /api/outbox/{id}/approve answers
+//	   403 for an account whose address is not verified, and the sender marks
+//	   such an account's approved entries failed instead of sending them.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -132,7 +135,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 26
+const Contract = 33
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -286,7 +289,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/jobs/{id}/compose", w(s.requireVerified(s.compose)))
 	m.Handle("GET /api/outbox", p(s.listOutbox))
 	m.Handle("GET /api/outbox/{id}", p(s.getOutboxEntry))
-	m.Handle("POST /api/outbox/{id}/approve", consent(s.approveOutboxEntry))
+	m.Handle("POST /api/outbox/{id}/approve", consent(s.requireVerified(s.approveOutboxEntry)))
 	m.Handle("POST /api/outbox/{id}/cancel", w(s.cancelOutboxEntry))
 	m.Handle("POST /api/profile/repairs", w(s.proposeProfileRepair))
 	m.Handle("GET /api/profile/repairs", p(s.listProfileRepairs))

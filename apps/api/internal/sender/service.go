@@ -31,7 +31,10 @@ type Service struct {
 	Store      *store.Store
 	Greenhouse *Greenhouse
 	Delay      time.Duration
-	kick       chan struct{}
+	// VerifiedOnly refuses to send for accounts whose email is not verified;
+	// set it while the server sends email.
+	VerifiedOnly bool
+	kick         chan struct{}
 	// onlyUser keeps a test's sweeps to its own user's entries.
 	onlyUser string
 }
@@ -78,7 +81,7 @@ func (s *Service) Sweep(ctx context.Context) {
 		slog.Warn("wrote off interrupted sends", "count", failed)
 	}
 	for i := 0; i < sweepBatch; i++ {
-		claim, ok, err := s.Store.ClaimOutboxEntry(ctx, s.Delay, s.onlyUser)
+		claim, ok, err := s.Store.ClaimOutboxEntry(ctx, s.Delay, s.VerifiedOnly, s.onlyUser)
 		if err != nil {
 			slog.Error("take an approved application for sending", "error", err)
 			return

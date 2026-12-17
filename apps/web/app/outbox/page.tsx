@@ -154,7 +154,7 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onApplied}:{entry:OutboxEn
     </div>}
 
     {entry.status==="failed"&&<div className="rounded-xl bg-red-50 px-4 py-3">
-      <p className="text-sm font-semibold text-red-900">Back with you: finish this one on the employer's site</p>
+      <p className="text-sm font-semibold text-red-900">Back with you: JobPilot has stopped sending this one</p>
       {entry.error&&<p className="mt-1 text-sm text-red-800">{entry.error}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {form&&<a className="btn-primary !py-2" href={form} target="_blank" rel="noopener noreferrer">Open the employer's form</a>}
