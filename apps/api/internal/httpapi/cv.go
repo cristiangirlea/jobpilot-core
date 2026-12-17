@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -18,6 +20,9 @@ import (
 	"jobpilot/core/api/internal/store"
 )
 
+// keepApprovedField carries a file that must not replace an approved CV.
+const keepApprovedField = "file_unless_approved"
+
 // uploadCV accepts a CV file, extracts and parses it, and stores it unapproved.
 //
 // Parsing never writes to the profile: the response is a proposal the user
@@ -29,9 +34,23 @@ func (s *Server) uploadCV(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "Upload a CV file as multipart form data under the field name \"file\".")
 		return
 	}
-	file, header, err := r.FormFile("file")
+	// The caller who wants an approval kept names the file differently, so an
+	// API that does not know the rule finds no file and stores nothing. A part
+	// without a filename is parsed as a value; it names the field all the same.
+	sent := func(field string) bool {
+		return len(r.MultipartForm.File[field])+len(r.MultipartForm.Value[field]) > 0
+	}
+	field, keepApproved := "file", sent(keepApprovedField)
+	if keepApproved {
+		if sent("file") {
+			problem(w, 400, "Upload one file, as \"file\" or as \""+keepApprovedField+"\".")
+			return
+		}
+		field = keepApprovedField
+	}
+	file, header, err := r.FormFile(field)
 	if err != nil {
-		problem(w, 400, "No file was uploaded under the field name \"file\".")
+		problem(w, 400, "No file was uploaded under the field name \""+field+"\".")
 		return
 	}
 	defer file.Close()
@@ -76,7 +95,17 @@ func (s *Server) uploadCV(w http.ResponseWriter, r *http.Request) {
 	}
 	document.Fingerprint = hex.EncodeToString(sum[:])
 
-	saved, err := s.Store.SaveCV(r.Context(), auth.UserID(r.Context()), document, data)
+	save := s.Store.SaveCV
+	if keepApproved {
+		save = s.Store.SaveCVUnlessApproved
+	}
+	saved, err := save(r.Context(), auth.UserID(r.Context()), document, data)
+	if errors.Is(err, store.ErrCVApproved) {
+		write(w, http.StatusConflict, map[string]string{"code": CVApprovedCode, "error": fmt.Sprintf(
+			"This exact file is already stored and approved as CV %s (%s). Nothing was saved, so its approval and the applications using it stay as they are. To replace it, upload a changed file.",
+			saved.ID, cmp.Or(saved.Label, saved.Filename))})
+		return
+	}
 	if err != nil {
 		internal(w, err)
 		return

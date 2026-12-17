@@ -930,6 +930,9 @@ func TestEndToEndUploadCV(t *testing.T) {
 	if res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "upload_cv", Arguments: map[string]any{"path": "generated.docx"}}); err != nil || !res.IsError {
 		t.Fatalf("uploading the file of an approved CV must be refused: %v", err)
 	}
+	if raw, _ = json.Marshal(res.Content); !strings.Contains(string(raw), "already stored and approved as CV "+uploaded.ID) {
+		t.Fatalf("the refusal must name the approved CV: %s", raw)
+	}
 	r.call("GET", "/api/cv", nil, &stored)
 	if len(stored) != 1 || !stored[0].Approved {
 		t.Fatalf("the approved CV should stand, unchanged: %+v", stored)

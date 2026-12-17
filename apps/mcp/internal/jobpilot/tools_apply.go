@@ -2,8 +2,6 @@ package jobpilot
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -256,8 +254,8 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		if err != nil {
 			return nil, CVDocument{}, err
 		}
-		if err = refuseApprovedCopy(ctx, c, file); err != nil {
-			return nil, CVDocument{}, err
+		if !c.supports(ctx, keepApprovedContract) {
+			return nil, CVDocument{}, errors.New("this API cannot keep the approval of a CV already stored, or its version could not be confirmed, so nothing was uploaded; update the API to contract 32 or later, or upload in the web app")
 		}
 		out, err := c.UploadCV(ctx, file, in.Label)
 		if err != nil {
@@ -394,27 +392,4 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		}
 		return nil, BoardSuggestionList{Suggestions: suggestions}, nil
 	})
-}
-
-// refuseApprovedCopy refuses a file whose bytes are those of a CV the user
-// already approved. The API would replace that CV and clear its approval,
-// which sends every approved application using it back to review; the web
-// app keeps that behaviour, but an agent uploading a copy should not.
-func refuseApprovedCopy(ctx context.Context, c *Client, file cvFile) error {
-	cvs, err := c.CVs(ctx)
-	if err != nil {
-		return fmt.Errorf("could not check the CVs already stored, so nothing was uploaded: %w", toolError(err))
-	}
-	sum := sha256.Sum256(file.data)
-	fingerprint := hex.EncodeToString(sum[:])
-	for _, cv := range cvs {
-		if cv.Approved && cv.Fingerprint == fingerprint {
-			name := cv.Label
-			if name == "" {
-				name = cv.Filename
-			}
-			return fmt.Errorf("this exact file is already stored and approved as CV %s (%s); nothing was uploaded, so its approval and the applications using it stay as they are. To replace it, upload a changed file", cv.ID, name)
-		}
-	}
-	return nil
 }

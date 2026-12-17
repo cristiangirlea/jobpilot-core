@@ -123,6 +123,9 @@ import (
 //	   sent to the login page with error=google_rate_limited.
 //	26: POST /api/jobs/find runs once per account in 30 seconds; a call
 //	   inside that window scores nothing and answers 429 with Retry-After.
+//	32: POST /api/cv takes the file as file_unless_approved too; sent so, the
+//	   file of a CV that is already approved changes nothing and answers 409
+//	   with code cv_approved. Sent as file it clears the approval as before.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -132,11 +135,15 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 26
+const Contract = 32
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
 const FilterChangedCode = "filter_changed"
+
+// CVApprovedCode is the code of the 409 an upload as file_unless_approved
+// gets for the file of a CV the user already approved.
+const CVApprovedCode = "cv_approved"
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and
