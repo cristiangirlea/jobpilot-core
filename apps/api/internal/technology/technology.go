@@ -377,13 +377,15 @@ func scanHaystack(text string, markBreaks bool) (string, map[int]bool) {
 	var b strings.Builder
 	b.Grow(len(text) + 2)
 	b.WriteByte(' ')
-	space, lineBreak := true, false
+	space, lineBreak, closes := true, false, true
 	var breaks map[int]bool
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		// Only a real tag is markup; any other "<" is a comparison sign ("< 50 ms").
-		if c == '<' && StartsTag(text[i+1:]) {
-			if end := strings.IndexByte(text[i:], '>'); end >= 0 {
+		if c == '<' && closes && StartsTag(text[i+1:]) {
+			end := strings.IndexByte(text[i:], '>')
+			// With no ">" left, no later "<" looks for one again.
+			if closes = end >= 0; closes {
 				if markBreaks && blockTag(text[i+1:i+end]) {
 					lineBreak = true
 				}

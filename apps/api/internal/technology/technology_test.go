@@ -1,11 +1,13 @@
 package technology
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A suggested name is what the user will store as a skill, and matching finds
@@ -340,6 +342,8 @@ func TestHaystackMatchesThePatternsItReplaced(t *testing.T) {
 		{""}, {"Go"}, {"  Senior  Go\tEngineer\r\n"},
 		{"<p>Build <b>Go</b> services</p>", "on AWS."},
 		{"a < b and c > d", "unclosed <tag"},
+		{"<b>Go</b> <p then <div and </p and <!-- no end", "<li <b Python"},
+		{"<p <p <p> Go", "<p <p"}, {"<p<p<p"}, {"<"}, {"<<<>"},
 		{"<p>Keep latency < 50 ms using <b>Python</b> and throughput > 500 requests/s.</p>"},
 		{"x<5 and y>3", "<!-- note --> <?xml?> </div>"},
 		{"For i<n, use Python when throughput > 500.", "<div class=\"a\">x</div><br/><p-chip>y</p-chip>"},
@@ -353,6 +357,37 @@ func TestHaystackMatchesThePatternsItReplaced(t *testing.T) {
 		if got := haystackOf(texts); got != want {
 			t.Errorf("haystackOf(%q) = %q, want %q", texts, got, want)
 		}
+	}
+}
+
+// unclosedTags is a text of n bytes that opens a tag at every fourth one and
+// closes none.
+func unclosedTags(n int) string { return strings.Repeat("<p a", n/4) }
+
+// Once no ">" is left, no later "<" looks for one again: a long run of unclosed
+// tags is read in one pass.
+func TestUnclosedTagsCostOnePass(t *testing.T) {
+	text := unclosedTags(4 << 20)
+	start := time.Now()
+	kept, _ := keptHaystack(text)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("%d bytes of unclosed tags took %v", len(text), took)
+	}
+	if kept != " "+text+" " {
+		t.Error("an unclosed tag is text and stays as it was")
+	}
+}
+
+// The throughput stays the same as the text grows.
+func BenchmarkHaystackOfUnclosedTags(b *testing.B) {
+	for _, kib := range []int{16, 64, 256, 1024} {
+		b.Run(fmt.Sprintf("%dKiB", kib), func(b *testing.B) {
+			texts := []string{unclosedTags(kib << 10)}
+			b.SetBytes(int64(len(texts[0])))
+			for b.Loop() {
+				haystackOf(texts)
+			}
+		})
 	}
 }
 
