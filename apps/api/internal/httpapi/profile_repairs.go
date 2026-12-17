@@ -114,7 +114,17 @@ func (s *Server) decideProfileRepair(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "Record not found.")
 		return
 	}
-	v, e := s.Store.DecideProfileRepair(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), body.Decision, body.ExpectedFingerprint)
+	var v store.ProfileRepair
+	decide := func(ctx context.Context, uid string) (e error) {
+		v, e = s.Store.DecideProfileRepair(ctx, uid, r.PathValue("id"), body.Decision, body.ExpectedFingerprint)
+		return e
+	}
+	var e error
+	if body.Decision == "reject" {
+		e = decide(r.Context(), auth.UserID(r.Context()))
+	} else {
+		e = s.saveCompanies(r, decide)
+	}
 	if e != nil {
 		respondRepair(w, v, e)
 		return

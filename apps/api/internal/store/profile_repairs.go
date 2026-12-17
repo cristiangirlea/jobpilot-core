@@ -549,5 +549,8 @@ SELECT id,$1,name,level,years FROM unnest($2::uuid[],$3::text[],$4::text[],$5::n
 	_, e := tx.Exec(ctx, `INSERT INTO company_blacklist(id,user_id,company_name,company_domain,normalized_name,reason,created_at)
 SELECT id,$1,company_name,company_domain,normalized_name,reason,created_at
 FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::text[],$7::timestamptz[]) AS t(id,company_name,company_domain,normalized_name,reason,created_at)`, u, ids, a, b, c, d, created)
-	return e
+	if e != nil {
+		return e
+	}
+	return (&profileStore{tx}).refuseKnownCompanies(ctx, u)
 }

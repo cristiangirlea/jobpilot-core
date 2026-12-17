@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -155,7 +156,11 @@ func (s *Server) importCV(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserID(ctx)
 
-	response, err := s.Store.ImportCV(ctx, uid, r.PathValue("id"), body)
+	var response store.CVImportResponse
+	err := s.saveCompanies(r, func(ctx context.Context, uid string) (err error) {
+		response, err = s.Store.ImportCV(ctx, uid, r.PathValue("id"), body)
+		return err
+	})
 	if err != nil {
 		respondRepair(w, nil, err)
 		return
