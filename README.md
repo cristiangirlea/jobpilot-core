@@ -400,6 +400,7 @@ In the UI, **Related to me** means an accepted match with score at least `70`.
 - A run takes at most its configured number of postings (1 to 500, default 100), shared across sources: one posting from each source in turn, so every active source is read on every run. Within a source, postings not yet in the catalog come first, so a small share still reaches new jobs. A source with fewer postings than its share leaves the rest to the others.
 - A run counts postings **seen**; jobs **added** to the catalog; how many of those added jobs were **rejected**; and **known** postings (`duplicates_skipped`), which were already in the catalog and are re-scored. Runs recorded before 2026-09-27 also counted re-scored known postings as rejected.
 - A process-local mutex permits only one discovery run at a time.
+- A run scores each job by the profile, exclusions and filter as they are at that moment, under the account's matching lock. What the user saves during a run counts for the jobs not scored yet, and the save's own re-score covers the ones already scored. A job whose automatic preparation is refused is left out and the run goes on (contract 30).
 - Source failures are stored on the run; a run fails completely only when every active source fails.
 - Global fingerprints deduplicate jobs across users, providers, and repeated runs.
 - Every discovered job gets a private match evaluation for the requesting user.
@@ -483,7 +484,7 @@ seniority part and number of matched skills, which the summary compares.
 An extraction is used only for the exact text being scored. After the extraction route responds,
 the API refreshes each account's shadow evaluation in the background under its matching lock.
 A failure is logged and the stored answer stands. Discovery runs and manual imports take the same
-lock when scoring a job already in the catalog. A match created while an answer is being stored
+lock when scoring a job. A match created while an answer is being stored
 can lack a comparison until the next scoring pass, and the summary counts only shadows made
 from the job's current answer. The background write changes only the shadow column and prepares
 nothing. No trigger reads `job_matches`, so it opens, resolves and changes no notification.

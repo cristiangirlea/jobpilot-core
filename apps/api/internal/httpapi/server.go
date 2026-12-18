@@ -132,6 +132,9 @@ import (
 //	29: POST /api/outbox/{id}/approve takes the version the entry was shown
 //	   at (422 without one) and answers 409 with code outbox_changed when the
 //	   entry was prepared again since; outbox entries carry version.
+//	30: a discovery run scores each job by the profile, exclusions and filter
+//	   as they are at that moment, not as they were when it started, and goes
+//	   on when preparing an application is refused instead of failing.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -141,7 +144,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 29
+const Contract = 30
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

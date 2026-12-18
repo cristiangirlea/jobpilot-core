@@ -140,7 +140,7 @@ func TestSaveRunMatchShadowAgainstPostgres(t *testing.T) {
 				input.Description = "Go and SQL required."
 			}
 			svc := &Service{Store: st, ExtractionModel: model, ShadowScoring: tc.on}
-			got, err := svc.saveRunMatch(ctx, userID, "", profile, nil, nil, input, tc.duplicate)
+			got, err := svc.saveRunMatch(ctx, userID, input, tc.duplicate)
 			want := matching.Evaluate(profile, nil, nil, input.JobInput, time.Now())
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("saveRunMatch() = %+v, %v, want rules evaluation %+v", got, err, want)
@@ -181,7 +181,7 @@ func TestSaveRunMatchWaitsForMatchingLockAgainstPostgres(t *testing.T) {
 	var saveErr error
 	go func() {
 		close(started)
-		_, saveErr = svc.saveRunMatch(ctx, user, "", models.Profile{}, nil, nil, job, true)
+		_, saveErr = svc.saveRunMatch(ctx, user, job, true)
 		close(done)
 	}()
 	defer func() {
@@ -466,41 +466,51 @@ waiting:
 	}
 }
 
-func TestSaveRunMatchTakesNoLockWithoutShadowAgainstPostgres(t *testing.T) {
+// Every job of a run waits for the lock, also a new one and with shadow
+// scoring off, and is then scored by the rules as they are, not as they were.
+func TestSaveRunMatchReadsTheRulesUnderTheLockAgainstPostgres(t *testing.T) {
 	ctx, st := shadowFixtureStore(t)
-	user := shadowFixtureUser(t, ctx, st, "run-match-no-lock")
-	job := shadowFixtureJob(t, ctx, st, "Backend Engineer", true)
-	model := "run-match-no-lock-" + job.ID
-	saveFixtureAnswer(t, ctx, st, shadowFixtureAnswer(job, model))
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, tc := range []struct {
 		name      string
 		shadow    bool
 		duplicate bool
-	}{{"setting off", false, true}, {"new job", true, false}} {
-		svc := &Service{Store: st, ExtractionModel: model, ShadowScoring: tc.shadow}
-		unlock := svc.LockMatching(user)
-		done := make(chan error, 1)
-		go func() {
-			_, err := svc.saveRunMatch(ctx, user, "", models.Profile{}, nil, nil, job, tc.duplicate)
-			done <- err
-		}()
-		// The lock is still held here, so returning proves the save did not wait for it.
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s: %v", tc.name, err)
+	}{{"known, shadow off", false, true}, {"known, shadow on", true, true}, {"new, shadow off", false, false}, {"new, shadow on", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := shadowFixtureUser(t, ctx, st, "run-match-rules")
+			job := shadowFixtureJob(t, ctx, st, "Backend Engineer", true)
+			model := "run-match-rules-" + job.ID
+			saveFixtureAnswer(t, ctx, st, shadowFixtureAnswer(job, model))
+			svc := &Service{Store: st, ExtractionModel: model, ShadowScoring: tc.shadow}
+			unlock := svc.LockMatching(user)
+			done := make(chan error, 1)
+			go func() {
+				_, err := svc.saveRunMatch(ctx, user, job, tc.duplicate)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				unlock()
+				t.Fatalf("saveRunMatch did not wait for the matching lock: %v", err)
+			case <-time.After(200 * time.Millisecond):
 			}
-		case <-time.After(5 * time.Second):
+			_, err := st.AddBlacklist(ctx, user, models.BlacklistEntry{CompanyName: job.Company})
 			unlock()
-			t.Fatalf("%s: saveRunMatch waited for the matching lock", tc.name)
-		}
-		unlock()
-		row, err := readShadowMatch(ctx, st, user, job.ID)
-		if err != nil || row.shadow != "" {
-			t.Fatalf("%s: shadow = %q, %v, want none", tc.name, row.shadow, err)
-		}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.Job(ctx, user, job.ID)
+			if err != nil || !got.Match.Rejected {
+				t.Fatalf("an exclusion saved while the run waited must count: %+v, %v", got.Match, err)
+			}
+			row, err := readShadowMatch(ctx, st, user, job.ID)
+			if err != nil || (row.shadow != "") != (tc.shadow && tc.duplicate) {
+				t.Fatalf("shadow = %q, %v", row.shadow, err)
+			}
+		})
 	}
 }
