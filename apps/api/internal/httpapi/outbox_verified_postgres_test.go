@@ -54,11 +54,11 @@ func TestApprovingNeedsAVerifiedAddressPostgres(t *testing.T) {
 	user := mustUserID(t, st, email)
 	entry, before := readyEntry(t, st, user, "held"), readyEntry(t, st, user, "before")
 
-	if w := call(t, noMail.Handler(), "POST", "/api/outbox/"+before.ID+"/approve", session, ""); w.Code != 200 {
+	if w := call(t, noMail.Handler(), "POST", "/api/outbox/"+before.ID+"/approve", session, `{"version":1}`); w.Code != 200 {
 		t.Fatalf("without email nothing is held back: %d %s", w.Code, w.Body)
 	}
 	for range 2 {
-		if w := call(t, h, "POST", "/api/outbox/"+entry.ID+"/approve", session, ""); w.Code != 403 || errorText(t, w) != needsVerifiedEmail {
+		if w := call(t, h, "POST", "/api/outbox/"+entry.ID+"/approve", session, `{"version":1}`); w.Code != 403 || errorText(t, w) != needsVerifiedEmail {
 			t.Fatalf("an unverified account approved an application: %d %s", w.Code, w.Body)
 		}
 	}
@@ -78,10 +78,10 @@ func TestApprovingNeedsAVerifiedAddressPostgres(t *testing.T) {
 		t.Fatalf("verify = %d %s", w.Code, w.Body)
 	}
 	_, other := profileUser(t, st, "approve-verified-other", s.Secret)
-	if w := call(t, noMail.Handler(), "POST", "/api/outbox/"+entry.ID+"/approve", other, ""); w.Code != 404 {
+	if w := call(t, noMail.Handler(), "POST", "/api/outbox/"+entry.ID+"/approve", other, `{"version":1}`); w.Code != 404 {
 		t.Fatalf("another account's entry = %d, want 404", w.Code)
 	}
-	if w := call(t, h, "POST", "/api/outbox/"+entry.ID+"/approve", session, ""); w.Code != 200 {
+	if w := call(t, h, "POST", "/api/outbox/"+entry.ID+"/approve", session, `{"version":1}`); w.Code != 200 {
 		t.Fatalf("a verified account approves: %d %s", w.Code, w.Body)
 	}
 }
@@ -127,7 +127,7 @@ func TestGoogleAccountsAndVerificationPostgres(t *testing.T) {
 	}
 	approve := func(session, entry string) int {
 		t.Helper()
-		return call(t, h, "POST", "/api/outbox/"+entry+"/approve", session, "").Code
+		return call(t, h, "POST", "/api/outbox/"+entry+"/approve", session, `{"version":1}`).Code
 	}
 
 	created := "google-made-" + run + "@example.test"

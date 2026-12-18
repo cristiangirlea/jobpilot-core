@@ -90,12 +90,15 @@ func (c *Client) CV(ctx context.Context, id string) (CVDocument, error) {
 }
 
 // UploadCV sends a CV the way the web app's /cv page does: multipart, the file
-// under "file" and an optional "label". The API stores it unapproved.
+// and an optional "label". The API stores it unapproved. The web app names the
+// file "file"; this name makes the API refuse the file of a CV the user already
+// approved, whose approval the upload would clear, with the applications using
+// it. An API that does not know the name finds no file and stores nothing.
 func (c *Client) UploadCV(ctx context.Context, file cvFile, label string) (CVDocument, error) {
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
 	header := textproto.MIMEHeader{}
-	header.Set("Content-Disposition", `form-data; name="file"; filename="`+quoteEscaper.Replace(file.name)+`"`)
+	header.Set("Content-Disposition", `form-data; name="file_unless_approved"; filename="`+quoteEscaper.Replace(file.name)+`"`)
 	header.Set("Content-Type", cvContentType(file.name))
 	part, err := form.CreatePart(header)
 	if err != nil {

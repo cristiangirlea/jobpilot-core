@@ -46,7 +46,7 @@ func TestSweepSendsOnlyForVerifiedAccountsPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = st.ApproveOutboxEntry(ctx, userID, entry.ID); err != nil {
+		if _, err = st.ApproveOutboxEntry(ctx, userID, entry.ID, entry.Version); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 hour' WHERE id=$1`, entry.ID); err != nil {
@@ -100,7 +100,7 @@ func TestSweepSendsOnlyForVerifiedAccountsPostgres(t *testing.T) {
 			if entry, err = st.SaveOutboxEntry(ctx, user.ID, entry); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = st.ApproveOutboxEntry(ctx, user.ID, entry.ID); err != nil {
+			if _, err = st.ApproveOutboxEntry(ctx, user.ID, entry.ID, entry.Version); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 hour' WHERE id=$1`, entry.ID); err != nil {
