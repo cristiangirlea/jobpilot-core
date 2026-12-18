@@ -70,7 +70,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
@@ -100,7 +100,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 	refusedWhileSending := func(id string) {
 		t.Helper()
 		var refusal OutboxRefusal
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "being sent") {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id, 1); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "being sent") {
 			t.Fatalf("approving an entry being sent should be refused, got %v", err)
 		}
 		if _, err := st.CancelOutboxEntry(ctx, ana.ID, id); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "being sent") {
@@ -198,7 +198,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil || again.Error != "" {
 			t.Fatalf("a handed-back entry should prepare again with its reason cleared, got %+v (%v)", again, err)
 		}
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, again.Version); err != nil {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
@@ -222,10 +222,11 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err := st.FinishOutboxSend(ctx, got, false, "The employer's form failed (502)."); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{JobID: entry.JobID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID}); err != nil {
+		again, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{JobID: entry.JobID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, again.Version); err != nil {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
@@ -280,7 +281,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)

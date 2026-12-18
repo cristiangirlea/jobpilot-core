@@ -129,6 +129,9 @@ import (
 //	   also send an entry being sent back to needs_review until its post
 //	   begins; the sender checks the approval once more as it records the
 //	   post.
+//	29: POST /api/outbox/{id}/approve takes the version the entry was shown
+//	   at (422 without one) and answers 409 with code outbox_changed when the
+//	   entry was prepared again since; outbox entries carry version.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -138,11 +141,15 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 28
+const Contract = 29
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
 const FilterChangedCode = "filter_changed"
+
+// OutboxChangedCode is the code of the 409 an approval gets when the entry was
+// prepared again after the version it names.
+const OutboxChangedCode = "outbox_changed"
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and

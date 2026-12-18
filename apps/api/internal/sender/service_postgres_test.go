@@ -65,7 +65,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatal(err)
 		}
 		// Approved an hour ago, so a backward step of the database's clock
@@ -374,7 +374,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 				check(err)
 				_, err = st.UpdateAnswer(ctx, ana.ID, banked.ID, "", true, "", "")
 				check(err)
-				_, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+				_, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 				check(err)
 				// As another sender would take it, in the middle of this send.
 				_, ok, err := st.ClaimOutboxEntry(ctx, 0, ana.ID)
