@@ -142,6 +142,7 @@ func main() {
 	go discoveryService.Start(ctx)
 	if cfg.OutboxSending {
 		outboxSender := sender.New(dataStore, sender.NewGreenhouse(cfg.ATSGreenhouseURL), cfg.OutboxSendDelay)
+		outboxSender.VerifiedOnly = mails.Enabled()
 		go outboxSender.Start(ctx)
 		api.Sender = outboxSender
 		slog.Info("sending approved applications through employers' forms", "delay", cfg.OutboxSendDelay)

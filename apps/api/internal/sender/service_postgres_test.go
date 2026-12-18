@@ -377,7 +377,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 				_, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 				check(err)
 				// As another sender would take it, in the middle of this send.
-				_, ok, err := st.ClaimOutboxEntry(ctx, 0, ana.ID)
+				_, ok, err := st.ClaimOutboxEntry(ctx, 0, false, ana.ID)
 				if check(err); !ok {
 					t.Error("the entry approved again should be taken")
 				}
