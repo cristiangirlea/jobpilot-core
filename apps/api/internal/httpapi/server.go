@@ -123,6 +123,18 @@ import (
 //	   sent to the login page with error=google_rate_limited.
 //	26: POST /api/jobs/find runs once per account in 30 seconds; a call
 //	   inside that window scores nothing and answers 429 with Retry-After.
+//	27: GET /api/profile gives every list as [], never null, also for an
+//	   account that has saved nothing.
+//	28: withdrawing a CV's approval, and the answer changes of 21 and 24,
+//	   also send an entry being sent back to needs_review until its post
+//	   begins; the sender checks the approval once more as it records the
+//	   post.
+//	29: POST /api/outbox/{id}/approve takes the version the entry was shown
+//	   at (422 without one) and answers 409 with code outbox_changed when the
+//	   entry was prepared again since; outbox entries carry version.
+//	30: a discovery run scores each job by the profile, exclusions and filter
+//	   as they are at that moment, not as they were when it started, and goes
+//	   on when preparing an application is refused instead of failing.
 //	31: adding an excluded company or a role, importing a CV and applying or
 //	   restoring a profile repair reject the matches of the companies that are
 //	   then refused in the same transaction, also when the re-score after it
@@ -142,6 +154,10 @@ const Contract = 31
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
 const FilterChangedCode = "filter_changed"
+
+// OutboxChangedCode is the code of the 409 an approval gets when the entry was
+// prepared again after the version it names.
+const OutboxChangedCode = "outbox_changed"
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and

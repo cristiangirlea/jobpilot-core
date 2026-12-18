@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,7 +65,7 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatal(err)
 		}
 		// Approved an hour ago, so a backward step of the database's clock
@@ -241,6 +243,186 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 				t.Fatalf("%s: want one post carrying the reused answer, got %s (%s), %d posts, %q", source, got.Status, got.Error, fake.posted(), fake.parts["question_why"])
 			}
 		}
+	})
+
+	// The employer's form is fetched after the entry is taken for sending and
+	// before anything is posted; during runs in between. Until the post begins
+	// the user can still take the approval back.
+	t.Run("an approval taken back before the post stops it", func(t *testing.T) {
+		attempted := func(id string) bool {
+			t.Helper()
+			var at *time.Time
+			if err := pool.QueryRow(ctx, `SELECT submit_attempted_at FROM application_outbox WHERE id=$1`, id).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			return at != nil
+		}
+		sweepWhile := func(page string, during func()) *employer {
+			t.Helper()
+			fake := newEmployer(t)
+			fake.page = strings.Replace(page, `<textarea name="cover_letter">`, `<textarea name="question_why"></textarea><textarea name="cover_letter">`, 1)
+			var ran atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && ran.CompareAndSwap(false, true) {
+					during()
+				}
+				fake.server.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			service := New(st, NewGreenhouse(server.URL), 0)
+			service.onlyUser = ana.ID
+			service.Sweep(ctx)
+			if !ran.Load() {
+				t.Fatal("the employer's form was never asked for, so nothing was taken for sending")
+			}
+			return fake
+		}
+		check := func(err error) {
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		exec := func(sql string, args ...any) {
+			_, err := pool.Exec(ctx, sql, args...)
+			check(err)
+		}
+		prepare := func(t *testing.T, name, source string) (models.OutboxEntry, models.AnswerEntry, models.CVDocument) {
+			t.Helper()
+			tailored, err := st.SaveCV(ctx, ana.ID, models.CVDocument{Kind: "base", Filename: "ana-" + name + ".pdf", Format: "pdf", ContentType: "application/pdf", Approved: true, Fingerprint: name + "-" + run}, []byte("%PDF-1.4 ana"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			banked, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+				QuestionKey: "motivation", QuestionText: "Why us?", QuestionNormalized: "why us? " + name + " " + run,
+				Answer: "I like building reliable services.", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "ai", Approved: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := cv
+			cv = tailored
+			defer func() { cv = whole }()
+			entry := approve(name, "greenhouse", models.OutboxAnswer{
+				Field: "question_why", Label: "Why us?", Type: "textarea", Required: true, NeedsReview: source == "ai", Answer: banked.Answer, Source: source, EntryID: banked.ID,
+			})
+			return entry, banked, tailored
+		}
+		for _, tc := range []struct {
+			name, source, notice string
+			during               func(models.AnswerEntry, models.CVDocument)
+		}{
+			{"draft-withdrawn", "ai", store.AnswerWithdrawnNotice, func(a models.AnswerEntry, _ models.CVDocument) {
+				_, err := st.UpdateAnswer(ctx, ana.ID, a.ID, "", false, "", "")
+				check(err)
+			}},
+			{"reused-withdrawn", "bank", store.AnswerWithdrawnNotice, func(a models.AnswerEntry, _ models.CVDocument) {
+				_, err := st.UpdateAnswer(ctx, ana.ID, a.ID, "", false, "", "")
+				check(err)
+			}},
+			{"reused-edited", "bank", store.AnswerWithdrawnNotice, func(a models.AnswerEntry, _ models.CVDocument) {
+				_, err := st.UpdateAnswer(ctx, ana.ID, a.ID, "Something else entirely.", true, "", "")
+				check(err)
+			}},
+			{"reused-deleted", "bank", store.AnswerWithdrawnNotice, func(a models.AnswerEntry, _ models.CVDocument) {
+				check(st.DeleteAnswer(ctx, ana.ID, a.ID))
+			}},
+			// In SQL, so nothing carries the change into the entry and only the check at the post sees it.
+			{"answer-unsynced", "bank", store.AnswerWithdrawnNotice, func(a models.AnswerEntry, _ models.CVDocument) {
+				exec(`UPDATE answer_bank SET approved=false WHERE id=$1`, a.ID)
+			}},
+			{"cv-withdrawn", "bank", store.CVWithdrawnNotice, func(_ models.AnswerEntry, d models.CVDocument) {
+				_, err := st.SetCVApproval(ctx, ana.ID, d.ID, false)
+				check(err)
+			}},
+			{"cv-unsynced", "bank", store.CVWithdrawnNotice, func(_ models.AnswerEntry, d models.CVDocument) {
+				exec(`UPDATE cv_documents SET approved=false WHERE id=$1`, d.ID)
+			}},
+			{"cv-deleted", "bank", store.CVDeletedNotice, func(_ models.AnswerEntry, d models.CVDocument) {
+				check(st.DeleteCV(ctx, ana.ID, d.ID))
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				entry, banked, doc := prepare(t, tc.name, tc.source)
+				fake := sweepWhile(formPage, func() { tc.during(banked, doc) })
+				got := stored(entry.ID)
+				if fake.posted() != 0 || attempted(entry.ID) {
+					t.Fatalf("nothing may be posted or recorded as posted: %d posts, attempted %v, status %s", fake.posted(), attempted(entry.ID), got.Status)
+				}
+				if got.Status != models.OutboxNeedsReview || got.ApprovedAt != nil || !slices.Contains(got.Notices, tc.notice) {
+					t.Fatalf("want the entry back in review with a notice, got %s, approved at %v, notices %q, error %q", got.Status, got.ApprovedAt, got.Notices, got.Error)
+				}
+			})
+		}
+
+		t.Run("a form that would be handed back leaves it in review", func(t *testing.T) {
+			for name, during := range map[string]func(string) error{
+				"withdrawn-captcha": func(id string) error { _, err := st.SetCVApproval(ctx, ana.ID, id, false); return err },
+				"deleted-captcha":   func(id string) error { return st.DeleteCV(ctx, ana.ID, id) },
+			} {
+				entry, _, doc := prepare(t, name, "bank")
+				fake := sweepWhile(guarded.page, func() { check(during(doc.ID)) })
+				if got := stored(entry.ID); got.Status != models.OutboxNeedsReview || got.Error != "" || fake.posted() != 0 {
+					t.Fatalf("%s: want it in review without a send error, got %s: %q", name, got.Status, got.Error)
+				}
+			}
+		})
+
+		t.Run("an approval given again belongs to the next send", func(t *testing.T) {
+			entry, banked, _ := prepare(t, "approved-again", "ai")
+			fake := sweepWhile(formPage, func() {
+				_, err := st.UpdateAnswer(ctx, ana.ID, banked.ID, "", false, "", "")
+				check(err)
+				_, err = st.UpdateAnswer(ctx, ana.ID, banked.ID, "", true, "", "")
+				check(err)
+				_, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
+				check(err)
+				// As another sender would take it, in the middle of this send.
+				_, ok, err := st.ClaimOutboxEntry(ctx, 0, ana.ID)
+				if check(err); !ok {
+					t.Error("the entry approved again should be taken")
+				}
+			})
+			if got := stored(entry.ID); fake.posted() != 0 || attempted(entry.ID) || got.Status != models.OutboxSending {
+				t.Fatalf("the send whose approval was taken back may not post or end the next one: %d posts, status %s: %s", fake.posted(), got.Status, got.Error)
+			}
+			exec(`UPDATE application_outbox SET status='approved' WHERE id=$1`, entry.ID)
+			next := newEmployer(t)
+			next.page = strings.Replace(formPage, `<textarea name="cover_letter">`, `<textarea name="question_why"></textarea><textarea name="cover_letter">`, 1)
+			sweep(next)
+			if got := stored(entry.ID); got.Status != models.OutboxSent || next.posted() != 1 {
+				t.Fatalf("the approval given again should be sent once, got %s, %d posts", got.Status, next.posted())
+			}
+		})
+
+		t.Run("a job excluded or closed meanwhile is not applied to", func(t *testing.T) {
+			entry, _, _ := prepare(t, "excluded-meanwhile", "bank")
+			fake := sweepWhile(formPage, func() {
+				exec(`INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,true,0)`, ana.ID, entry.JobID)
+			})
+			if got := stored(entry.ID); fake.posted() != 0 || got.Status != models.OutboxFailed || !strings.Contains(got.Error, store.ErrApplicationBlocked.Error()) {
+				t.Fatalf("want it failed with the rule, got %s: %q, %d posts", got.Status, got.Error, fake.posted())
+			}
+			entry, _, _ = prepare(t, "closed-meanwhile", "bank")
+			fake = sweepWhile(formPage, func() { check(st.CloseJob(ctx, entry.JobID, "the employer removed it")) })
+			if got := stored(entry.ID); fake.posted() != 0 || got.Status != models.OutboxFailed || !strings.Contains(got.Error, "has closed") {
+				t.Fatalf("want it failed as closed, got %s: %q, %d posts", got.Status, got.Error, fake.posted())
+			}
+		})
+
+		t.Run("another answer, CV or user changes nothing", func(t *testing.T) {
+			entry, _, _ := prepare(t, "unrelated", "bank")
+			_, elsewhere, spare := prepare(t, "unrelated-spare", "bank")
+			exec(`UPDATE application_outbox SET status='cancelled' WHERE user_id=$1 AND status='approved' AND id<>$2`, ana.ID, entry.ID)
+			fake := sweepWhile(formPage, func() {
+				_, err := st.UpdateAnswer(ctx, ana.ID, elsewhere.ID, "", false, "", "")
+				check(err)
+				_, err = st.SetCVApproval(ctx, ana.ID, spare.ID, false)
+				check(err)
+			})
+			if got := stored(entry.ID); got.Status != models.OutboxSent || fake.posted() != 1 {
+				t.Fatalf("want it sent once, got %s: %q, %d posts", got.Status, got.Error, fake.posted())
+			}
+		})
 	})
 
 	captcha := approve("captcha", "greenhouse")

@@ -35,7 +35,7 @@ func TestSentCVVersionPostgres(t *testing.T) {
 			name = "edited before post"
 		}
 		t.Run(name, func(t *testing.T) {
-			cv, err := st.SaveCV(ctx, u.ID, models.CVDocument{Kind: "base", Filename: "fake.pdf", Format: "pdf", ExtractedText: "Original CV"}, []byte("original bytes"))
+			cv, err := st.SaveCV(ctx, u.ID, models.CVDocument{Kind: "base", Filename: "fake.pdf", Format: "pdf", ExtractedText: "Original CV", Approved: true}, []byte("original bytes"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,11 @@ func TestSentCVVersionPostgres(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending' WHERE id=$1`, entry.ID); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', approved_at=now() WHERE id=$1`, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+			claim := OutboxClaim{UserID: u.ID}
+			if claim.Entry, err = st.OutboxEntry(ctx, u.ID, entry.ID); err != nil {
 				t.Fatal(err)
 			}
 			if edited {
@@ -74,7 +78,7 @@ func TestSentCVVersionPostgres(t *testing.T) {
 					t.Fatal("the edit must be later than the read")
 				}
 			}
-			if err := st.RecordSubmitAttempt(ctx, u.ID, entry.ID, &cv.UpdatedAt); err != nil {
+			if err := st.RecordSubmitAttempt(ctx, claim, &cv.UpdatedAt); err != nil {
 				t.Fatal(err)
 			}
 			var recorded *time.Time
@@ -84,7 +88,7 @@ func TestSentCVVersionPostgres(t *testing.T) {
 			if recorded == nil || !recorded.Equal(cv.UpdatedAt) {
 				t.Errorf("recorded version: got %v, want %v", recorded, cv.UpdatedAt)
 			}
-			if err := st.FinishOutboxSend(ctx, u.ID, entry.ID, true, ""); err != nil {
+			if err := st.FinishOutboxSend(ctx, claim, true, ""); err != nil {
 				t.Fatal(err)
 			}
 			want := "Original CV"

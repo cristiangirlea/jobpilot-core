@@ -86,11 +86,6 @@ func snapshot(ctx context.Context, tx pgx.Tx, u string) (ProfileSnapshot, error)
 	if e != nil {
 		return ProfileSnapshot{}, e
 	}
-	for _, list := range []*[]string{&p.DesiredTitles, &p.Seniorities, &p.Certifications, &p.Languages, &p.WorkPreference, &p.PreferredCountries, &p.PreferredTimezones, &p.IndustryPreferences} {
-		if *list == nil {
-			*list = []string{}
-		}
-	}
 	b, e := ps.Blacklist(ctx, u)
 	sort.Slice(p.Experiences, func(i, j int) bool { return p.Experiences[i].ID < p.Experiences[j].ID })
 	sort.Slice(p.Skills, func(i, j int) bool { return p.Skills[i].ID < p.Skills[j].ID })

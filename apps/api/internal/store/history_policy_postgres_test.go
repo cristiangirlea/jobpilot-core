@@ -194,7 +194,7 @@ func TestApplicationHistoryPolicyPostgres(t *testing.T) {
 		if _, _, _, err := s.RecordOutbound(ctx, u, id); !errors.Is(err, ErrApplicationBlocked) {
 			t.Fatal("outbound guard", err)
 		}
-		if _, err := s.ApproveOutboxEntry(ctx, u, queued.ID); err != OutboxRefusal(ErrApplicationBlocked.Error()) {
+		if _, err := s.ApproveOutboxEntry(ctx, u, queued.ID, queued.Version); err != OutboxRefusal(ErrApplicationBlocked.Error()) {
 			t.Fatal("approval guard", err)
 		}
 		detail, err := s.Application(ctx, u, a.ID)

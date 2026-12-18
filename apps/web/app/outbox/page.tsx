@@ -37,12 +37,18 @@ export default function OutboxPage(){
   const act=async(entry:OutboxEntry,action:"approve"|"cancel")=>{
     setBusy(true);setError("");setNotice("");
     try{
-      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/${action}`,{method:"POST",body:"{}"});
+      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/${action}`,{method:"POST",body:JSON.stringify(action==="approve"?{version:entry.version}:{})});
       setOpen(updated);await load();
       setNotice(action==="approve"
         ?(sending?"Approved. It goes to the employer's form in a few minutes; Remove it before then to stop it.":"Approved. This server does not send applications, so nothing has been sent.")
         :"Removed from the queue.");
-    }catch(e){setError((e as Error).message)}finally{setBusy(false)}
+    }catch(e){
+      setError((e as Error).message);
+      // Prepared again since it was opened: show what an approval would cover now.
+      if((e as {code?:string}).code==="outbox_changed"){
+        await api<OutboxEntry>(`/outbox/${entry.id}`).then(setOpen).catch(()=>setOpen(null));await load();
+      }
+    }finally{setBusy(false)}
   };
 
   // Approving a CV clears its blocker on every application carrying it, so the
