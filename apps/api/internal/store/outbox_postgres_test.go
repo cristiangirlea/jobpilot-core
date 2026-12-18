@@ -90,7 +90,7 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	}
 	approves := func(name string, entry models.OutboxEntry) models.OutboxEntry {
 		t.Helper()
-		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		if err != nil {
 			t.Fatalf("%s: approval refused: %v", name, err)
 		}
@@ -101,7 +101,7 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	}
 	refuses := func(name string, entry models.OutboxEntry, wantIn string) {
 		t.Helper()
-		_, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		_, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		var refusal OutboxRefusal
 		if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), wantIn) {
 			t.Fatalf("%s: expected a refusal containing %q, got %v", name, wantIn, err)
@@ -137,7 +137,7 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	defer single.Close()
 	quick, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if again, err := New(single).ApproveOutboxEntry(quick, ana.ID, first.ID); err != nil || again.Status != models.OutboxApproved || again.Job == nil {
+	if again, err := New(single).ApproveOutboxEntry(quick, ana.ID, first.ID, first.Version); err != nil || again.Status != models.OutboxApproved || again.Job == nil {
 		t.Fatalf("approving again on a one-connection pool: %+v, %v", again, err)
 	}
 
@@ -303,7 +303,7 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	approval := func(entry models.OutboxEntry) <-chan error {
 		finished := make(chan error, 1)
 		go func() {
-			_, err := st.ApproveOutboxEntry(bounded, ana.ID, entry.ID)
+			_, err := st.ApproveOutboxEntry(bounded, ana.ID, entry.ID, entry.Version)
 			finished <- err
 		}()
 		return finished
@@ -376,11 +376,82 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 		t.Fatalf("a CV re-uploaded during the approval must leave the entry back in review, got %+v, %v", back, err)
 	}
 
+	// Deleting a CV at the moment of the approval ends the same way. What was
+	// sent with it is history, and another user's delete does nothing.
+	dropped := newCV("dropped", true)
+	sentBefore := compose(newJob("sent-before"), dropped.ID, nil)
+	if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent', approved_at=now() WHERE id=$1`, sentBefore.ID); err != nil {
+		t.Fatal(err)
+	}
+	dropDraft := newDraft("What would you change first?", false)
+	dropping := compose(job, dropped.ID, []models.OutboxAnswer{required("First?", "ai", dropDraft.Answer, dropDraft.ID)})
+	if err := st.DeleteCV(ctx, bob.ID, dropped.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("another user's delete must find no CV, got %v", err)
+	}
+	holding, err := pool.Begin(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holding.Rollback(ctx)
+	if _, err := holding.Exec(bounded, `UPDATE answer_bank SET approved=true WHERE id=$1`, dropDraft.ID); err != nil {
+		t.Fatal(err)
+	}
+	droppingApproval := approval(dropping)
+	approver = waiter("the approval", backend(holding), droppingApproval)
+	deletion := make(chan error, 1)
+	go func() { deletion <- st.DeleteCV(bounded, ana.ID, dropped.ID) }()
+	waiter("the delete", approver, deletion)
+	if err := holding.Commit(bounded); err != nil {
+		t.Fatal(err)
+	}
+	if err := outcome(droppingApproval); err != nil {
+		t.Fatalf("the approval came first, so it goes through: %v", err)
+	}
+	if err := outcome(deletion); err != nil {
+		t.Fatal(err)
+	}
+	if back, err := st.OutboxEntry(ctx, ana.ID, dropping.ID); err != nil || back.Status != models.OutboxNeedsReview || back.ApprovedAt != nil || back.CVDocumentID != "" || !slices.Contains(back.Notices, CVDeletedNotice) {
+		t.Fatalf("a CV deleted during the approval must leave the entry back in review, got %+v, %v", back, err)
+	}
+	if kept, err := st.OutboxEntry(ctx, ana.ID, sentBefore.ID); err != nil || kept.Status != models.OutboxSent || kept.ApprovedAt == nil || len(kept.Notices) != 0 {
+		t.Fatalf("a sent entry must stay as it was, got %+v, %v", kept, err)
+	}
+	if err := st.DeleteCV(ctx, ana.ID, dropped.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("deleting it twice must find no CV, got %v", err)
+	}
+
+	// Prepared again at the moment of the approval: the approval waits for it
+	// and is refused, since it was given for what was there before.
+	shown := compose(job, cv.ID, nil)
+	preparing, err := pool.Begin(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer preparing.Rollback(ctx)
+	if _, err := preparing.Exec(bounded, `UPDATE application_outbox SET cover_letter='another', version=version+1 WHERE id=$1`, shown.ID); err != nil {
+		t.Fatal(err)
+	}
+	outdated := approval(shown)
+	waiter("the approval", backend(preparing), outdated)
+	if err := preparing.Commit(bounded); err != nil {
+		t.Fatal(err)
+	}
+	if err := outcome(outdated); !errors.Is(err, ErrOutboxChanged) {
+		t.Fatalf("an approval overtaken by a new preparation must be refused, got %v", err)
+	}
+	// Every preparation counts, also one that changes nothing; an approval,
+	// another account's included, does not.
+	if same := compose(job, cv.ID, nil); same.ID != shown.ID || same.Version != shown.Version+2 {
+		t.Fatalf("preparing again must raise the version, got %d after %d", same.Version, shown.Version)
+	} else if ok := approves("the version shown", same); ok.Version != same.Version {
+		t.Fatalf("approving must keep the version, got %d after %d", ok.Version, same.Version)
+	}
+
 	// Only the owner reaches an entry, and a missing one is a missing row.
-	if _, err := st.ApproveOutboxEntry(ctx, bob.ID, first.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := st.ApproveOutboxEntry(ctx, bob.ID, first.ID, first.Version); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("another user's entry must read as missing, got %v", err)
 	}
-	if _, err := st.ApproveOutboxEntry(ctx, ana.ID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := st.ApproveOutboxEntry(ctx, ana.ID, "00000000-0000-0000-0000-000000000000", 1); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("a missing entry must read as missing, got %v", err)
 	}
 
@@ -508,7 +579,7 @@ func TestOutboxCVSummaryAgainstPostgres(t *testing.T) {
 	// The entry an approval returns carries the full summary, the first time
 	// and when the entry was already approved.
 	for _, step := range []string{"the first approval", "an approval of an approved entry"} {
-		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
@@ -584,7 +655,7 @@ func TestOutboxCVSummaryAgainstPostgres(t *testing.T) {
 		if cv := read(entry.ID).CV; !sameOutboxCV(cv, want) {
 			t.Fatalf("%s: expected the summary %s, got %s", c.name, describeOutboxCV(want), describeOutboxCV(cv))
 		}
-		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		approved, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		if err != nil || !sameOutboxCV(approved.CV, want) {
 			t.Fatalf("%s: the approval must carry %s, got %s, %v", c.name, describeOutboxCV(want), describeOutboxCV(approved.CV), err)
 		}

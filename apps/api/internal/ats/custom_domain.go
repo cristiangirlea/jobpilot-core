@@ -90,8 +90,9 @@ func (r *Reader) greenhouseLegacyOrigin() string {
 }
 
 // greenhouseBoard asks Greenhouse which board a job id belongs to. It reads
-// the redirect without following it. A 404 is definite, because the request
-// names the job: Greenhouse no longer has it.
+// the redirect without following it. A 404 or 410 is definite, because the
+// request names the job: Greenhouse no longer has it. So is a redirect to its
+// board with error=true.
 func (r *Reader) greenhouseBoard(ctx context.Context, jobID string) (string, error) {
 	endpoint := r.greenhouseLegacyOrigin() + "/embed/job_app?token=" + url.QueryEscape(jobID)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -107,19 +108,25 @@ func (r *Reader) greenhouseBoard(ctx context.Context, jobID string) (string, err
 	}
 	response.Body.Close()
 
-	switch {
-	case response.StatusCode == http.StatusNotFound:
+	if Gone(response.StatusCode) {
 		return "", ErrNotFound
-	case response.StatusCode < 300 || response.StatusCode > 399:
+	}
+	location, ok := redirectedTo(response)
+	if !ok {
 		return "", fmt.Errorf("Greenhouse did not say which board this job is on (it answered %d)", response.StatusCode)
 	}
-	location, err := response.Location()
-	if err != nil {
-		return "", fmt.Errorf("Greenhouse did not say which board this job is on")
+	if GreenhouseClosed(location) {
+		return "", ErrNotFound
 	}
-	provider, board, id, ok := Detect(location.String())
-	if !ok || provider != ProviderGreenhouse || id != jobID {
+	board, ok := greenhouseBoardIn(location, jobID)
+	if !ok {
 		return "", fmt.Errorf("Greenhouse did not say which board this job is on")
 	}
 	return board, nil
+}
+
+// greenhouseBoardIn reads the board from a page of Greenhouse's for this job.
+func greenhouseBoardIn(page *url.URL, jobID string) (string, bool) {
+	provider, board, id, ok := Detect(page.String())
+	return board, ok && provider == ProviderGreenhouse && id == jobID
 }

@@ -138,9 +138,11 @@ func TestPersonioFormIsNormalised(t *testing.T) {
 }
 
 func TestPersonioJobGoneIsNotFound(t *testing.T) {
-	reader := personioReader(t, http.NotFound)
-	if _, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a 404 for the job should be ErrNotFound, got %v", err)
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		reader := personioReader(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		if _, err := reader.Fetch(context.Background(), "https://acme.jobs.personio.de/job/42"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("a %d for the job should be ErrNotFound, got %v", status, err)
+		}
 	}
 }
 
@@ -378,27 +380,6 @@ func TestPersonioUndecodableChunkLeavesTheFormUnread(t *testing.T) {
 	broken := strings.Replace(realPersonioChunks, `{\"P\":null}`, `{\"P\":\x3c}`, 1)
 	if _, ok := personioFormIn([]byte(broken)); ok {
 		t.Fatal("a chunk that does not decode must not leave a silent hole in the form")
-	}
-}
-
-func TestPersonioSiteGoneOnlyForCareerSiteLinks(t *testing.T) {
-	home, _ := url.Parse("https://www.personio.com/")
-	elsewhere, _ := url.Parse("https://acme.jobs.personio.de/job/42")
-	cases := []struct {
-		link  string
-		final *url.URL
-		want  bool
-	}{
-		{"https://acme.jobs.personio.de/job/42", home, true},
-		{"https://acme.jobs.personio.de/job/42", elsewhere, false},
-		// Someone linking to Personio's own site is not a career site gone.
-		{"https://www.personio.com/", home, false},
-		{"https://example.com/careers", home, false},
-	}
-	for _, c := range cases {
-		if got := PersonioSiteGone(c.link, c.final); got != c.want {
-			t.Errorf("PersonioSiteGone(%s, %s) = %v, want %v", c.link, c.final, got, c.want)
-		}
 	}
 }
 

@@ -130,13 +130,20 @@ func TestOverLongGreenhouseJobIDMakesNoRequest(t *testing.T) {
 // Greenhouse answers 404 for a job id it no longer has. The request names the
 // job, so that closes it.
 func TestCustomDomainGreenhouseJobGoneIsNotFound(t *testing.T) {
-	reader := customDomainReader(t, http.NotFound)
-	form, err := reader.Fetch(context.Background(), "https://careers.example.com/?gh_jid=123")
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a job Greenhouse no longer has should be ErrNotFound, got %v", err)
-	}
-	if form.Provider != ProviderGreenhouse {
-		t.Errorf("the composer should still be told which ATS it was, got %q", form.Provider)
+	for name, answer := range map[string]http.HandlerFunc{
+		"404": http.NotFound,
+		"410": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGone) },
+		"its board with error=true": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://job-boards.greenhouse.io/embed/job_board?for=acme&error=true", http.StatusFound)
+		},
+	} {
+		form, err := customDomainReader(t, answer).Fetch(context.Background(), "https://careers.example.com/?gh_jid=123")
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s: a job Greenhouse no longer has should be ErrNotFound, got %v", name, err)
+		}
+		if form.Provider != ProviderGreenhouse {
+			t.Errorf("%s: the composer should still be told which ATS it was, got %q", name, form.Provider)
+		}
 	}
 }
 
@@ -146,6 +153,9 @@ func TestCustomDomainGreenhouseUnclearAnswersAreNotClosures(t *testing.T) {
 	answers := map[string]func(w http.ResponseWriter, r *http.Request){
 		"board error page": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://job-boards.greenhouse.io/embed/job_board?for=&error=true", http.StatusFound)
+		},
+		"an error page elsewhere": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://notgreenhouse.io/acme?error=true", http.StatusFound)
 		},
 		"another job": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=999", http.StatusMovedPermanently)

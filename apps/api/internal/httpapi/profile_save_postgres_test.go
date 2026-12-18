@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,11 +206,11 @@ func TestProfileSaveWithNothingChangedRescoresPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.DB.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,70)`, u.ID, job.ID); err != nil {
+	// Below, a match scored against an earlier profile.
+	if _, err = st.AddBlacklist(ctx, u.ID, models.BlacklistEntry{CompanyName: company}); err != nil {
 		t.Fatal(err)
 	}
-	// An exclusion saved without a re-score, as after a failed one.
-	if _, err = st.AddBlacklist(ctx, u.ID, models.BlacklistEntry{CompanyName: company}); err != nil {
+	if _, err = st.DB.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,70)`, u.ID, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	h := (&Server{Store: st, Discovery: discovery.NewService(st), Secret: secret}).Handler()
@@ -270,8 +271,9 @@ func TestProfileSaveWaitsForTheProfileLockPostgres(t *testing.T) {
 	}
 }
 
-// A CV import's re-score waits for a matching pass in progress and scores with
-// what that pass saved: an exclusion added meanwhile rejects the job.
+// A CV import can add an employer to refuse, so it waits for a matching pass in
+// progress, saves after it and scores with what was saved meanwhile: an
+// exclusion added during the pass rejects the job.
 func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 	st := accountsStore(t)
 	ctx := context.Background()
@@ -286,6 +288,14 @@ func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 	if _, err = st.DB.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,70)`, u.ID, job.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Only a re-score opens this one again.
+	closed, err := st.CreateDiscoveredJob(ctx, u.ID, "", "", "", "", run+"-closed", models.JobInput{Title: "Backend Engineer", Company: "Rescore Other " + run, Description: "Build Go services", ApplyURL: "https://example.test/rescore-other/" + run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.DB.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,true,0)`, u.ID, closed.ID); err != nil {
+		t.Fatal(err)
+	}
 	doc, err := st.SaveCV(ctx, u.ID, models.CVDocument{Kind: "base", Filename: "synthetic.txt", Format: "text", Parsed: map[string]any{"phone": "+40 700 000 000"}}, []byte("synthetic"))
 	if err != nil {
 		t.Fatal(err)
@@ -298,27 +308,12 @@ func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 	go func() {
 		done <- call(t, h, "POST", "/api/cv/"+doc.ID+"/import", session, `{"fields":["phone"]}`).Code
 	}()
-	// The import's own write commits first; only its re-score is held back.
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		p, err := st.Profile(ctx, u.ID)
-		if err != nil {
-			unlock()
-			t.Fatal(err)
-		}
-		if p.Phone == "+40 700 000 000" {
-			break
-		}
-		if time.Now().After(deadline) {
-			unlock()
-			t.Fatal("the import did not save the phone")
-		}
-	}
 	waiting := func() {
 		t.Helper()
 		select {
 		case code := <-done:
 			unlock()
-			t.Fatalf("the import's re-score did not wait for the matching lock (answered %d)", code)
+			t.Fatalf("the import did not wait for the matching lock (answered %d)", code)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -327,10 +322,22 @@ func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 		unlock()
 		t.Fatal(err)
 	}
+	// The pass read the exclusions before that and saves the match it scored.
+	if _, err = st.DB.Exec(ctx, `UPDATE job_matches SET rejected=false,rejection_reasons='[]' WHERE user_id=$1 AND job_id=$2`, u.ID, job.ID); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
 	waiting()
+	if p, err := st.Profile(ctx, u.ID); err != nil || p.Phone != "" {
+		unlock()
+		t.Fatalf("the import saved before the pass had finished: %q, %v", p.Phone, err)
+	}
 	unlock()
 	if code := <-done; code != 200 {
 		t.Fatalf("import = %d", code)
+	}
+	if p, err := st.Profile(ctx, u.ID); err != nil || p.Phone != "+40 700 000 000" {
+		t.Fatalf("the import did not save the phone: %q, %v", p.Phone, err)
 	}
 	matched, err := st.Job(ctx, u.ID, job.ID)
 	if err != nil {
@@ -339,4 +346,47 @@ func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 	if !matched.Match.Rejected || matched.Job.ApplyURL != "" {
 		t.Fatal("the import re-scored with exclusions read before the matching lock")
 	}
+	if opened, err := st.Job(ctx, u.ID, closed.ID); err != nil || opened.Match.Rejected {
+		t.Fatalf("the import did not re-score the other matches: %+v, %v", opened.Match, err)
+	}
+}
+
+// An account that has saved nothing has no profile row. Every page in the menu
+// reads its lists all the same, so each one is [], never null.
+func TestFreshAccountListsAreEmptyNotNullPostgres(t *testing.T) {
+	st := accountsStore(t)
+	const secret = "fresh-account-secret"
+	u, err := st.CreateUser(context.Background(), "fresh-"+time.Now().Format("20060102150405.000000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := auth.Token(u.ID, u.Email, secret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Store: st, Secret: secret, Discovery: &discovery.Service{Store: st}}).Handler()
+
+	profileLists := func(method, body string) {
+		t.Helper()
+		w := call(t, h, method, "/api/profile", session, body)
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil {
+			t.Fatalf("%s /api/profile = %d %s", method, w.Code, w.Body)
+		}
+		for _, list := range []string{"desired_titles", "seniorities", "certifications", "languages", "work_preference",
+			"preferred_countries", "preferred_timezones", "industry_preferences", "experiences", "skills", "projects"} {
+			if string(got[list]) != "[]" {
+				t.Errorf("%s /api/profile: %s = %s, want []", method, list, got[list])
+			}
+		}
+	}
+	profileLists("GET", "")
+	for _, path := range []string{"experiences", "skills", "projects", "blacklist", "filters", "matches", "applications",
+		"answers", "cv", "outbox", "profile/repairs", "tokens", "discovery/runs"} {
+		if w := call(t, h, "GET", "/api/"+path, session, ""); w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
+			t.Errorf("GET /api/%s = %d %s, want []", path, w.Code, w.Body)
+		}
+	}
+	// The first save creates the row and answers the same way.
+	profileLists("PUT", `{"name":"Ana Example"}`)
 }

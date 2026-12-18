@@ -249,7 +249,7 @@ func TestUploadCVRetriesWholeAfterA401(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 				return
 			}
-			file, _, err := r.FormFile("file")
+			file, _, err := r.FormFile("file_unless_approved")
 			if err != nil {
 				w.WriteHeader(400)
 				return
@@ -354,7 +354,8 @@ func TestUploadCVRefusalsNeverReachTheAPI(t *testing.T) {
 
 // The API replaces a CV uploaded again with the same bytes and clears its
 // approval, which sends the applications using it back to review. upload_cv
-// refuses that for an approved CV and changes nothing (#155).
+// asks the API to refuse that for an approved CV, and sends nothing to an API
+// that cannot.
 func TestUploadCVRefusesTheFileOfAnApprovedCV(t *testing.T) {
 	allowed, _ := cvFolders(t)
 	if err := os.WriteFile(filepath.Join(allowed, "approved.pdf"), approvedPDF, 0o600); err != nil {
@@ -385,13 +386,22 @@ func TestUploadCVRefusesTheFileOfAnApprovedCV(t *testing.T) {
 		t.Fatalf("want one upload, got %d", n)
 	}
 
-	// Without the list there is no telling, so nothing is sent.
-	fake.cvListFails.Store(true)
-	if res, text = call(t, cs, "upload_cv", map[string]any{"path": "cv.pdf"}); !res.IsError || !strings.Contains(text, "nothing was uploaded") {
-		t.Fatalf("upload_cv should refuse when the CVs cannot be listed: %v: %s", res.IsError, text)
+	// An API set back to an older version after its contract was read: it finds
+	// no file under that name, so it cannot clear anything.
+	fake.oldUpload.Store(true)
+	if res, text = call(t, cs, "upload_cv", map[string]any{"path": "approved.pdf"}); !res.IsError || !strings.Contains(text, "No file was uploaded") {
+		t.Fatalf("an older API must refuse the upload by itself: %v: %s", res.IsError, text)
 	}
 	if n := uploads(fake); n != 1 {
-		t.Fatalf("an upload went out without the check: %d uploads", n)
+		t.Fatalf("an older API stored the upload: %d uploads", n)
+	}
+
+	cs, fake = connectOptions(t, Options{Token: "test-token", CVDir: allowed}, nil, nil, true, true)
+	if res, text = call(t, cs, "upload_cv", map[string]any{"path": "cv.pdf"}); !res.IsError || !strings.Contains(text, "nothing was uploaded") || !strings.Contains(text, "contract 32") {
+		t.Fatalf("upload_cv should refuse an API that would clear the approval: %v: %s", res.IsError, text)
+	}
+	if n := uploads(fake); n != 0 {
+		t.Fatalf("an upload went to an API that would clear the approval: %d uploads", n)
 	}
 }
 

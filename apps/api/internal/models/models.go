@@ -413,6 +413,7 @@ type OutboxEntry struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 	ApprovedAt        *time.Time     `json:"approved_at,omitempty"`
 	SentAt            *time.Time     `json:"sent_at,omitempty"`
+	Version           int64          `json:"version"` // raised each time the entry is prepared again
 	Job               *Job           `json:"job,omitempty"`
 	CV                *OutboxCV      `json:"cv,omitempty"`
 }

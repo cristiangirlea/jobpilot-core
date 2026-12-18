@@ -3,6 +3,7 @@ package matching
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,40 +142,66 @@ func EvaluateWith(profile models.Profile, blacklist []models.BlacklistEntry, fil
 	return e
 }
 
-func checkCompany(e *models.Evaluation, p models.Profile, list []models.BlacklistEntry, job models.JobInput) {
-	targetAliases, domain := company.Aliases(job.Company), company.NormalizeDomain(job.CompanyDomain)
-	type known struct{ name, domain, reason string }
-	var entries []known
-	for _, x := range p.Experiences {
+// knownCompany is a company the user never applies to: an employer of theirs,
+// or one they excluded.
+type knownCompany struct {
+	name, domain, reason string
+	aliases              []string
+}
+
+func knownCompanies(roles []models.WorkExperience, list []models.BlacklistEntry) []knownCompany {
+	var out []knownCompany
+	add := func(name, domain, reason string) {
+		out = append(out, knownCompany{name, company.NormalizeDomain(domain), reason, company.Aliases(name)})
+	}
+	for _, x := range roles {
 		reason := "previous employer"
 		if x.Current {
 			reason = "current employer"
 		}
-		entries = append(entries, known{x.Company, x.CompanyDomain, reason})
+		add(x.Company, x.CompanyDomain, reason)
 	}
 	for _, x := range list {
-		entries = append(entries, known{x.CompanyName, x.CompanyDomain, "company blacklist"})
+		add(x.CompanyName, x.CompanyDomain, "company blacklist")
 	}
-	for _, x := range entries {
-		knownAliases := company.Aliases(x.name)
-		d := company.NormalizeDomain(x.domain)
-		exact := false
-		for _, n := range knownAliases {
-			for _, target := range targetAliases {
-				if n == target {
-					exact = true
-				}
+	return out
+}
+
+// rejects is why a job at this company is refused, or "".
+func (k knownCompany) rejects(aliases []string, domain string) string {
+	if slices.ContainsFunc(k.aliases, func(n string) bool { return slices.Contains(aliases, n) }) {
+		return "Company matches " + k.reason + ": " + k.name
+	}
+	if domain != "" && k.domain == domain {
+		return "Company domain matches " + k.reason + ": " + k.domain
+	}
+	return ""
+}
+
+// CompanyRule returns the part of Evaluate that refuses a job for its company:
+// the reasons, none when the company is neither an employer nor excluded.
+func CompanyRule(roles []models.WorkExperience, list []models.BlacklistEntry) func(name, domain string) []string {
+	known := knownCompanies(roles, list)
+	return func(name, domain string) []string {
+		var reasons []string
+		aliases, domain := company.Aliases(name), company.NormalizeDomain(domain)
+		for _, k := range known {
+			if reason := k.rejects(aliases, domain); reason != "" {
+				reasons = appendUnique(reasons, reason)
 			}
 		}
-		if exact {
-			e.RejectionReasons = appendUnique(e.RejectionReasons, "Company matches "+x.reason+": "+x.name)
+		return reasons
+	}
+}
+
+func checkCompany(e *models.Evaluation, p models.Profile, list []models.BlacklistEntry, job models.JobInput) {
+	targetAliases, domain := company.Aliases(job.Company), company.NormalizeDomain(job.CompanyDomain)
+	for _, x := range knownCompanies(p.Experiences, list) {
+		if reason := x.rejects(targetAliases, domain); reason != "" {
+			e.RejectionReasons = appendUnique(e.RejectionReasons, reason)
 			continue
 		}
-		if domain != "" && d != "" && domain == d {
-			e.RejectionReasons = appendUnique(e.RejectionReasons, "Company domain matches "+x.reason+": "+d)
-			continue
-		}
-		for _, n := range knownAliases {
+		for _, n := range x.aliases {
 			for _, target := range targetAliases {
 				if len(n) >= 4 && company.Similarity(n, target) >= .88 {
 					e.Warnings = appendUnique(e.Warnings, "Company name is very similar to "+x.reason+": "+x.name)
