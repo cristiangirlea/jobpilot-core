@@ -139,6 +139,13 @@ func NewReader() *Reader {
 	}
 }
 
+// WithClient replaces the client that asks the boards' own hosts, so a test
+// outside this package can answer for them without a request leaving it.
+func (r *Reader) WithClient(client *http.Client) *Reader {
+	r.client = client
+	return r
+}
+
 // clientFor is the client for a board whose origin base replaces, if set. A
 // board's own hosts are dialled only at public addresses: a name that
 // resolves inward is refused. A configured origin is the operator's choice
@@ -503,7 +510,7 @@ func (r *Reader) doWith(client *http.Client, request *http.Request, out any) err
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode == http.StatusNotFound {
+	if Gone(response.StatusCode) {
 		return ErrNotFound
 	}
 	if response.StatusCode != http.StatusOK {

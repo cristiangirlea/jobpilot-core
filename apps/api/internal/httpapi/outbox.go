@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -314,7 +315,25 @@ func (s *Server) getOutboxEntry(w http.ResponseWriter, r *http.Request) {
 // no sender exists yet, and when one does it will pick up approved entries.
 // Only a browser session reaches it (the consent wrapper).
 func (s *Server) approveOutboxEntry(w http.ResponseWriter, r *http.Request) {
-	entry, err := s.Store.ApproveOutboxEntry(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
+	var body struct {
+		Version int64 `json:"version"`
+	}
+	// Consent is one object and nothing after it.
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(&body) != nil || d.Decode(&struct{}{}) != io.EOF {
+		problem(w, 400, "Expected one JSON object with the version of the application.")
+		return
+	}
+	if body.Version < 1 {
+		problem(w, 422, "An approval names the version of the application it was given for. Reload the page and approve it again.")
+		return
+	}
+	entry, err := s.Store.ApproveOutboxEntry(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), body.Version)
+	if errors.Is(err, store.ErrOutboxChanged) {
+		write(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": OutboxChangedCode})
+		return
+	}
 	if err == nil && entry.Status == models.OutboxApproved && s.Sender != nil {
 		s.Sender.Kick()
 	}

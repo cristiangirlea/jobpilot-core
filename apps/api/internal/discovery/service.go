@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/company"
 	"jobpilot/core/api/internal/generator"
 	"jobpilot/core/api/internal/matching"
@@ -166,22 +165,6 @@ func (s *Service) RunUser(ctx context.Context, userID string) (models.DiscoveryR
 	if len(sources) == 0 {
 		return s.finish(ctx, userID, run, errors.New("add at least one active discovery source"))
 	}
-	profile, err := s.Store.Profile(ctx, userID)
-	if err != nil {
-		return s.finish(ctx, userID, run, err)
-	}
-	blacklist, err := s.Store.Blacklist(ctx, userID)
-	if err != nil {
-		return s.finish(ctx, userID, run, err)
-	}
-	filter, err := s.Store.ActiveFilter(ctx, userID)
-	if err != nil {
-		return s.finish(ctx, userID, run, err)
-	}
-	filterID := ""
-	if filter != nil {
-		filterID = filter.ID
-	}
 	succeeded := 0
 	var sourceErrors []string
 	fetched := make([][]models.DiscoveredJob, len(sources))
@@ -277,7 +260,7 @@ func (s *Service) RunUser(ctx context.Context, userID string) (models.DiscoveryR
 				job.Description = candidate.Input.Description
 			}
 		}
-		evaluation, err := s.saveRunMatch(ctx, userID, filterID, profile, blacklist, filter, job, duplicate)
+		evaluation, err := s.saveRunMatch(ctx, userID, job, duplicate)
 		if err != nil {
 			return s.finish(ctx, userID, run, err)
 		}
@@ -292,7 +275,8 @@ func (s *Service) RunUser(ctx context.Context, userID string) (models.DiscoveryR
 		}
 		if settings.AutoPrepare && evaluation.Score >= settings.MinScore && job.ClosedAt == nil {
 			prepared, prepErr := s.prepare(ctx, userID, job, evaluation)
-			if prepErr != nil {
+			// The user excluded the company after it was scored; go on with the rest.
+			if prepErr != nil && !errors.Is(prepErr, store.ErrApplicationBlocked) {
 				return s.finish(ctx, userID, run, prepErr)
 			}
 			if prepared {
@@ -545,11 +529,6 @@ func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout t
 	for _, link := range []string{job.ApplyURL, job.EmployerURL} {
 		if link == "" || result.Closed {
 			continue
-		}
-		// A Greenhouse board on the employer's own site shows the same page
-		// whether or not the job is open; Greenhouse itself can say.
-		if lookup, ok := ats.GreenhouseLookup(link); ok {
-			link = lookup
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, timeout)
 		closed, reason, err := s.Links.Check(checkCtx, link)

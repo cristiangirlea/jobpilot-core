@@ -140,6 +140,9 @@ func (s *Store) ImportCV(ctx context.Context, uid, id string, body CVImportReque
 		}
 	}
 
+	if err = ps.refuseKnownCompanies(ctx, uid); err != nil {
+		return response, err
+	}
 	response.Profile, err = ps.Profile(ctx, uid)
 	if err != nil {
 		return response, err

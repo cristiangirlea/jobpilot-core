@@ -48,6 +48,20 @@ func scanCV(row pgx.Row) (models.CVDocument, error) {
 // clears approval, because the parse may now differ. Regenerating an identical
 // tailored CV preserves an existing approval, including one granted during reuse.
 func (s *Store) SaveCV(ctx context.Context, userID string, doc models.CVDocument, data []byte) (models.CVDocument, error) {
+	return s.saveCV(ctx, userID, doc, data, false)
+}
+
+// ErrCVApproved refuses an upload of an approved CV's own file.
+var ErrCVApproved = errors.New("this exact file is already stored and approved")
+
+// SaveCVUnlessApproved is SaveCV, except that the file of an approved CV changes
+// nothing: it returns that CV with ErrCVApproved. The row is locked while it is
+// compared, so an approval given a moment before counts.
+func (s *Store) SaveCVUnlessApproved(ctx context.Context, userID string, doc models.CVDocument, data []byte) (models.CVDocument, error) {
+	return s.saveCV(ctx, userID, doc, data, true)
+}
+
+func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument, data []byte, keepApproved bool) (models.CVDocument, error) {
 	if len(cvReviewBlockers(doc)) > 0 {
 		doc.Approved = false
 	}
@@ -80,16 +94,19 @@ func (s *Store) SaveCV(ctx context.Context, userID string, doc models.CVDocument
 			parsed=CASE WHEN cv_documents.kind='tailored' AND EXCLUDED.kind<>'tailored' THEN cv_documents.parsed ELSE EXCLUDED.parsed END,
 			role_family=EXCLUDED.role_family, technologies=EXCLUDED.technologies,
 			approved=false, approved_at=NULL, updated_at=now()
-		WHERE NOT (cv_documents.kind='tailored' AND cv_documents.approved AND EXCLUDED.kind='tailored')
+		WHERE NOT (cv_documents.approved AND ($16 OR cv_documents.kind='tailored' AND EXCLUDED.kind='tailored'))
 		RETURNING `+cvColumns,
 		userID, doc.Kind, doc.Label, doc.Filename, doc.Format, doc.ContentType, doc.SizeBytes,
-		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved))
+		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved, keepApproved))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The conflict row is locked but unchanged: reuse it without moving
 		// its outbox entries or rewriting the original posting's review.
 		saved, err = scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND fingerprint=$2`, userID, doc.Fingerprint))
 		if err != nil {
 			return models.CVDocument{}, err
+		}
+		if keepApproved {
+			return saved, ErrCVApproved
 		}
 		return saved, tx.Commit(ctx)
 	}
@@ -212,15 +229,31 @@ func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.C
 	return saved, tx.Commit(ctx)
 }
 
+// DeleteCV removes a CV and, as withdrawing its approval does, takes back the
+// approval of every application carrying it that has not been posted.
 func (s *Store) DeleteCV(ctx context.Context, userID, id string) error {
-	tag, err := s.DB.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id)
+	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	defer tx.Rollback(ctx)
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id FROM cv_documents WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id).Scan(&locked); err != nil {
+		return err
 	}
-	return nil
+	// Locked first, so an approval given at this moment is seen below.
+	if _, err := tx.Exec(ctx, `SELECT id FROM application_outbox WHERE user_id=$1 AND cv_document_id=$2 ORDER BY id FOR UPDATE`, userID, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
+			notices=array_append(notices,$3), updated_at=now()
+		WHERE user_id=$1 AND cv_document_id=$2 AND `+approvalStands, userID, id, CVDeletedNotice); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // LatestBaseCV returns the user's uploaded CV that applications draw on: the
