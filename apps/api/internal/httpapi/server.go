@@ -146,6 +146,9 @@ import (
 //	33: while the server sends email, POST /api/outbox/{id}/approve answers
 //	   403 for an account whose address is not verified, and the sender marks
 //	   such an account's approved entries failed instead of sending them.
+//	34: POST /api/answers stores the approval it was sent also for wording
+//	   already in the bank, and POST and PATCH /api/answers keep the source
+//	   of wording they do not change.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -155,7 +158,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 33
+const Contract = 34
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
