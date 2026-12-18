@@ -15,10 +15,16 @@ const (
 	SendInterrupted     = "Sending was interrupted before anything reached the employer. Prepare the application again to send it, or apply on the employer's site."
 	SendOutcomeUnknown  = "Sending was interrupted while the application was on its way to the employer, so it may have arrived. Check with them before applying again; JobPilot will not send it a second time."
 	SendAttemptedBefore = "An earlier send of this application may have reached the employer, so JobPilot will not send it again. Check with them, and apply on their site if it did not arrive."
+	SendUnverified      = "Your email address is not verified, so nothing was sent. Open the link we sent you, or send a new one from Settings, then prepare the application again."
 )
 
 // ErrOutboxSending is returned when an entry is rebuilt while it is being sent.
 var ErrOutboxSending = errors.New("this application is being sent right now and cannot be composed again")
+
+// ErrSendStopped says a claimed entry is no longer this send's: its approval
+// was taken back before the post, or it was written off as interrupted. An
+// approval given again has its own time, so it belongs to the next claim.
+var ErrSendStopped = errors.New("the application is no longer being sent")
 
 // sendingRefusal answers an approval or a cancellation of an entry in flight.
 const sendingRefusal = OutboxRefusal("This application is being sent right now.")
@@ -36,9 +42,11 @@ type OutboxClaim struct {
 // first, as approving checked it: the CV, the reviewed answers, the posting,
 // and the user's rules for the job may all have changed since. An entry that
 // fails those checks, or that was posted once before, is marked failed instead.
+// With verifiedOnly, an entry of an account whose email is not verified is
+// refused too: it may have been approved before the server sent email.
 // ok is false when nothing is due. onlyUser limits the claim to one user's
 // entries, so a test never takes another's; the sender passes "".
-func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyUser string) (OutboxClaim, bool, error) {
+func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verifiedOnly bool, onlyUser string) (OutboxClaim, bool, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return OutboxClaim{}, false, err
@@ -47,10 +55,12 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyU
 
 	var claim OutboxClaim
 	var id string
-	var attempted bool
-	err = tx.QueryRow(ctx, `SELECT id, user_id, submit_attempted_at IS NOT NULL FROM application_outbox
+	var attempted, verified bool
+	err = tx.QueryRow(ctx, `SELECT id, user_id, submit_attempted_at IS NOT NULL,
+			EXISTS(SELECT 1 FROM users u WHERE u.id=user_id AND u.email_verified_at IS NOT NULL)
+		FROM application_outbox
 		WHERE status='approved' AND approved_at <= now() - make_interval(secs => $1) AND ($2='' OR user_id::text=$2)
-		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser).Scan(&id, &claim.UserID, &attempted)
+		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser).Scan(&id, &claim.UserID, &attempted, &verified)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxClaim{}, false, nil
 	}
@@ -65,6 +75,8 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyU
 	refusal := OutboxRefusal("")
 	if attempted {
 		refusal = SendAttemptedBefore
+	} else if verifiedOnly && !verified {
+		refusal = SendUnverified
 	}
 	if refusal == "" {
 		var rejected bool
@@ -98,24 +110,63 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, onlyU
 }
 
 // RecordSubmitAttempt notes, just before an entry is posted, that it may reach
-// the employer from now on. It fails unless the entry is still being sent, so
-// an entry already written off as interrupted is never posted after all.
-func (s *Store) RecordSubmitAttempt(ctx context.Context, userID, id string, cvUpdatedAt *time.Time) error {
-	tag, err := s.DB.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, updated_at=now()
-		WHERE user_id=$1 AND id=$2 AND status='sending'`, userID, id, cvUpdatedAt)
+// the employer from now on. It checks the approval once more in the same
+// transaction, since the employer's form was fetched after the claim. A CV or
+// an answer that no longer stands approved sends the entry back to review; any
+// other refusal is returned for the send to fail with. Holding the entry's row
+// makes a withdrawal come either before the post, which then never happens, or
+// after it has begun.
+func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUpdatedAt *time.Time) error {
+	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return errors.New("the application is no longer being sent")
+	defer tx.Rollback(ctx)
+	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
+		WHERE user_id=$1 AND id=$2 AND status='sending' AND submit_attempted_at IS NULL AND approved_at=$3 FOR UPDATE`,
+		claim.UserID, claim.Entry.ID, claim.Entry.ApprovedAt))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSendStopped
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if refusal, err := matchRefusal(ctx, tx, claim.UserID, entry.JobID); err != nil {
+		return err
+	} else if refusal != "" {
+		return refusal
+	}
+	refusal, notice, err := contentRefusal(ctx, tx, claim.UserID, entry)
+	if err != nil {
+		return err
+	}
+	if refusal != "" {
+		if err := returnToReview(ctx, tx, claim.UserID, entry.ID, notice); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return ErrSendStopped
+	}
+	if refusal, err := closedRefusal(ctx, tx, entry.JobID); err != nil {
+		return err
+	} else if refusal != "" {
+		return refusal
+	}
+	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, updated_at=now()
+		WHERE user_id=$1 AND id=$2`, claim.UserID, entry.ID, cvUpdatedAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // FinishOutboxSend records how a send ended: sent, or failed with the reason
 // the user reads. A sent entry's application is marked applied, unless it has
-// already moved further along.
-func (s *Store) FinishOutboxSend(ctx context.Context, userID, id string, sent bool, reason string) error {
+// already moved further along. It is ErrSendStopped when the entry is no longer
+// this claim's to finish.
+func (s *Store) FinishOutboxSend(ctx context.Context, claim OutboxClaim, sent bool, reason string) error {
+	userID, id := claim.UserID, claim.Entry.ID
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
@@ -128,8 +179,11 @@ func (s *Store) FinishOutboxSend(ctx context.Context, userID, id string, sent bo
 	var application *string
 	err = tx.QueryRow(ctx, `UPDATE application_outbox SET status=$3, error=$4,
 			sent_at=CASE WHEN $3='sent' THEN now() ELSE sent_at END, updated_at=now()
-		WHERE user_id=$1 AND id=$2 AND status='sending' RETURNING application_id`,
-		userID, id, status, reason).Scan(&application)
+		WHERE user_id=$1 AND id=$2 AND status='sending' AND approved_at=$5 RETURNING application_id`,
+		userID, id, status, reason, claim.Entry.ApprovedAt).Scan(&application)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSendStopped
+	}
 	if err != nil {
 		return err
 	}
