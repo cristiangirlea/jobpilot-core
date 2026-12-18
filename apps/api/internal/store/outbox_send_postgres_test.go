@@ -114,13 +114,14 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 
 	t.Run("a submit without a CV records no version", func(t *testing.T) {
 		entry := approved("no-cv-version", false)
-		if got, ok := claim(0); !ok || got.Entry.ID != entry.ID {
+		got, ok := claim(0)
+		if !ok || got.Entry.ID != entry.ID {
 			t.Fatal("expected the entry taken")
 		}
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET sent_cv_updated_at=$2 WHERE id=$1`, entry.ID, cv.UpdatedAt); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.RecordSubmitAttempt(ctx, ana.ID, entry.ID, nil); err != nil {
+		if err := st.RecordSubmitAttempt(ctx, got, nil); err != nil {
 			t.Fatal(err)
 		}
 		var version, attempted *time.Time
@@ -130,7 +131,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if version != nil || attempted == nil {
 			t.Fatalf("want NULL CV version and a submit attempt, got %v, %v", version, attempted)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, "fake outcome"); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, false, "fake outcome"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -148,10 +149,10 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 			t.Fatal("an entry being sent must not be taken twice")
 		}
 		refusedWhileSending(entry.ID)
-		if err := st.RecordSubmitAttempt(ctx, ana.ID, entry.ID, nil); err != nil {
+		if err := st.RecordSubmitAttempt(ctx, got, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, true, "ignored"); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, true, "ignored"); err != nil {
 			t.Fatal(err)
 		}
 		sent := stored(entry.ID)
@@ -166,7 +167,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM application_events WHERE application_id=$1 AND to_status='applied'`, entry.ApplicationID).Scan(&events); err != nil || events != 1 {
 			t.Fatalf("marking it applied should be recorded once, got %d (%v)", events, err)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, "again"); err == nil {
+		if err := st.FinishOutboxSend(ctx, got, false, "again"); !errors.Is(err, ErrSendStopped) {
 			t.Fatal("a sent entry must not be finished again")
 		}
 		if _, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{JobID: entry.JobID, Status: models.OutboxReady}); !errors.Is(err, ErrOutboxSent) {
@@ -176,11 +177,12 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 
 	t.Run("a hand-back is failed with its reason, and can be prepared again", func(t *testing.T) {
 		entry := approved("handback", false)
-		if got, ok := claim(0); !ok || got.Entry.ID != entry.ID {
+		got, ok := claim(0)
+		if !ok || got.Entry.ID != entry.ID {
 			t.Fatalf("expected the entry taken, got %+v", got)
 		}
 		reason := "The employer's form is protected by a CAPTCHA."
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, reason); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, false, reason); err != nil {
 			t.Fatal(err)
 		}
 		failed := stored(entry.ID)
@@ -200,23 +202,24 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
-		if got, ok := claim(0); !ok || got.Refused != "" {
+		if got, ok = claim(0); !ok || got.Refused != "" {
 			t.Fatalf("a handed-back entry approved again should be sendable, got %+v", got)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, reason); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, false, reason); err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	t.Run("an entry that may have arrived is never sent again", func(t *testing.T) {
 		entry := approved("posted", false)
-		if _, ok := claim(0); !ok {
+		got, ok := claim(0)
+		if !ok {
 			t.Fatal("expected the entry taken")
 		}
-		if err := st.RecordSubmitAttempt(ctx, ana.ID, entry.ID, nil); err != nil {
+		if err := st.RecordSubmitAttempt(ctx, got, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, "The employer's form failed (502)."); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, false, "The employer's form failed (502)."); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{JobID: entry.JobID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID}); err != nil {
@@ -226,7 +229,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		backdate(entry.ID)
-		got, ok := claim(0)
+		got, ok = claim(0)
 		if !ok || got.Refused != SendAttemptedBefore || got.Entry.Status != models.OutboxFailed {
 			t.Fatalf("a posted entry approved again must be refused, got %+v", got)
 		}
@@ -292,6 +295,80 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("a CV withdrawn as the post begins comes wholly before or after it", func(t *testing.T) {
+		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		withdraw := func(approved bool) {
+			t.Helper()
+			if _, err := st.SetCVApproval(bounded, ana.ID, cv.ID, approved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer withdraw(true)
+
+		// Before: the withdrawal holds the entry, uncommitted, when the send asks.
+		entry := approved("withdrawn-first", false)
+		got, ok := claim(0)
+		if !ok || got.Entry.ID != entry.ID {
+			t.Fatalf("expected the entry taken, got %+v", got)
+		}
+		tx, err := pool.Begin(bounded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(bounded, `UPDATE cv_documents SET approved=false WHERE id=$1`, cv.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := syncCVBlocker(bounded, tx, ana.ID, models.CVDocument{ID: cv.ID, Kind: "base"}); err != nil {
+			t.Fatal(err)
+		}
+		recorded := make(chan error, 1)
+		go func() { recorded <- st.RecordSubmitAttempt(bounded, got, nil) }()
+		for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
+			select {
+			case err := <-recorded:
+				t.Fatalf("the attempt must wait for the withdrawal, got %v", err)
+			default:
+			}
+			if err := pool.QueryRow(bounded, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(bounded); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-recorded; !errors.Is(err, ErrSendStopped) {
+			t.Fatalf("want the send stopped, got %v", err)
+		}
+		if back := stored(entry.ID); back.Status != models.OutboxNeedsReview || back.ApprovedAt != nil {
+			t.Fatalf("want the entry in review, got %+v", back)
+		}
+		if err := st.FinishOutboxSend(bounded, got, false, "handed back"); !errors.Is(err, ErrSendStopped) {
+			t.Fatalf("the stopped send must not end the entry, got %v", err)
+		}
+		withdraw(true)
+
+		// After: the attempt is on record, so the entry stays with its send.
+		posted := approved("posted-first", false)
+		if got, ok = claim(0); !ok || got.Entry.ID != posted.ID {
+			t.Fatalf("expected the entry taken, got %+v", got)
+		}
+		if err := st.RecordSubmitAttempt(bounded, got, nil); err != nil {
+			t.Fatal(err)
+		}
+		withdraw(false)
+		if during := stored(posted.ID); during.Status != models.OutboxSending {
+			t.Fatalf("an entry being posted is past taking back, got %s", during.Status)
+		}
+		if err := st.RecordSubmitAttempt(bounded, got, nil); !errors.Is(err, ErrSendStopped) {
+			t.Fatalf("a claim posts once, got %v", err)
+		}
+		if err := st.FinishOutboxSend(bounded, got, true, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("the sender's claim takes a due entry of any user", func(t *testing.T) {
 		// Approved thirty years ago and claimed with a twenty-year delay: no
 		// other test's entry is that old, so the claim for every user takes
@@ -304,21 +381,23 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if err != nil || !ok || got.Entry.ID != entry.ID || got.UserID != ana.ID || got.Entry.Status != models.OutboxSending {
 			t.Fatalf("the claim for every user should take Ana's due entry, got %+v (ok %v, %v)", got, ok, err)
 		}
-		if err := st.FinishOutboxSend(ctx, ana.ID, entry.ID, false, "fake outcome"); err != nil {
+		if err := st.FinishOutboxSend(ctx, got, false, "fake outcome"); err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	t.Run("a stopped send is written off, and says whether it may have arrived", func(t *testing.T) {
 		before := approved("stopped-before", false)
-		if got, ok := claim(0); !ok || got.Entry.ID != before.ID {
-			t.Fatalf("expected the first entry taken, got %+v", got)
+		beforeClaim, ok := claim(0)
+		if !ok || beforeClaim.Entry.ID != before.ID {
+			t.Fatalf("expected the first entry taken, got %+v", beforeClaim)
 		}
 		during := approved("stopped-during", false)
-		if got, ok := claim(0); !ok || got.Entry.ID != during.ID {
-			t.Fatalf("expected the second entry taken, got %+v", got)
+		duringClaim, ok := claim(0)
+		if !ok || duringClaim.Entry.ID != during.ID {
+			t.Fatalf("expected the second entry taken, got %+v", duringClaim)
 		}
-		if err := st.RecordSubmitAttempt(ctx, ana.ID, during.ID, nil); err != nil {
+		if err := st.RecordSubmitAttempt(ctx, duringClaim, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET updated_at=now()-interval '1 hour' WHERE id IN ($1,$2)`, before.ID, during.ID); err != nil {
@@ -358,7 +437,7 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		if got := stored(during.ID); got.Status != models.OutboxFailed || got.Error != SendOutcomeUnknown {
 			t.Fatalf("one stopped after posting may have arrived, got %+v", got)
 		}
-		if err := st.RecordSubmitAttempt(ctx, ana.ID, before.ID, nil); err == nil {
+		if err := st.RecordSubmitAttempt(ctx, beforeClaim, nil); !errors.Is(err, ErrSendStopped) {
 			t.Fatal("an entry written off must never be posted after all")
 		}
 	})
