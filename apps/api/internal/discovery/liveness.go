@@ -56,21 +56,21 @@ func NewLinkChecker(allowPrivate bool) *LinkChecker {
 // Check fetches link and reports whether the posting has closed. Only a
 // definite answer closes a job; an error means "unknown", never "closed".
 func (c *LinkChecker) Check(ctx context.Context, link string) (closed bool, reason string, err error) {
+	client := *c.client
+	link, client.CheckRedirect = ats.AskPosting(link)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
 		return false, "", err
 	}
 	req.Header.Set("User-Agent", "JobPilot link check (self-hosted job tracker)")
-	res, err := c.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return false, "", err
 	}
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	closed, reason = closedBy(res.StatusCode, res.Request.URL)
-	// Personio sends a company it no longer hosts to its own home page, which
-	// answers 200 like any live page would.
-	if !closed && ats.PersonioSiteGone(link, res.Request.URL) {
+	if !closed && ats.SentAway(res) {
 		closed, reason = true, ReasonBoard
 	}
 	return closed, reason, nil
@@ -87,7 +87,7 @@ func closedBy(status int, final *url.URL) (bool, string) {
 	case http.StatusNotFound:
 		return true, ReasonNotFound
 	}
-	if final != nil && strings.HasSuffix(final.Hostname(), "greenhouse.io") && final.Query().Get("error") == "true" {
+	if ats.GreenhouseClosed(final) {
 		return true, ReasonBoard
 	}
 	return false, ""
