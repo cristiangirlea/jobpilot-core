@@ -136,12 +136,20 @@ const (
 // its CV lost its approval.
 const CVWithdrawnNotice = "You had approved this application, but its CV is no longer approved, so the application needs approving again."
 
+// CVDeletedNotice does the same for a CV that is gone: deleting one leaves the
+// entry without any (the column is set to null), which no blocker records.
+const CVDeletedNotice = "This application's CV was deleted. Prepare it again to attach another."
+
 func cvBlocker(kind string) string {
 	if kind == "base" {
 		return BaseCVBlocker
 	}
 	return CVBlocker
 }
+
+// approvalStands is the entries whose approval can still be taken back: the
+// approved ones, and those taken for sending until their post begins.
+const approvalStands = `(status='approved' OR (status='sending' AND submit_attempted_at IS NULL))`
 
 // syncCVBlocker carries a CV's approval into the entries that carry it. Sent
 // and cancelled entries are history and stay as they are.
@@ -160,7 +168,7 @@ func syncCVBlocker(ctx context.Context, tx pgx.Tx, userID string, doc models.CVD
 			blockers=array_append(blockers,$3),
 			notices=CASE WHEN approved_at IS NOT NULL THEN array_append(notices,$4) ELSE notices END,
 			status='needs_review', approved_at=NULL, updated_at=now()
-		WHERE user_id=$1 AND cv_document_id=$2 AND NOT ($3=ANY(blockers)) AND status IN ('needs_review','ready','approved')`,
+		WHERE user_id=$1 AND cv_document_id=$2 AND NOT ($3=ANY(blockers)) AND (status IN ('needs_review','ready') OR `+approvalStands+`)`,
 		userID, doc.ID, blocker, CVWithdrawnNotice)
 	return err
 }
@@ -405,47 +413,63 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, versi
 
 // approvalRefusal is the first reason the entry cannot be approved now, or "".
 func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (OutboxRefusal, error) {
-	// A match rejected since the entry was composed, by a filter or by
-	// application history, cannot be approved; the sender checks it again.
+	if refusal, err := matchRefusal(ctx, tx, userID, entry.JobID); err != nil || refusal != "" {
+		return refusal, err
+	}
+	if len(entry.Blockers) > 0 {
+		return OutboxRefusal("This application cannot be approved yet: " + entry.Blockers[0]), nil
+	}
+	if refusal, _, err := contentRefusal(ctx, tx, userID, entry); err != nil || refusal != "" {
+		return refusal, err
+	}
+	return closedRefusal(ctx, tx, entry.JobID)
+}
+
+// matchRefusal is set when the user's match for the job was rejected since the
+// entry was composed, by a filter or by application history.
+func matchRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string) (OutboxRefusal, error) {
 	var rejected bool
-	err := tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, userID, entry.JobID).Scan(&rejected)
+	err := tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, userID, jobID).Scan(&rejected)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	if rejected {
 		return OutboxRefusal(ErrApplicationBlocked.Error()), nil
 	}
-	if len(entry.Blockers) > 0 {
-		return OutboxRefusal("This application cannot be approved yet: " + entry.Blockers[0]), nil
-	}
+	return "", nil
+}
 
-	// The CV. Deleting it leaves the entry without one (the column is set to
-	// null), which no blocker records.
+// contentRefusal is why the CV or an answer the entry carries does not stand
+// approved now, or "". notice is what to leave on an entry that goes back to
+// review for it.
+func contentRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (refusal OutboxRefusal, notice string, err error) {
 	if entry.CVDocumentID == "" {
-		return OutboxRefusal("This application's CV was deleted. Prepare it again to attach another."), nil
+		return CVDeletedNotice, CVDeletedNotice, nil
 	}
 	var kind string
 	var cvApproved bool
 	err = tx.QueryRow(ctx, `SELECT kind, approved FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, entry.CVDocumentID).Scan(&kind, &cvApproved)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return OutboxRefusal("This application's CV was deleted. Prepare it again to attach another."), nil
+		return CVDeletedNotice, CVDeletedNotice, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !cvApproved {
-		return OutboxRefusal(cvBlocker(kind)), nil
+		return OutboxRefusal(cvBlocker(kind)), CVWithdrawnNotice, nil
 	}
-
 	for _, answer := range entry.Answers {
 		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer); err != nil || refusal != "" {
-			return refusal, err
+			return refusal, AnswerWithdrawnNotice, err
 		}
 	}
+	return "", "", nil
+}
 
-	// The posting may have closed after the entry was composed.
+// closedRefusal is set when the posting closed after the entry was composed.
+func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal, error) {
 	var reason string
-	err = tx.QueryRow(ctx, `SELECT closed_reason FROM jobs WHERE id=$1 AND closed_at IS NOT NULL`, entry.JobID).Scan(&reason)
+	err := tx.QueryRow(ctx, `SELECT closed_reason FROM jobs WHERE id=$1 AND closed_at IS NOT NULL`, jobID).Scan(&reason)
 	if err == nil {
 		return OutboxRefusal(fmt.Sprintf("This posting has closed: %s. It can no longer be applied to.", reason)), nil
 	}
@@ -569,8 +593,9 @@ func sameSent(a, b, kind string) bool {
 const AnswerWithdrawnNotice = "You had approved this application, but an answer it carries was changed or is no longer approved in the answer bank, so the application needs approving again."
 
 // syncAnswerApproval carries a change to one bank answer into the approved
-// entries that carry it, as syncCVBlocker does for a CV: an entry whose answer
-// no longer stands reviewed goes back to needs_review with a notice. It runs
+// entries that carry it, those taken for sending but not posted yet included,
+// as syncCVBlocker does for a CV: an entry whose answer no longer stands
+// reviewed goes back to needs_review with a notice. It runs
 // after the change has committed, one entry per transaction, locking the entry
 // before the answer as approving and sending do, so it cannot deadlock with
 // them; a change made while an approval holds the answer waits for it, and
@@ -580,7 +605,7 @@ func (s *Store) syncAnswerApproval(ctx context.Context, userID, answerID string)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	rows, err := s.DB.Query(ctx, `SELECT id FROM application_outbox
-		WHERE user_id=$1 AND status='approved' AND answers @> jsonb_build_array(jsonb_build_object('entry_id',$2::text))`,
+		WHERE user_id=$1 AND `+approvalStands+` AND answers @> jsonb_build_array(jsonb_build_object('entry_id',$2::text))`,
 		userID, answerID)
 	var ids []string
 	if err == nil {
@@ -606,9 +631,9 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 	}
 	defer tx.Rollback(ctx)
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
-		WHERE user_id=$1 AND id=$2 AND status='approved' FOR UPDATE`, userID, id))
+		WHERE user_id=$1 AND id=$2 AND `+approvalStands+` FOR UPDATE`, userID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // taken for sending, recomposed or cancelled meanwhile
+		return nil // posted, recomposed or cancelled meanwhile
 	}
 	if err != nil {
 		return err
@@ -624,14 +649,21 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 		if refusal == "" {
 			continue
 		}
-		if _, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
-				notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
-			WHERE user_id=$1 AND id=$2`, userID, id, AnswerWithdrawnNotice); err != nil {
+		if err := returnToReview(ctx, tx, userID, id, AnswerWithdrawnNotice); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
 	return nil
+}
+
+// returnToReview takes an entry's approval back, with a notice saying why. The
+// caller holds the entry's row.
+func returnToReview(ctx context.Context, tx pgx.Tx, userID, id, notice string) error {
+	_, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
+			notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
+		WHERE user_id=$1 AND id=$2`, userID, id, notice)
+	return err
 }
 
 // CancelOutboxEntry drops an entry from the queue. A sent one is history and

@@ -123,6 +123,12 @@ import (
 //	   sent to the login page with error=google_rate_limited.
 //	26: POST /api/jobs/find runs once per account in 30 seconds; a call
 //	   inside that window scores nothing and answers 429 with Retry-After.
+//	27: GET /api/profile gives every list as [], never null, also for an
+//	   account that has saved nothing.
+//	28: withdrawing a CV's approval, and the answer changes of 21 and 24,
+//	   also send an entry being sent back to needs_review until its post
+//	   begins; the sender checks the approval once more as it records the
+//	   post.
 //	29: POST /api/outbox/{id}/approve takes the version the entry was shown
 //	   at (422 without one) and answers 409 with code outbox_changed when the
 //	   entry was prepared again since; outbox entries carry version.

@@ -238,9 +238,9 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent.ID); err != nil {
 			t.Fatal(err)
 		}
-		// Taken by the sender: its own check already ran, and the send is its own.
+		// Its post has begun, so it may already have reached the employer.
 		sending := approved(t, "sending", carrying("Motivation?", answer, true))
-		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending' WHERE id=$1`, sending.ID); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', submit_attempted_at=now() WHERE id=$1`, sending.ID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", false, "", ""); err != nil {
@@ -253,7 +253,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatalf("a sent entry is history, got %s with %q", got.Status, got.Notices)
 		}
 		if got := stored(t, sending.ID); got.Status != models.OutboxSending || len(got.Notices) != 0 {
-			t.Fatalf("an entry being sent is the sender's, got %s with %q", got.Status, got.Notices)
+			t.Fatalf("an entry being posted is past taking back, got %s with %q", got.Status, got.Notices)
 		}
 	})
 
