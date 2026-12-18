@@ -127,7 +127,12 @@ func (s *Store) UpdateProfile(c context.Context, u string, change func(*models.P
 	return saved, err
 }
 func (s *Store) AddExperience(c context.Context, u string, x models.WorkExperience) (models.WorkExperience, error) {
-	err := s.writeProfile(c, u, func(ps *profileStore) (e error) { x, e = ps.AddExperience(c, u, x); return })
+	err := s.writeProfile(c, u, func(ps *profileStore) (e error) {
+		if x, e = ps.AddExperience(c, u, x); e != nil {
+			return e
+		}
+		return ps.refuseKnownCompanies(c, u)
+	})
 	return x, err
 }
 func (s *Store) AddSkill(c context.Context, u string, x models.Skill) (models.Skill, error) {
@@ -139,7 +144,12 @@ func (s *Store) AddProject(c context.Context, u string, x models.Project) (model
 	return x, err
 }
 func (s *Store) AddBlacklist(c context.Context, u string, x models.BlacklistEntry) (models.BlacklistEntry, error) {
-	err := s.writeProfile(c, u, func(ps *profileStore) (e error) { x, e = ps.AddBlacklist(c, u, x); return })
+	err := s.writeProfile(c, u, func(ps *profileStore) (e error) {
+		if x, e = ps.AddBlacklist(c, u, x); e != nil {
+			return e
+		}
+		return ps.refuseKnownCompanies(c, u)
+	})
 	return x, err
 }
 

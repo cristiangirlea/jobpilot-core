@@ -229,15 +229,31 @@ func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.C
 	return saved, tx.Commit(ctx)
 }
 
+// DeleteCV removes a CV and, as withdrawing its approval does, takes back the
+// approval of every application carrying it that has not been posted.
 func (s *Store) DeleteCV(ctx context.Context, userID, id string) error {
-	tag, err := s.DB.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id)
+	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	defer tx.Rollback(ctx)
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id FROM cv_documents WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id).Scan(&locked); err != nil {
+		return err
 	}
-	return nil
+	// Locked first, so an approval given at this moment is seen below.
+	if _, err := tx.Exec(ctx, `SELECT id FROM application_outbox WHERE user_id=$1 AND cv_document_id=$2 ORDER BY id FOR UPDATE`, userID, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
+			notices=array_append(notices,$3), updated_at=now()
+		WHERE user_id=$1 AND cv_document_id=$2 AND `+approvalStands, userID, id, CVDeletedNotice); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // LatestBaseCV returns the user's uploaded CV that applications draw on: the

@@ -123,6 +123,23 @@ import (
 //	   sent to the login page with error=google_rate_limited.
 //	26: POST /api/jobs/find runs once per account in 30 seconds; a call
 //	   inside that window scores nothing and answers 429 with Retry-After.
+//	27: GET /api/profile gives every list as [], never null, also for an
+//	   account that has saved nothing.
+//	28: withdrawing a CV's approval, and the answer changes of 21 and 24,
+//	   also send an entry being sent back to needs_review until its post
+//	   begins; the sender checks the approval once more as it records the
+//	   post.
+//	29: POST /api/outbox/{id}/approve takes the version the entry was shown
+//	   at (422 without one) and answers 409 with code outbox_changed when the
+//	   entry was prepared again since; outbox entries carry version.
+//	30: a discovery run scores each job by the profile, exclusions and filter
+//	   as they are at that moment, not as they were when it started, and goes
+//	   on when preparing an application is refused instead of failing.
+//	31: adding an excluded company or a role, importing a CV and applying or
+//	   restoring a profile repair reject the matches of the companies that are
+//	   then refused in the same transaction, also when the re-score after it
+//	   fails (500 not_rescored). They wait for a scoring pass of that account
+//	   already under way before they save.
 //	32: POST /api/cv takes the file as file_unless_approved too; sent so, the
 //	   file of a CV that is already approved changes nothing and answers 409
 //	   with code cv_approved. Sent as file it clears the approval as before.
@@ -140,6 +157,10 @@ const Contract = 32
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
 const FilterChangedCode = "filter_changed"
+
+// OutboxChangedCode is the code of the 409 an approval gets when the entry was
+// prepared again after the version it names.
+const OutboxChangedCode = "outbox_changed"
 
 // CVApprovedCode is the code of the 409 an upload as file_unless_approved
 // gets for the file of a CV the user already approved.
@@ -609,7 +630,10 @@ func (s *Server) addExperience(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "Company and title are required.")
 		return
 	}
-	x, e := s.Store.AddExperience(r.Context(), auth.UserID(r.Context()), x)
+	e := s.saveCompanies(r, func(ctx context.Context, uid string) (e error) {
+		x, e = s.Store.AddExperience(ctx, uid, x)
+		return e
+	})
 	if e == nil {
 		e = s.reevaluateJobs(r)
 	}
@@ -701,7 +725,10 @@ func (s *Server) addBlacklist(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "Company name is required.")
 		return
 	}
-	x, e := s.Store.AddBlacklist(r.Context(), auth.UserID(r.Context()), x)
+	e := s.saveCompanies(r, func(ctx context.Context, uid string) (e error) {
+		x, e = s.Store.AddBlacklist(ctx, uid, x)
+		return e
+	})
 	if e == nil {
 		e = s.reevaluateJobs(r)
 	}
@@ -814,6 +841,19 @@ func (s *Server) saveFilter(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) deleteFilter(w http.ResponseWriter, r *http.Request) {
 	s.deleteAndReevaluate(w, r, "filter_presets", "Filter not found.")
+}
+
+// saveCompanies runs a save that can add a company to refuse, which rejects that
+// company's matches with it. It holds the matching lock, so a pass that read the
+// older companies has written its matches before the save and cannot open one
+// again after it. The wait can be long, and the save still happens if the client
+// goes away meanwhile.
+func (s *Server) saveCompanies(r *http.Request, save func(ctx context.Context, uid string) error) error {
+	uid := auth.UserID(r.Context())
+	defer s.Discovery.LockMatching(uid)()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
+	defer cancel()
+	return save(ctx, uid)
 }
 
 // reevaluateJobs re-scores every match after a profile change. The change is

@@ -11,13 +11,29 @@ import (
 	"jobpilot/core/api/internal/store"
 )
 
-// saveRunMatch scores one job of a run. With shadow scoring (or scoring with the extraction), a known job is read and saved under the matching lock, so this write and the one made when an answer is stored cannot overwrite each other's newer shadow.
-func (s *Service) saveRunMatch(ctx context.Context, userID, filterID string, profile models.Profile, blacklist []models.BlacklistEntry, filter *models.FilterPreset, job models.Job, duplicate bool) (models.Evaluation, error) {
+// saveRunMatch scores one job of a run. It reads the rules and saves under the matching lock, since a run takes minutes: a change saved meanwhile is either read here, or re-scored after this write. A known job is also scored from its stored extraction when shadow scoring is on.
+func (s *Service) saveRunMatch(ctx context.Context, userID string, job models.Job, duplicate bool) (models.Evaluation, error) {
+	defer s.LockMatching(userID)()
+	profile, err := s.Store.Profile(ctx, userID)
+	if err != nil {
+		return models.Evaluation{}, err
+	}
+	blacklist, err := s.Store.Blacklist(ctx, userID)
+	if err != nil {
+		return models.Evaluation{}, err
+	}
+	filter, err := s.Store.ActiveFilter(ctx, userID)
+	if err != nil {
+		return models.Evaluation{}, err
+	}
+	filterID := ""
+	if filter != nil {
+		filterID = filter.ID
+	}
 	now := time.Now()
 	evaluation := matching.Evaluate(profile, blacklist, filter, job.JobInput, now)
 	item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
 	if duplicate && s.ShadowScoring {
-		defer s.LockMatching(userID)()
 		answers, err := s.CurrentExtractions(ctx, job.ID)
 		if err != nil {
 			return evaluation, err
@@ -26,7 +42,7 @@ func (s *Service) saveRunMatch(ctx context.Context, userID, filterID string, pro
 		evaluation = matching.Visible(evaluation, item.Shadow, s.UseExtraction)
 		item.Evaluation = evaluation
 	}
-	_, err := s.Store.SaveJobEvaluation(ctx, userID, filterID, item)
+	_, err = s.Store.SaveJobEvaluation(ctx, userID, filterID, item)
 	return evaluation, err
 }
 

@@ -102,7 +102,7 @@ func TestSaveRunMatchWithExtractionAgainstPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := &Service{Store: st, ExtractionModel: model, ShadowScoring: true, UseExtraction: tc.use}
-			got, err := svc.saveRunMatch(ctx, userID, "", profile, nil, nil, job, tc.duplicate)
+			got, err := svc.saveRunMatch(ctx, userID, job, tc.duplicate)
 			want := matching.Evaluate(profile, nil, nil, job.JobInput, time.Now())
 			if tc.wantExtraction {
 				want = matching.EvaluateWith(profile, nil, nil, job.JobInput, answer.Extraction, time.Now())
