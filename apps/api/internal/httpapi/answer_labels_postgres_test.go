@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"unicode"
 
 	"jobpilot/core/api/internal/models"
+	"jobpilot/core/api/internal/store"
 )
 
 // Approving a draft as it is keeps saying who wrote it, an edit makes the user
@@ -123,7 +125,8 @@ func TestAnswerLabelsPostgres(t *testing.T) {
 		is(t, save(wording, nil), first.ID, "human", true, wording)
 
 		// A draft generated again decides nothing: same wording keeps the
-		// approval and its author, new wording waits for the user.
+		// approval and its author, new wording leaves an approved answer as it
+		// is and replaces an unapproved one, to wait for the user.
 		again := first
 		again.ID, again.Source, again.Approved = "", "ai", false
 		got, err := st.SaveDraftAnswer(ctx, ana.ID, again)
@@ -132,6 +135,10 @@ func TestAnswerLabelsPostgres(t *testing.T) {
 		}
 		is(t, got, first.ID, "human", true, wording)
 		again.Answer = "Something newer."
+		if _, err = st.SaveDraftAnswer(ctx, ana.ID, again); !errors.Is(err, store.ErrAnswerKept) {
+			t.Fatalf("a draft over an approved answer must be refused, got %v", err)
+		}
+		is(t, save(wording, false), first.ID, "human", false, wording)
 		if got, err = st.SaveDraftAnswer(ctx, ana.ID, again); err != nil {
 			t.Fatal(err)
 		}

@@ -149,6 +149,9 @@ import (
 //	34: POST /api/answers stores the approval it was sent also for wording
 //	   already in the bank, and POST and PATCH /api/answers keep the source
 //	   of wording they do not change.
+//	35: answering a job's questions or preparing an application never
+//	   replaces an approved answer with a draft: a draft for a form an
+//	   approved answer does not fit is stored for that job only.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -158,7 +161,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 34
+const Contract = 35
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

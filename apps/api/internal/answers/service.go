@@ -142,8 +142,12 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 
 	// 2. This exact question, answered before for this job, this role family,
 	// or every job, the narrowest first.
+	// An approved answer that does not fit this form's options stays as the
+	// user wrote it: a draft for this form is kept for this job only.
+	approvedUnfit := false
 	if s.Bank != nil {
 		if entry, found, err := s.Bank.FindAnswer(ctx, userID, normalized, family, subject.Job.ID); err == nil && found && entry.Approved {
+			approvedUnfit = true
 			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Source = answer, SourceBank
@@ -192,6 +196,9 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 					QuestionKey: key, QuestionText: text, QuestionNormalized: normalized,
 					Answer: answer, RoleFamily: family, JobID: subject.Job.ID, Technologies: signature,
 					Source: source, Approved: false,
+				}
+				if approvedUnfit {
+					entry.Scope = models.AnswerScopeJob
 				}
 				if saved, saveErr := s.Bank.SaveDraftAnswer(ctx, userID, entry); saveErr == nil {
 					resolution.EntryID = saved.ID
