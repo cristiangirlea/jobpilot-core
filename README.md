@@ -884,7 +884,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`, `PUT` | `/api/profile` | Read the main profile, or save the fields the body names; a field left out keeps its saved value (contract 22) |
+| `GET`, `PUT` | `/api/profile` | Read the main profile, or save the fields the body names; a field left out keeps its saved value (contract 22); every list is `[]` when empty, never `null` (contract 27) |
 | `GET`, `POST` | `/api/profile/repairs` | List the newest 100 repair proposals, or propose one from a stored base CV (`source_cv_id`); proposing changes nothing |
 | `GET` | `/api/profile/repairs/{id}` | One proposal: the source CV, both profile snapshots, the changes and the warnings |
 | `POST` | `/api/profile/repairs/{id}/decision` | `apply`, `reject` or `restore` with `expected_fingerprint`; browser sessions only, 409 when the profile or the source CV changed |
