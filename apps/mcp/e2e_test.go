@@ -74,6 +74,17 @@ func (r *rest) call(method, path string, body, out any) {
 	}
 }
 
+// approve releases an application as the outbox page does: for the version it
+// was shown at.
+func (r *rest) approve(id string, out any) {
+	r.t.Helper()
+	var shown struct {
+		Version int64 `json:"version"`
+	}
+	r.call("GET", "/api/outbox/"+id, nil, &shown)
+	r.call("POST", "/api/outbox/"+id+"/approve", shown, out)
+}
+
 type jobResult struct {
 	Job struct {
 		ID string `json:"id"`
@@ -564,7 +575,7 @@ func TestEndToEnd(t *testing.T) {
 			Status     string  `json:"status"`
 			ApprovedAt *string `json:"approved_at"`
 		}
-		r.call("POST", "/api/outbox/"+ghOutbox+"/approve", nil, &approval)
+		r.approve(ghOutbox, &approval)
 		if approval.Status != "approved" || approval.ApprovedAt == nil {
 			t.Fatalf("an entry with no blockers should approve, got %+v", approval)
 		}
@@ -587,7 +598,7 @@ func TestEndToEnd(t *testing.T) {
 		if _, text, isErr = call("compose_application", map[string]any{"job_id": ghJobID}); isErr || strings.Contains(text, "withdrew that approval") {
 			t.Fatalf("a second rebuild has no approval to withdraw: %s", text)
 		}
-		r.call("POST", "/api/outbox/"+ghOutbox+"/approve", nil, &approval)
+		r.approve(ghOutbox, &approval)
 		if approval.Status != "approved" {
 			t.Fatalf("a rebuilt entry should be approvable again, got %+v", approval)
 		}
@@ -1411,7 +1422,7 @@ func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (
 		}
 	}
 	guarded, _ := out["id"].(string)
-	r.call("POST", "/api/outbox/"+guarded+"/approve", nil, nil)
+	r.approve(guarded, nil)
 	if e := settled(guarded); e.Status != "failed" || !strings.Contains(e.Error, "CAPTCHA") {
 		t.Fatalf("a form behind a CAPTCHA must come back to the user unsent, got %+v", e)
 	}

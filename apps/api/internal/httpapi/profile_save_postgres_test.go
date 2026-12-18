@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -339,4 +340,44 @@ func TestCVImportRescoresUnderTheMatchingLockPostgres(t *testing.T) {
 	if !matched.Match.Rejected || matched.Job.ApplyURL != "" {
 		t.Fatal("the import re-scored with exclusions read before the matching lock")
 	}
+}
+
+// An account that has saved nothing has no profile row. Every page in the menu
+// reads its lists all the same, so each one is [], never null.
+func TestFreshAccountListsAreEmptyNotNullPostgres(t *testing.T) {
+	st := accountsStore(t)
+	const secret = "fresh-account-secret"
+	u, err := st.CreateUser(context.Background(), "fresh-"+time.Now().Format("20060102150405.000000000")+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := auth.Token(u.ID, u.Email, secret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Store: st, Secret: secret, Discovery: &discovery.Service{Store: st}}).Handler()
+
+	profileLists := func(method, body string) {
+		t.Helper()
+		w := call(t, h, method, "/api/profile", session, body)
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil {
+			t.Fatalf("%s /api/profile = %d %s", method, w.Code, w.Body)
+		}
+		for _, list := range []string{"desired_titles", "seniorities", "certifications", "languages", "work_preference",
+			"preferred_countries", "preferred_timezones", "industry_preferences", "experiences", "skills", "projects"} {
+			if string(got[list]) != "[]" {
+				t.Errorf("%s /api/profile: %s = %s, want []", method, list, got[list])
+			}
+		}
+	}
+	profileLists("GET", "")
+	for _, path := range []string{"experiences", "skills", "projects", "blacklist", "filters", "matches", "applications",
+		"answers", "cv", "outbox", "profile/repairs", "tokens", "discovery/runs"} {
+		if w := call(t, h, "GET", "/api/"+path, session, ""); w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
+			t.Errorf("GET /api/%s = %d %s, want []", path, w.Code, w.Body)
+		}
+	}
+	// The first save creates the row and answers the same way.
+	profileLists("PUT", `{"name":"Ana Example"}`)
 }
