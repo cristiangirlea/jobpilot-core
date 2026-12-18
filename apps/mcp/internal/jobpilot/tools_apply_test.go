@@ -1,6 +1,7 @@
 package jobpilot
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -55,10 +56,6 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 		send(w, 200, `{"ai_enabled":false,"provider":"none","needs_review":1,"resolutions":[{"question":"Tell us about yourself","question_key":"about_you","answer":"I build backends.","source":"bank","approved":true,"needs_review":false,"entry_id":"a-1","reused":true},{"question":"Why this role?","question_key":"why_role","answer":"Template text.","source":"template","approved":false,"needs_review":true,"entry_id":"a-2","reused":false}]}`)
 	})
 	m.HandleFunc("GET /api/cv", func(w http.ResponseWriter, r *http.Request) {
-		if f.cvListFails.Load() {
-			send(w, 503, `{"error":"The database is unavailable."}`)
-			return
-		}
 		sum := sha256.Sum256(approvedPDF)
 		send(w, 200, `[{"id":"cv-1","kind":"base","filename":"cv.pdf","format":"pdf","size_bytes":120000,"approved":`+boolJSON(!f.listedCVUnapproved.Load())+`,"fingerprint":"`+hex.EncodeToString(sum[:])+`","created_at":"2026-09-01T00:00:00Z","updated_at":"2026-09-01T00:00:00Z"}]`)
 	})
@@ -78,7 +75,11 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 			send(w, 400, `{"error":"Upload a CV file as multipart form data under the field name \"file\"."}`)
 			return
 		}
-		file, header, err := r.FormFile("file")
+		field := "file_unless_approved"
+		if f.oldUpload.Load() {
+			field = "file"
+		}
+		file, header, err := r.FormFile(field)
 		if err != nil {
 			send(w, 400, `{"error":"No file was uploaded under the field name \"file\"."}`)
 			return
@@ -87,6 +88,10 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 		_ = file.Close()
 		if header.Filename == "scanned.pdf" {
 			send(w, 400, `{"error":"This PDF is a scanned image with no text layer; there is no OCR."}`)
+			return
+		}
+		if bytes.Equal(data, approvedPDF) && !f.listedCVUnapproved.Load() {
+			send(w, 409, `{"error":"This exact file is already stored and approved as CV cv-1 (cv.pdf).","code":"cv_approved"}`)
 			return
 		}
 		f.mu.Lock()

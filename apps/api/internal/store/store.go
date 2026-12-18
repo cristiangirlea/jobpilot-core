@@ -76,6 +76,7 @@ func (s *profileStore) Profile(ctx context.Context, userID string) (models.Profi
 	} else if err != nil {
 		return p, err
 	}
+	emptyProfileLists(&p)
 	if len(p.Seniorities) == 0 && p.Seniority != "" {
 		p.Seniorities = []string{p.Seniority}
 	}
@@ -90,16 +91,20 @@ func (s *profileStore) Profile(ctx context.Context, userID string) (models.Profi
 	}
 	return p, nil
 }
-func (s *profileStore) SaveProfile(ctx context.Context, u string, p models.Profile) error {
-	// The profile's list columns are NOT NULL. A caller that builds a profile in
-	// Go rather than decoding one from JSON leaves these nil, so they are
-	// normalised here instead of at every call site.
+
+// emptyProfileLists makes every unset list [] rather than nil. The columns are
+// NOT NULL, and a profile with no row yet would reach clients as null lists.
+func emptyProfileLists(p *models.Profile) {
 	for _, list := range []*[]string{&p.DesiredTitles, &p.Seniorities, &p.Certifications, &p.Languages,
 		&p.WorkPreference, &p.PreferredCountries, &p.PreferredTimezones, &p.IndustryPreferences} {
 		if *list == nil {
 			*list = []string{}
 		}
 	}
+}
+
+func (s *profileStore) SaveProfile(ctx context.Context, u string, p models.Profile) error {
+	emptyProfileLists(&p)
 	_, err := s.DB.Exec(ctx, `INSERT INTO user_profiles(user_id,name,given_name,family_name,email,phone,location,linkedin,github,portfolio,current_title,desired_titles,seniority,seniorities,years_experience,certifications,languages,salary_expectation,rate_expectation,currency,work_preference,preferred_countries,preferred_timezones,work_authorization,notice_period,industry_preferences,summary) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) ON CONFLICT(user_id) DO UPDATE SET name=EXCLUDED.name,given_name=EXCLUDED.given_name,family_name=EXCLUDED.family_name,email=EXCLUDED.email,phone=EXCLUDED.phone,location=EXCLUDED.location,linkedin=EXCLUDED.linkedin,github=EXCLUDED.github,portfolio=EXCLUDED.portfolio,current_title=EXCLUDED.current_title,desired_titles=EXCLUDED.desired_titles,seniority=EXCLUDED.seniority,seniorities=EXCLUDED.seniorities,years_experience=EXCLUDED.years_experience,certifications=EXCLUDED.certifications,languages=EXCLUDED.languages,salary_expectation=EXCLUDED.salary_expectation,rate_expectation=EXCLUDED.rate_expectation,currency=EXCLUDED.currency,work_preference=EXCLUDED.work_preference,preferred_countries=EXCLUDED.preferred_countries,preferred_timezones=EXCLUDED.preferred_timezones,work_authorization=EXCLUDED.work_authorization,notice_period=EXCLUDED.notice_period,industry_preferences=EXCLUDED.industry_preferences,summary=EXCLUDED.summary,updated_at=now()`, u, p.Name, p.GivenName, p.FamilyName, p.Email, p.Phone, p.Location, p.LinkedIn, p.GitHub, p.Portfolio, p.CurrentTitle, p.DesiredTitles, p.Seniority, p.Seniorities, p.YearsExperience, p.Certifications, p.Languages, p.SalaryExpectation, p.RateExpectation, p.Currency, p.WorkPreference, p.PreferredCountries, p.PreferredTimezones, p.WorkAuthorization, p.NoticePeriod, p.IndustryPreferences, p.Summary)
 	return err
 }

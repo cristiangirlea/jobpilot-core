@@ -77,7 +77,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return entry
@@ -110,7 +110,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 	refused := func(t *testing.T, what, id, wantIn string) {
 		t.Helper()
 		var refusal OutboxRefusal
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id); !errors.As(err, &refusal) || !strings.Contains(err.Error(), wantIn) {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id, 1); !errors.As(err, &refusal) || !strings.Contains(err.Error(), wantIn) {
 			t.Fatalf("%s: approving again must be refused with %q, got %v", what, wantIn, err)
 		}
 	}
@@ -126,7 +126,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, "", ""); err != nil {
 			t.Fatal(err)
 		}
-		again, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		again, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		if err != nil || again.Status != models.OutboxApproved {
 			t.Fatalf("with the answer approved again, the entry approves again: %+v, %v", again, err)
 		}
@@ -238,9 +238,9 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent.ID); err != nil {
 			t.Fatal(err)
 		}
-		// Taken by the sender: its own check already ran, and the send is its own.
+		// Its post has begun, so it may already have reached the employer.
 		sending := approved(t, "sending", carrying("Motivation?", answer, true))
-		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending' WHERE id=$1`, sending.ID); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', submit_attempted_at=now() WHERE id=$1`, sending.ID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", false, "", ""); err != nil {
@@ -253,7 +253,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatalf("a sent entry is history, got %s with %q", got.Status, got.Notices)
 		}
 		if got := stored(t, sending.ID); got.Status != models.OutboxSending || len(got.Notices) != 0 {
-			t.Fatalf("an entry being sent is the sender's, got %s with %q", got.Status, got.Notices)
+			t.Fatalf("an entry being posted is past taking back, got %s with %q", got.Status, got.Notices)
 		}
 	})
 
@@ -427,7 +427,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Approvable while the posting names the stack.
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatalf("a similar answer reused for a shared stack must be approvable: %v", err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='ready', approved_at=NULL WHERE id=$1`, entry.ID); err != nil {

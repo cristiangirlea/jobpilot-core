@@ -31,7 +31,10 @@ type Service struct {
 	Store      *store.Store
 	Greenhouse *Greenhouse
 	Delay      time.Duration
-	kick       chan struct{}
+	// VerifiedOnly refuses to send for accounts whose email is not verified;
+	// set it while the server sends email.
+	VerifiedOnly bool
+	kick         chan struct{}
 	// onlyUser keeps a test's sweeps to its own user's entries.
 	onlyUser string
 }
@@ -78,7 +81,7 @@ func (s *Service) Sweep(ctx context.Context) {
 		slog.Warn("wrote off interrupted sends", "count", failed)
 	}
 	for i := 0; i < sweepBatch; i++ {
-		claim, ok, err := s.Store.ClaimOutboxEntry(ctx, s.Delay, s.onlyUser)
+		claim, ok, err := s.Store.ClaimOutboxEntry(ctx, s.Delay, s.VerifiedOnly, s.onlyUser)
 		if err != nil {
 			slog.Error("take an approved application for sending", "error", err)
 			return
@@ -101,7 +104,7 @@ func (s *Service) Sweep(ctx context.Context) {
 
 func (s *Service) send(ctx context.Context, claim store.OutboxClaim) {
 	entry := claim.Entry
-	err := s.submit(ctx, claim.UserID, entry)
+	err := s.submit(ctx, claim)
 	sent, reason := err == nil, ""
 	var handBack HandBack
 	var unknown Unknown
@@ -119,14 +122,18 @@ func (s *Service) send(ctx context.Context, claim store.OutboxClaim) {
 	// happened; if even that fails, the entry is written off as interrupted.
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.Store.FinishOutboxSend(finish, claim.UserID, entry.ID, sent, reason); err != nil {
+	if err := s.Store.FinishOutboxSend(finish, claim, sent, reason); errors.Is(err, store.ErrSendStopped) && !sent {
+		slog.Info("approved application taken back before it was sent", "entry_id", entry.ID)
+		return
+	} else if err != nil {
 		slog.Error("record how a send ended", "entry_id", entry.ID, "sent", sent, "error", err)
 		return
 	}
 	slog.Info("approved application handled", "entry_id", entry.ID, "sent", sent)
 }
 
-func (s *Service) submit(ctx context.Context, userID string, entry models.OutboxEntry) error {
+func (s *Service) submit(ctx context.Context, claim store.OutboxClaim) error {
+	entry := claim.Entry
 	if entry.ATSProvider != ats.ProviderGreenhouse || entry.Channel != models.ChannelATSForm {
 		name := entry.ATSProvider
 		if name == "" {
@@ -142,7 +149,7 @@ func (s *Service) submit(ctx context.Context, userID string, entry models.Outbox
 		if answer.Source != "cv" {
 			continue
 		}
-		doc, data, err := s.Store.CVFile(ctx, userID, entry.CVDocumentID)
+		doc, data, err := s.Store.CVFile(ctx, claim.UserID, entry.CVDocumentID)
 		if err != nil {
 			return HandBack("The approved CV could not be read, so nothing was sent. Prepare the application again.")
 		}
@@ -150,7 +157,7 @@ func (s *Service) submit(ctx context.Context, userID string, entry models.Outbox
 		cvUpdatedAt = &doc.UpdatedAt
 		break
 	}
-	sub.BeforePost = func() error { return s.Store.RecordSubmitAttempt(ctx, userID, entry.ID, cvUpdatedAt) }
+	sub.BeforePost = func() error { return s.Store.RecordSubmitAttempt(ctx, claim, cvUpdatedAt) }
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	return s.Greenhouse.Submit(ctx, sub)
