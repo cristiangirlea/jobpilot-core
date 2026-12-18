@@ -618,7 +618,7 @@ The approval gate:
 3. `POST /api/cv/{id}/import` copies reviewed values into the profile. Only non-empty values are written, so a field the parser missed can never blank out something entered by hand. Importing experience is opt-in and reports which employers it just added, because those employers become hard exclusions.
 4. `POST /api/cv/{id}/approve` marks the CV as sendable.
 
-The original bytes are kept so the file the user approved is the file that gets sent, never a re-render of it. Re-uploading a byte-identical file updates the existing record and clears approval, since the parse may now differ. The MCP server's `upload_cv` refuses the file of a CV that is already approved instead, so an agent's copy cannot quietly send the applications using it back to review (#155).
+The original bytes are kept so the file the user approved is the file that gets sent, never a re-render of it. Re-uploading a byte-identical file updates the existing record and clears approval, since the parse may now differ. Sent under the field name `file_unless_approved`, the file of an approved CV changes nothing and is refused with `409` `cv_approved`, decided in the same transaction as the save (contract 32). The MCP server's `upload_cv` always sends it that way, so an agent's copy cannot quietly send the applications using it back to review.
 
 ### Reviewed profile repair
 
@@ -982,7 +982,7 @@ go run ./cmd/extract --dry-run
 | `PATCH` | `/api/answers/{id}` | Edit and/or approve an answer |
 | `DELETE` | `/api/answers/{id}` | Remove an answer |
 | `POST` | `/api/jobs/{id}/answers` | Resolve application questions for one job |
-| `POST` | `/api/cv` | Upload a CV (multipart, field `file`) |
+| `POST` | `/api/cv` | Upload a CV (multipart, field `file`, optional `label`); sent as `file_unless_approved` instead, the file of an approved CV is refused with `409` `cv_approved` and keeps its approval (contract 32) |
 | `GET` | `/api/cv` | List stored CVs |
 | `GET` | `/api/cv/{id}` | CV detail, extracted text, and parse |
 | `GET` | `/api/cv/{id}/file` | Download the original bytes |
@@ -1129,7 +1129,7 @@ Apply engine:
 | `resolve_screening_answers` | write | Answer a job's questions; drafts are persisted unapproved |
 | `save_answer` | write | Add an answer to the bank, unapproved unless the user confirmed the wording, for every job, a role family or one job |
 | `approve_answer` | write | Approve a saved answer, optionally replacing its text and choosing its scope |
-| `upload_cv` | write | Upload a `.pdf` or `.docx` from the `JOBPILOT_CV_DIR` folder; stored unapproved, returns the parse and its warnings. The file of an approved CV is refused |
+| `upload_cv` | write | Upload a `.pdf` or `.docx` from the `JOBPILOT_CV_DIR` folder; stored unapproved, returns the parse and its warnings. The file of an approved CV is refused, as is an API below contract 32, which cannot keep its approval |
 | `approve_cv` | write | Approve a CV for reuse |
 | `tailor_cv_for_job` | write | Keep, reuse, or write a CV for a posting |
 | `compose_application` | write | Assemble a whole application into the outbox for review |

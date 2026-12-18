@@ -66,6 +66,10 @@ const historyPolicyContract = 15
 // An older API ignores applied and would list every job.
 const appliedFilterContract = 17
 
+// An older API has no way to keep the approval of a CV uploaded again. It finds
+// no file in such an upload; checking first gives the reason in plain words.
+const keepApprovedContract = 32
+
 // contractUnknown means no health check has succeeded yet. Unknown counts as
 // compatible: an API that is unreachable at startup must not disable tools
 // that will work once it is up.

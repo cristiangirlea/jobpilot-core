@@ -140,6 +140,9 @@ import (
 //	   then refused in the same transaction, also when the re-score after it
 //	   fails (500 not_rescored). They wait for a scoring pass of that account
 //	   already under way before they save.
+//	32: POST /api/cv takes the file as file_unless_approved too; sent so, the
+//	   file of a CV that is already approved changes nothing and answers 409
+//	   with code cv_approved. Sent as file it clears the approval as before.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -149,7 +152,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 31
+const Contract = 32
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -158,6 +161,10 @@ const FilterChangedCode = "filter_changed"
 // OutboxChangedCode is the code of the 409 an approval gets when the entry was
 // prepared again after the version it names.
 const OutboxChangedCode = "outbox_changed"
+
+// CVApprovedCode is the code of the 409 an upload as file_unless_approved
+// gets for the file of a CV the user already approved.
+const CVApprovedCode = "cv_approved"
 
 // NotRescored is the answer when a profile, exclusion or filter change was
 // saved but scoring the matches again failed or could not be confirmed, and

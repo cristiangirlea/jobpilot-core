@@ -48,6 +48,20 @@ func scanCV(row pgx.Row) (models.CVDocument, error) {
 // clears approval, because the parse may now differ. Regenerating an identical
 // tailored CV preserves an existing approval, including one granted during reuse.
 func (s *Store) SaveCV(ctx context.Context, userID string, doc models.CVDocument, data []byte) (models.CVDocument, error) {
+	return s.saveCV(ctx, userID, doc, data, false)
+}
+
+// ErrCVApproved refuses an upload of an approved CV's own file.
+var ErrCVApproved = errors.New("this exact file is already stored and approved")
+
+// SaveCVUnlessApproved is SaveCV, except that the file of an approved CV changes
+// nothing: it returns that CV with ErrCVApproved. The row is locked while it is
+// compared, so an approval given a moment before counts.
+func (s *Store) SaveCVUnlessApproved(ctx context.Context, userID string, doc models.CVDocument, data []byte) (models.CVDocument, error) {
+	return s.saveCV(ctx, userID, doc, data, true)
+}
+
+func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument, data []byte, keepApproved bool) (models.CVDocument, error) {
 	if len(cvReviewBlockers(doc)) > 0 {
 		doc.Approved = false
 	}
@@ -80,16 +94,19 @@ func (s *Store) SaveCV(ctx context.Context, userID string, doc models.CVDocument
 			parsed=CASE WHEN cv_documents.kind='tailored' AND EXCLUDED.kind<>'tailored' THEN cv_documents.parsed ELSE EXCLUDED.parsed END,
 			role_family=EXCLUDED.role_family, technologies=EXCLUDED.technologies,
 			approved=false, approved_at=NULL, updated_at=now()
-		WHERE NOT (cv_documents.kind='tailored' AND cv_documents.approved AND EXCLUDED.kind='tailored')
+		WHERE NOT (cv_documents.approved AND ($16 OR cv_documents.kind='tailored' AND EXCLUDED.kind='tailored'))
 		RETURNING `+cvColumns,
 		userID, doc.Kind, doc.Label, doc.Filename, doc.Format, doc.ContentType, doc.SizeBytes,
-		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved))
+		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved, keepApproved))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The conflict row is locked but unchanged: reuse it without moving
 		// its outbox entries or rewriting the original posting's review.
 		saved, err = scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND fingerprint=$2`, userID, doc.Fingerprint))
 		if err != nil {
 			return models.CVDocument{}, err
+		}
+		if keepApproved {
+			return saved, ErrCVApproved
 		}
 		return saved, tx.Commit(ctx)
 	}
