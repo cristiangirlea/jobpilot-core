@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Answers: when an approved answer does not fit a form's options (a saved "Maybe" against a Yes/No question), the draft written for that form is kept for that job only; the approved answer keeps its wording and approval, and applications that carry it stay approved (#145)
 - Link check: a posting is closed on the same evidence in the background check and when an application is prepared: 404, 410, Greenhouse sending it back to its board with an error, or Personio sending its career site to Personio's home page; a redirect to any other site closes nothing (#142)
 - Technologies: a posting with many unclosed markup tags is read in one pass, however long it is (#141)
 - Answers: approving a draft without changing it keeps where its wording came from, so an AI draft still reads as one; changing the wording makes it yours; and saving an answer as approved or not approved stores what you asked for (#140)
