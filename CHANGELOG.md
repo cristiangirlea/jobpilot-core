@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- CV: a phone number, a place, an email, a link or a labelled handle written between the name and the headline is no longer read as the current title; the headline below it is, and when no short headline follows, the CV has no title and its summary stays the summary (#147)
 - Answers: when an approved answer does not fit a form's options (a saved "Maybe" against a Yes/No question), the draft written for that form is kept for that job only; the approved answer keeps its wording and approval, and applications that carry it stay approved (#145)
 - Link check: a posting is closed on the same evidence in the background check and when an application is prepared: 404, 410, Greenhouse sending it back to its board with an error, or Personio sending its career site to Personio's home page; a redirect to any other site closes nothing (#142)
 - Technologies: a posting with many unclosed markup tags is read in one pass, however long it is (#141)
