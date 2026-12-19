@@ -95,8 +95,13 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 	return s.saveAnswer(ctx, userID, entry, false)
 }
 
+// ErrAnswerKept is returned when a generated draft would replace an approved
+// answer of other wording: the draft is not stored.
+var ErrAnswerKept = errors.New("an approved answer with other wording is kept")
+
 // SaveDraftAnswer is SaveAnswer for a generated draft, which decides nothing
-// for the user: wording already stored keeps its approval.
+// for the user: wording already stored keeps its approval, and an approved
+// answer of other wording stays as it is (ErrAnswerKept).
 func (s *Store) SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
 	return s.saveAnswer(ctx, userID, entry, true)
 }
@@ -128,9 +133,13 @@ func (s *Store) saveAnswer(ctx context.Context, userID string, entry models.Answ
 			source=CASE WHEN `+same+` THEN answer_bank.source ELSE EXCLUDED.source END,
 			approved=CASE WHEN $12 AND `+same+` THEN answer_bank.approved ELSE EXCLUDED.approved END,
 			updated_at=now()
+		WHERE NOT ($12 AND answer_bank.approved AND NOT `+same+`)
 		RETURNING `+answerColumns,
 		userID, entry.QuestionKey, entry.QuestionText, entry.QuestionNormalized, entry.Answer,
 		entry.RoleFamily, entry.Scope, entry.JobID, entry.Technologies, entry.Source, entry.Approved, draft, spaces))
+	if draft && errors.Is(err, pgx.ErrNoRows) {
+		return models.AnswerEntry{}, ErrAnswerKept
+	}
 	if err == nil {
 		s.syncAnswerApproval(ctx, userID, saved.ID)
 	}

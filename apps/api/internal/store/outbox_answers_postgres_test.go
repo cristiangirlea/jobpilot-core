@@ -149,15 +149,15 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		refused(t, "an edited answer", entry.ID, "You changed your answer")
 	})
 
-	t.Run("a draft saved over the answer sends the entry back", func(t *testing.T) {
+	t.Run("a draft never replaces the approved answer, and the entry stays approved", func(t *testing.T) {
 		answer := banked(t, "Why this team?")
 		entry := approved(t, "overwritten", carrying("Why this team?", answer, true))
 		over := answer
 		over.Answer, over.Approved = "A newer draft nobody has read.", false
-		if _, err := st.SaveDraftAnswer(ctx, ana.ID, over); err != nil {
-			t.Fatal(err)
+		if _, err := st.SaveDraftAnswer(ctx, ana.ID, over); !errors.Is(err, ErrAnswerKept) {
+			t.Fatalf("a draft over an approved answer must be refused, got %v", err)
 		}
-		backInReview(t, "an answer overwritten by a draft", entry.ID)
+		stillApproved(t, "an answer a draft did not replace", entry.ID)
 	})
 
 	t.Run("an answer narrowed to another job sends the entry back", func(t *testing.T) {

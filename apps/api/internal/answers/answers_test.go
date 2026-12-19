@@ -391,6 +391,43 @@ func TestGeneratedAnswersRememberTheirJob(t *testing.T) {
 	}
 }
 
+type yesProvider struct{}
+
+func (yesProvider) Name() string  { return "yes" }
+func (yesProvider) Model() string { return "test" }
+func (yesProvider) Complete(context.Context, llm.Request) (string, error) {
+	return "Yes", nil
+}
+
+func TestDraftForAnUnfitApprovedAnswerIsForThisJobOnly(t *testing.T) {
+	s := subject()
+	s.Job.ID = "job-1"
+	question := Question{Text: "Are you open to occasional travel?", Kind: "select", Options: []string{"Yes", "No"}}
+	approved := models.AnswerEntry{ID: "kept", QuestionNormalized: Normalize(question.Text), Answer: "Maybe",
+		RoleFamily: RoleFamily(s.Job.Title), Scope: models.AnswerScopeRoleFamily, Approved: true}
+	for _, tc := range []struct {
+		name    string
+		entries []models.AnswerEntry
+		scope   string
+	}{
+		{"an approved answer that does not fit", []models.AnswerEntry{approved}, models.AnswerScopeJob},
+		{"no answer yet", nil, ""},
+	} {
+		bank := &fakeBank{entries: tc.entries}
+		service := &Service{Bank: bank, LLM: llm.New(yesProvider{}, nil, 0, 0)}
+		resolution, err := service.Resolve(context.Background(), "u1", question, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolution.Answer != "Yes" || resolution.Source != SourceAI || !resolution.NeedsReview {
+			t.Fatalf("%s: expected a draft for review, got %+v", tc.name, resolution)
+		}
+		if len(bank.saved) != 1 || bank.saved[0].Scope != tc.scope || bank.saved[0].JobID != "job-1" || bank.saved[0].Approved {
+			t.Fatalf("%s: expected one unapproved draft for job-1 in scope %q, got %+v", tc.name, tc.scope, bank.saved)
+		}
+	}
+}
+
 func TestSimilarReuseByScope(t *testing.T) {
 	// Same canonical question as "Why are you a good fit?", for a role of
 	// another family with no stack in common.
