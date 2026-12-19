@@ -27,6 +27,7 @@ src="$dir/src"
 project=jobpilot-staging
 override="$root/deploy/staging/compose.override.yml"
 email=staging@jobpilot.test
+admins= # the staging admin, set by up once its account exists; never taken from the shell
 STAGING_WEB_PORT=${STAGING_WEB_PORT:-13000}
 STAGING_API_PORT=${STAGING_API_PORT:-18081}
 dry=${STAGING_DRY_RUN:-}
@@ -37,7 +38,7 @@ run() { if [ -n "$dry" ]; then echo "+ $*"; else "$@"; fi; }
 # docker with only the variables Docker needs to find its engine and plugins, and the ports.
 docker_clean() {
   if [ -n "$dry" ]; then
-    echo "+ env -i STAGING_WEB_PORT=$STAGING_WEB_PORT STAGING_API_PORT=$STAGING_API_PORT <docker's own variables> $*"
+    echo "+ env -i STAGING_WEB_PORT=$STAGING_WEB_PORT STAGING_API_PORT=$STAGING_API_PORT${admins:+ STAGING_ADMIN_EMAILS=$admins} <docker's own variables> $*"
     return 0
   fi
   for v in PATH HOME USERPROFILE SYSTEMROOT PROGRAMFILES PROGRAMDATA APPDATA LOCALAPPDATA TEMP TMP \
@@ -45,7 +46,7 @@ docker_clean() {
     eval "x=\${$v-}"
     [ -z "$x" ] || set -- "$v=$x" "$@"
   done
-  env -i STAGING_WEB_PORT="$STAGING_WEB_PORT" STAGING_API_PORT="$STAGING_API_PORT" "$@"
+  env -i STAGING_WEB_PORT="$STAGING_WEB_PORT" STAGING_API_PORT="$STAGING_API_PORT" STAGING_ADMIN_EMAILS="$admins" "$@"
 }
 compose() {
   docker_clean docker compose -p "$project" --project-directory "$src" -f "$src/docker-compose.yml" -f "$override" "$@"
@@ -110,6 +111,10 @@ up() {
         "http://127.0.0.1:$STAGING_API_PORT/api/auth/register" || die "could not create the staging user"
   fi
   compose run --rm --no-deps --entrypoint /app/seed api
+  # Only now the staging user is its admin: the API refuses an open server whose admin address has
+  # no account, so it starts without one and is recreated with it.
+  admins=$email
+  compose up -d --no-build --wait api
   trap - EXIT
   echo "staging is up: $url (login in $dir/login.txt)"
 }

@@ -74,12 +74,39 @@ func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleF
 	return collectAnswers(rows)
 }
 
+// spaces is what strings.TrimSpace removes, for btrim, which removes only the
+// plain space by default.
+const spaces = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+// sameWording compares the stored answer with the new one in SQL; trim is the
+// parameter that holds spaces. The API trims what a client sends, so the spaces
+// around the stored text do not count.
+func sameWording(answer, trim string) string {
+	return `btrim(answer_bank.answer, ` + trim + `)=btrim(` + answer + `, ` + trim + `)`
+}
+
 // SaveAnswer inserts or replaces the answer for a question in one scope: per
-// role family by default, as before scopes existed. An existing approved
-// answer is not silently downgraded by a generated draft: approval is only
-// ever cleared when the answer text actually changes. Approved applications
-// carrying the answer follow the change (syncAnswerApproval).
+// role family by default, as before scopes existed. It is the user's own save,
+// so the approval is what entry says, also when the wording is already stored.
+// The same wording keeps its source: only an edit makes the user its author.
+// Approved applications carrying the answer follow the change
+// (syncAnswerApproval).
 func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
+	return s.saveAnswer(ctx, userID, entry, false)
+}
+
+// ErrAnswerKept is returned when a generated draft would replace an approved
+// answer of other wording: the draft is not stored.
+var ErrAnswerKept = errors.New("an approved answer with other wording is kept")
+
+// SaveDraftAnswer is SaveAnswer for a generated draft, which decides nothing
+// for the user: wording already stored keeps its approval, and an approved
+// answer of other wording stays as it is (ErrAnswerKept).
+func (s *Store) SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
+	return s.saveAnswer(ctx, userID, entry, true)
+}
+
+func (s *Store) saveAnswer(ctx context.Context, userID string, entry models.AnswerEntry, draft bool) (models.AnswerEntry, error) {
 	if entry.RoleFamily == "" {
 		entry.RoleFamily = "general"
 	}
@@ -92,6 +119,7 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 	if entry.Technologies == nil {
 		entry.Technologies = []string{}
 	}
+	same := sameWording("EXCLUDED.answer", "$13")
 	saved, err := scanAnswer(s.DB.QueryRow(ctx, `INSERT INTO answer_bank
 		(user_id,question_key,question_text,question_normalized,answer,role_family,scope,job_id,technologies,source,approved)
 		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,$9,$10,$11)
@@ -102,12 +130,16 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 			role_family=EXCLUDED.role_family,
 			job_id=COALESCE(EXCLUDED.job_id,answer_bank.job_id),
 			technologies=EXCLUDED.technologies,
-			source=EXCLUDED.source,
-			approved=CASE WHEN answer_bank.answer=EXCLUDED.answer THEN answer_bank.approved ELSE EXCLUDED.approved END,
+			source=CASE WHEN `+same+` THEN answer_bank.source ELSE EXCLUDED.source END,
+			approved=CASE WHEN $12 AND `+same+` THEN answer_bank.approved ELSE EXCLUDED.approved END,
 			updated_at=now()
+		WHERE NOT ($12 AND answer_bank.approved AND NOT `+same+`)
 		RETURNING `+answerColumns,
 		userID, entry.QuestionKey, entry.QuestionText, entry.QuestionNormalized, entry.Answer,
-		entry.RoleFamily, entry.Scope, entry.JobID, entry.Technologies, entry.Source, entry.Approved))
+		entry.RoleFamily, entry.Scope, entry.JobID, entry.Technologies, entry.Source, entry.Approved, draft, spaces))
+	if draft && errors.Is(err, pgx.ErrNoRows) {
+		return models.AnswerEntry{}, ErrAnswerKept
+	}
 	if err == nil {
 		s.syncAnswerApproval(ctx, userID, saved.ID)
 	}
@@ -140,16 +172,18 @@ func (s *Store) ListAnswers(ctx context.Context, userID, status string) ([]model
 }
 
 // UpdateAnswer edits and/or approves one entry. Editing the text is what an
-// approval usually is, so both travel together, and so does choosing where the
-// answer is reused: scope and jobID are left as they are when empty. Narrowing
-// to one job without a jobID uses the job the draft was written for. Approved
-// applications carrying the answer follow the change (syncAnswerApproval).
+// approval usually is, so both travel together; only new wording makes the user
+// its author, since a client sends the text along with any approval. Where the
+// answer is reused travels with them: scope and jobID are left as they are when
+// empty. Narrowing to one job without a jobID uses the job the draft was
+// written for. Approved applications carrying the answer follow the change
+// (syncAnswerApproval).
 func (s *Store) UpdateAnswer(ctx context.Context, userID, id, answer string, approved bool, scope, jobID string) (models.AnswerEntry, error) {
 	entry, err := scanAnswer(s.DB.QueryRow(ctx, `UPDATE answer_bank
-		SET answer=COALESCE(NULLIF($3,''),answer), approved=$4, source=CASE WHEN NULLIF($3,'') IS NULL THEN source ELSE 'human' END,
+		SET answer=COALESCE(NULLIF($3,''),answer), approved=$4, source=CASE WHEN $3='' OR `+sameWording("$3", "$7")+` THEN source ELSE 'human' END,
 			scope=COALESCE(NULLIF($5,''),scope), job_id=COALESCE(NULLIF($6,'')::uuid,job_id), updated_at=now()
 		WHERE user_id=$1 AND id=$2 AND (COALESCE(NULLIF($5,''),scope)<>'job' OR COALESCE(NULLIF($6,'')::uuid,job_id) IS NOT NULL)
-		RETURNING `+answerColumns, userID, id, answer, approved, scope, jobID))
+		RETURNING `+answerColumns, userID, id, answer, approved, scope, jobID, spaces))
 	if isUniqueViolation(err) {
 		return models.AnswerEntry{}, ErrAnswerScopeTaken
 	}

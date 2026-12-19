@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"jobpilot/core/api/internal/answers"
 	database "jobpilot/core/api/internal/db"
 	"jobpilot/core/api/internal/models"
 )
@@ -75,7 +77,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID); err != nil {
+		if entry, err = st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return entry
@@ -108,7 +110,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 	refused := func(t *testing.T, what, id, wantIn string) {
 		t.Helper()
 		var refusal OutboxRefusal
-		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id); !errors.As(err, &refusal) || !strings.Contains(err.Error(), wantIn) {
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, id, 1); !errors.As(err, &refusal) || !strings.Contains(err.Error(), wantIn) {
 			t.Fatalf("%s: approving again must be refused with %q, got %v", what, wantIn, err)
 		}
 	}
@@ -124,7 +126,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, "", ""); err != nil {
 			t.Fatal(err)
 		}
-		again, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID)
+		again, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version)
 		if err != nil || again.Status != models.OutboxApproved {
 			t.Fatalf("with the answer approved again, the entry approves again: %+v, %v", again, err)
 		}
@@ -147,15 +149,15 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		refused(t, "an edited answer", entry.ID, "You changed your answer")
 	})
 
-	t.Run("a draft saved over the answer sends the entry back", func(t *testing.T) {
+	t.Run("a draft never replaces the approved answer, and the entry stays approved", func(t *testing.T) {
 		answer := banked(t, "Why this team?")
 		entry := approved(t, "overwritten", carrying("Why this team?", answer, true))
 		over := answer
 		over.Answer, over.Approved = "A newer draft nobody has read.", false
-		if _, err := st.SaveAnswer(ctx, ana.ID, over); err != nil {
-			t.Fatal(err)
+		if _, err := st.SaveDraftAnswer(ctx, ana.ID, over); !errors.Is(err, ErrAnswerKept) {
+			t.Fatalf("a draft over an approved answer must be refused, got %v", err)
 		}
-		backInReview(t, "an answer overwritten by a draft", entry.ID)
+		stillApproved(t, "an answer a draft did not replace", entry.ID)
 	})
 
 	t.Run("an answer narrowed to another job sends the entry back", func(t *testing.T) {
@@ -236,9 +238,9 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent.ID); err != nil {
 			t.Fatal(err)
 		}
-		// Taken by the sender: its own check already ran, and the send is its own.
+		// Its post has begun, so it may already have reached the employer.
 		sending := approved(t, "sending", carrying("Motivation?", answer, true))
-		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending' WHERE id=$1`, sending.ID); err != nil {
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='sending', submit_attempted_at=now() WHERE id=$1`, sending.ID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", false, "", ""); err != nil {
@@ -251,7 +253,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatalf("a sent entry is history, got %s with %q", got.Status, got.Notices)
 		}
 		if got := stored(t, sending.ID); got.Status != models.OutboxSending || len(got.Notices) != 0 {
-			t.Fatalf("an entry being sent is the sender's, got %s with %q", got.Status, got.Notices)
+			t.Fatalf("an entry being posted is past taking back, got %s with %q", got.Status, got.Notices)
 		}
 	})
 
@@ -313,6 +315,229 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatal("timed out waiting for the withdrawal")
 		}
 		backInReview(t, "an answer withdrawn during the approval", entry.ID)
+	})
+
+	// reused carries a bank answer as the resolver reuses one: approved
+	// already, so not held for review, and sent whether required or not.
+	reused := func(label string, answer models.AnswerEntry, source string, required bool) models.OutboxAnswer {
+		return models.OutboxAnswer{Field: label, Label: label, Type: "textarea", Required: required, Answer: answer.Answer, Source: source, EntryID: answer.ID}
+	}
+
+	t.Run("answers reused from the bank are checked again, required or not", func(t *testing.T) {
+		changes := []struct {
+			name, refusal string
+			change        func(t *testing.T, answer models.AnswerEntry)
+		}{
+			{"edited", "You changed your answer", func(t *testing.T, answer models.AnswerEntry) {
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "Something else entirely.", true, "", ""); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"withdrawn", "no longer approved", func(t *testing.T, answer models.AnswerEntry) {
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", false, "", ""); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"narrowed to another job", "another job only", func(t *testing.T, answer models.AnswerEntry) {
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, models.AnswerScopeJob, newJob(t, "elsewhere-"+answer.ID).ID); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"deleted", "no longer approved", func(t *testing.T, answer models.AnswerEntry) {
+				if err := st.DeleteAnswer(ctx, ana.ID, answer.ID); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		}
+		for _, source := range []string{"bank", "bank_similar"} {
+			for _, required := range []bool{true, false} {
+				for _, c := range changes {
+					name := fmt.Sprintf("%s %s, required %v", c.name, source, required)
+					t.Run(name, func(t *testing.T) {
+						answer := banked(t, "Reused "+name+"?")
+						entry := approved(t, "reused-"+strings.ReplaceAll(name, " ", "-"), reused("Reused?", answer, source, required))
+						c.change(t, answer)
+						backInReview(t, name, entry.ID)
+						refused(t, name, entry.ID, c.refusal)
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("a reused select answer is compared as the option it was given", func(t *testing.T) {
+		answer := banked(t, "Can you work on site?")
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "yes", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		onsite := models.OutboxAnswer{Field: "onsite", Label: "On site?", Type: "select", Options: []string{"Yes", "No"}, Required: true, Answer: "Yes", Source: "bank", EntryID: answer.ID}
+		entry := approved(t, "reused-select", onsite)
+		// Saved again in other words that still give the same option.
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "YES", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		stillApproved(t, "the same option in other words", entry.ID)
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "No", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		backInReview(t, "another option", entry.ID)
+		refused(t, "another option", entry.ID, "You changed your answer")
+	})
+
+	t.Run("a reused answer narrowed to another kind of role sends the entry back", func(t *testing.T) {
+		for _, source := range []string{"bank", "bank_similar"} {
+			t.Run(source, func(t *testing.T) {
+				answer, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+					QuestionKey: "motivation", QuestionText: "Why frontend?", QuestionNormalized: "why frontend? " + source + " " + run,
+					Answer: "I like building interfaces.", RoleFamily: "frontend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry := approved(t, "reused-family-"+source, reused("Why?", answer, source, false))
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, models.AnswerScopeRoleFamily, ""); err != nil {
+					t.Fatal(err)
+				}
+				backInReview(t, "narrowed to frontend roles", entry.ID)
+				refused(t, "narrowed to frontend roles", entry.ID, "no longer one the answer bank offers")
+			})
+		}
+	})
+
+	t.Run("a similar answer whose job no longer shares its stack cannot be approved", func(t *testing.T) {
+		// Kept for frontend roles and reused for a backend job for its stack;
+		// the posting is then reworded without it, as discovery may do.
+		answer, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+			QuestionKey: "motivation", QuestionText: "Why this stack?", QuestionNormalized: "why this stack? " + run,
+			Answer: "I like typed services.", RoleFamily: "frontend", Scope: models.AnswerScopeRoleFamily, Technologies: []string{"go", "postgresql"},
+			Source: "human", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := newJob(t, "reused-stack")
+		if _, err := pool.Exec(ctx, `UPDATE jobs SET description='Build services in Go on PostgreSQL.' WHERE id=$1`, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
+			JobID: job.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID,
+			Answers: []models.OutboxAnswer{reused("Why this stack?", answer, "bank_similar", true)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Approvable while the posting names the stack.
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
+			t.Fatalf("a similar answer reused for a shared stack must be approvable: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='ready', approved_at=NULL WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE jobs SET description='Build services.' WHERE id=$1`, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, "a stack the job no longer names", entry.ID, "no longer one the answer bank offers")
+	})
+
+	t.Run("a required draft narrowed to another kind of role sends the entry back", func(t *testing.T) {
+		draft, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+			QuestionKey: "motivation", QuestionText: "Why design?", QuestionNormalized: "why design? " + run,
+			Answer: "I like clear interfaces.", RoleFamily: "frontend", Scope: models.AnswerScopeGlobal, Source: "ai", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := approved(t, "draft-family", carrying("Why design?", draft, true))
+		if _, err := st.UpdateAnswer(ctx, ana.ID, draft.ID, "", true, models.AnswerScopeRoleFamily, ""); err != nil {
+			t.Fatal(err)
+		}
+		backInReview(t, "a draft narrowed to frontend roles", entry.ID)
+		refused(t, "a draft narrowed to frontend roles", entry.ID, "no longer one the answer bank offers")
+	})
+
+	t.Run("narrowing a reused answer to what still covers the job leaves it approved", func(t *testing.T) {
+		for _, source := range []string{"bank", "bank_similar"} {
+			t.Run(source, func(t *testing.T) {
+				// banked answers are for backend roles, as the entries' jobs are.
+				answer := banked(t, "Why backend "+source+"?")
+				entry := approved(t, "reused-kept-"+source, reused("Why?", answer, source, true))
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, models.AnswerScopeRoleFamily, ""); err != nil {
+					t.Fatal(err)
+				}
+				stillApproved(t, "narrowed to the job's own kind of role", entry.ID)
+				if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "", true, models.AnswerScopeJob, entry.JobID); err != nil {
+					t.Fatal(err)
+				}
+				stillApproved(t, "narrowed to the job itself", entry.ID)
+			})
+		}
+		// An exact reuse also takes answers kept for roles of any kind.
+		general, err := st.SaveAnswer(ctx, ana.ID, models.AnswerEntry{
+			QuestionKey: "motivation", QuestionText: "Why general?", QuestionNormalized: "why general? " + run,
+			Answer: "I like the work.", RoleFamily: "general", Scope: models.AnswerScopeRoleFamily, Source: "human", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := approved(t, "reused-general", reused("Why?", general, "bank", true))
+		if _, err := st.UpdateAnswer(ctx, ana.ID, general.ID, "", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		stillApproved(t, "an answer for roles of any kind", entry.ID)
+	})
+
+	t.Run("a reused multiselect answer is compared as the options it gives", func(t *testing.T) {
+		answer := banked(t, "Which languages do you use?")
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "go, python", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		options := []string{"Go", "Python", "Rust"}
+		carried, ok := answers.Fit("go, python", options, "multiselect")
+		if !ok {
+			t.Fatal("the options must fit")
+		}
+		entry := approved(t, "reused-multiselect", models.OutboxAnswer{Field: "languages", Label: "Languages?", Type: "multiselect", Options: options, Answer: carried, Source: "bank", EntryID: answer.ID})
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "Python, Go", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		stillApproved(t, "the same options in another order", entry.ID)
+		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "Go, Rust", true, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		backInReview(t, "other options", entry.ID)
+	})
+
+	t.Run("a reused answer naming another user's bank entry cannot be approved", func(t *testing.T) {
+		cara, err := st.CreateUser(ctx, "answers-cara-"+run+"@example.test", "not a real hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hers, err := st.SaveAnswer(ctx, cara.ID, models.AnswerEntry{
+			QuestionKey: "motivation", QuestionText: "Why us?", QuestionNormalized: "why us? cara " + run,
+			Answer: "Cara's own words.", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
+			JobID: newJob(t, "reused-cara").ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID,
+			Answers: []models.OutboxAnswer{reused("Why us?", hers, "bank", false)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused(t, "another user's answer", entry.ID, "no longer approved")
+	})
+
+	t.Run("a reused answer that names no bank entry cannot be approved", func(t *testing.T) {
+		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
+			JobID: newJob(t, "reused-unnamed").ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, CVDocumentID: cv.ID,
+			Answers: []models.OutboxAnswer{{Field: "why", Label: "Why?", Type: "textarea", Answer: "Because.", Source: "bank"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused(t, "an answer without its bank entry", entry.ID, "no longer approved")
 	})
 
 	t.Run("an answer change reaches only its own user's entries", func(t *testing.T) {

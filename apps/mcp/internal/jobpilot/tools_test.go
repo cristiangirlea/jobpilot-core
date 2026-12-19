@@ -30,9 +30,9 @@ type fakeAPI struct {
 	cvApprovals   []map[string]any
 	cvUploads     []cvUpload
 	// listedCVUnapproved lists cv-1, whose bytes are approvedPDF, as not yet
-	// approved; cvListFails makes listing CVs fail.
+	// approved.
 	listedCVUnapproved atomic.Bool
-	cvListFails        atomic.Bool
+	oldUpload          atomic.Bool // reads only the field name older APIs know
 	// detailGets counts reads of one application, so a test can prove the
 	// status tool no longer needs a read-back round trip.
 	detailGets atomic.Int32
@@ -305,7 +305,7 @@ func (f *fakeAPI) handler() http.Handler {
 		}
 		contract := f.apiContract
 		if contract == 0 {
-			contract = 12
+			contract = keepApprovedContract
 		}
 		send(w, 200, fmt.Sprintf(`{"status":"ok","contract":%d}`, contract))
 	})

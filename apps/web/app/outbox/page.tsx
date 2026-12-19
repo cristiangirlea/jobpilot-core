@@ -37,12 +37,18 @@ export default function OutboxPage(){
   const act=async(entry:OutboxEntry,action:"approve"|"cancel")=>{
     setBusy(true);setError("");setNotice("");
     try{
-      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/${action}`,{method:"POST",body:"{}"});
+      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/${action}`,{method:"POST",body:JSON.stringify(action==="approve"?{version:entry.version}:{})});
       setOpen(updated);await load();
       setNotice(action==="approve"
         ?(sending?"Approved. It goes to the employer's form in a few minutes; Remove it before then to stop it.":"Approved. This server does not send applications, so nothing has been sent.")
         :"Removed from the queue.");
-    }catch(e){setError((e as Error).message)}finally{setBusy(false)}
+    }catch(e){
+      setError((e as Error).message);
+      // Prepared again since it was opened: show what an approval would cover now.
+      if((e as {code?:string}).code==="outbox_changed"){
+        await api<OutboxEntry>(`/outbox/${entry.id}`).then(setOpen).catch(()=>setOpen(null));await load();
+      }
+    }finally{setBusy(false)}
   };
 
   // Approving a CV clears its blocker on every application carrying it, so the
@@ -154,7 +160,7 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onApplied}:{entry:OutboxEn
     </div>}
 
     {entry.status==="failed"&&<div className="rounded-xl bg-red-50 px-4 py-3">
-      <p className="text-sm font-semibold text-red-900">Back with you: finish this one on the employer's site</p>
+      <p className="text-sm font-semibold text-red-900">Back with you: JobPilot has stopped sending this one</p>
       {entry.error&&<p className="mt-1 text-sm text-red-800">{entry.error}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {form&&<a className="btn-primary !py-2" href={form} target="_blank" rel="noopener noreferrer">Open the employer's form</a>}

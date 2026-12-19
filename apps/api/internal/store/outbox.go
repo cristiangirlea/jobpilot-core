@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/models"
 )
 
-const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at`
+const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at,version`
 
 // outboxSelect reads entries with the CV each one carries, in one join. The
 // join is scoped to the entry's user, so a CV id that is not theirs never
@@ -43,7 +44,7 @@ func scanOutboxRow(row pgx.Row, withCV bool) (models.OutboxEntry, error) {
 	dest := []any{&entry.ID, &entry.JobID, &application, &entry.Status, &entry.Channel, &entry.ATSProvider,
 		&cvDocument, &entry.CVDecision, &entry.CoverLetter, &entry.CoverLetterSource,
 		&form, &answers, &entry.Blockers, &entry.Notices, &entry.NeedsReview, &entry.Error,
-		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt}
+		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt, &entry.Version}
 	var cv cvSummary
 	if withCV {
 		dest = append(dest, cv.dest()...)
@@ -135,12 +136,20 @@ const (
 // its CV lost its approval.
 const CVWithdrawnNotice = "You had approved this application, but its CV is no longer approved, so the application needs approving again."
 
+// CVDeletedNotice does the same for a CV that is gone: deleting one leaves the
+// entry without any (the column is set to null), which no blocker records.
+const CVDeletedNotice = "This application's CV was deleted. Prepare it again to attach another."
+
 func cvBlocker(kind string) string {
 	if kind == "base" {
 		return BaseCVBlocker
 	}
 	return CVBlocker
 }
+
+// approvalStands is the entries whose approval can still be taken back: the
+// approved ones, and those taken for sending until their post begins.
+const approvalStands = `(status='approved' OR (status='sending' AND submit_attempted_at IS NULL))`
 
 // syncCVBlocker carries a CV's approval into the entries that carry it. Sent
 // and cancelled entries are history and stay as they are.
@@ -159,7 +168,7 @@ func syncCVBlocker(ctx context.Context, tx pgx.Tx, userID string, doc models.CVD
 			blockers=array_append(blockers,$3),
 			notices=CASE WHEN approved_at IS NOT NULL THEN array_append(notices,$4) ELSE notices END,
 			status='needs_review', approved_at=NULL, updated_at=now()
-		WHERE user_id=$1 AND cv_document_id=$2 AND NOT ($3=ANY(blockers)) AND status IN ('needs_review','ready','approved')`,
+		WHERE user_id=$1 AND cv_document_id=$2 AND NOT ($3=ANY(blockers)) AND (status IN ('needs_review','ready') OR `+approvalStands+`)`,
 		userID, doc.ID, blocker, CVWithdrawnNotice)
 	return err
 }
@@ -233,7 +242,7 @@ func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models
 			cv_decision=EXCLUDED.cv_decision, cover_letter=EXCLUDED.cover_letter,
 			cover_letter_source=EXCLUDED.cover_letter_source, form=EXCLUDED.form,
 			answers=EXCLUDED.answers, blockers=EXCLUDED.blockers, notices=EXCLUDED.notices, needs_review=EXCLUDED.needs_review,
-			error='', approved_at=NULL, updated_at=now()
+			error='', approved_at=NULL, version=application_outbox.version+1, updated_at=now()
 		WHERE application_outbox.status NOT IN ('sent','sending')
 		RETURNING `+outboxColumns,
 		userID, entry.JobID, application, entry.Status, entry.Channel, entry.ATSProvider,
@@ -312,6 +321,10 @@ func (s *Store) OutboxEntryForJob(ctx context.Context, userID, jobID string) (mo
 	return scanOutbox(s.DB.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND job_id=$2`, userID, jobID))
 }
 
+// ErrOutboxChanged refuses the approval of an entry prepared again since the
+// version it names was shown.
+var ErrOutboxChanged = errors.New("This application was prepared again since you opened it, so this did not approve it. Check it as it is now.")
+
 // OutboxRefusal is why an entry cannot be approved or cancelled as asked: the
 // user's to fix, not a server fault, so the API answers 409 with it.
 type OutboxRefusal string
@@ -329,6 +342,9 @@ func (r OutboxRefusal) Error() string { return string(r) }
 //   - every required answer drafted by a provider or a template has been
 //     reviewed: an AI draft is approved in the answer bank with the wording the
 //     entry carries, and template wording is never taken as reviewed;
+//   - every answer reused from the bank, required or not, still comes from an
+//     approved bank answer the resolver could reuse for this job, giving the
+//     wording it carries;
 //   - the posting is still open.
 //
 // The checks live here rather than in the handler because they are a safety
@@ -340,7 +356,10 @@ func (r OutboxRefusal) Error() string { return string(r) }
 // locked: SetCVApproval locks the CV before the entries, the other way round,
 // and it already carries a withdrawal into the entry (syncCVBlocker waits for
 // this lock, then moves an approved entry back to needs_review).
-func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string) (models.OutboxEntry, error) {
+//
+// version is the one the caller was shown. An entry prepared again since then
+// is refused, also when it was approved meanwhile: consent covers what was read.
+func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, version int64) (models.OutboxEntry, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -349,6 +368,12 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string) (mode
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id))
 	if err != nil {
 		return models.OutboxEntry{}, err
+	}
+	switch entry.Status {
+	case models.OutboxApproved, models.OutboxReady, models.OutboxNeedsReview:
+		if entry.Version != version {
+			return models.OutboxEntry{}, ErrOutboxChanged
+		}
 	}
 	switch entry.Status {
 	case models.OutboxApproved:
@@ -388,47 +413,63 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string) (mode
 
 // approvalRefusal is the first reason the entry cannot be approved now, or "".
 func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (OutboxRefusal, error) {
-	// A match rejected since the entry was composed, by a filter or by
-	// application history, cannot be approved; the sender checks it again.
+	if refusal, err := matchRefusal(ctx, tx, userID, entry.JobID); err != nil || refusal != "" {
+		return refusal, err
+	}
+	if len(entry.Blockers) > 0 {
+		return OutboxRefusal("This application cannot be approved yet: " + entry.Blockers[0]), nil
+	}
+	if refusal, _, err := contentRefusal(ctx, tx, userID, entry); err != nil || refusal != "" {
+		return refusal, err
+	}
+	return closedRefusal(ctx, tx, entry.JobID)
+}
+
+// matchRefusal is set when the user's match for the job was rejected since the
+// entry was composed, by a filter or by application history.
+func matchRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string) (OutboxRefusal, error) {
 	var rejected bool
-	err := tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, userID, entry.JobID).Scan(&rejected)
+	err := tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, userID, jobID).Scan(&rejected)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	if rejected {
 		return OutboxRefusal(ErrApplicationBlocked.Error()), nil
 	}
-	if len(entry.Blockers) > 0 {
-		return OutboxRefusal("This application cannot be approved yet: " + entry.Blockers[0]), nil
-	}
+	return "", nil
+}
 
-	// The CV. Deleting it leaves the entry without one (the column is set to
-	// null), which no blocker records.
+// contentRefusal is why the CV or an answer the entry carries does not stand
+// approved now, or "". notice is what to leave on an entry that goes back to
+// review for it.
+func contentRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (refusal OutboxRefusal, notice string, err error) {
 	if entry.CVDocumentID == "" {
-		return OutboxRefusal("This application's CV was deleted. Prepare it again to attach another."), nil
+		return CVDeletedNotice, CVDeletedNotice, nil
 	}
 	var kind string
 	var cvApproved bool
 	err = tx.QueryRow(ctx, `SELECT kind, approved FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, entry.CVDocumentID).Scan(&kind, &cvApproved)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return OutboxRefusal("This application's CV was deleted. Prepare it again to attach another."), nil
+		return CVDeletedNotice, CVDeletedNotice, nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !cvApproved {
-		return OutboxRefusal(cvBlocker(kind)), nil
+		return OutboxRefusal(cvBlocker(kind)), CVWithdrawnNotice, nil
 	}
-
 	for _, answer := range entry.Answers {
 		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer); err != nil || refusal != "" {
-			return refusal, err
+			return refusal, AnswerWithdrawnNotice, err
 		}
 	}
+	return "", "", nil
+}
 
-	// The posting may have closed after the entry was composed.
+// closedRefusal is set when the posting closed after the entry was composed.
+func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal, error) {
 	var reason string
-	err = tx.QueryRow(ctx, `SELECT closed_reason FROM jobs WHERE id=$1 AND closed_at IS NOT NULL`, entry.JobID).Scan(&reason)
+	err := tx.QueryRow(ctx, `SELECT closed_reason FROM jobs WHERE id=$1 AND closed_at IS NOT NULL`, jobID).Scan(&reason)
 	if err == nil {
 		return OutboxRefusal(fmt.Sprintf("This posting has closed: %s. It can no longer be applied to.", reason)), nil
 	}
@@ -439,10 +480,15 @@ func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models
 }
 
 // answerRefusal is why one answer of an entry for jobID does not stand reviewed
-// now, or "". Required drafts from either AI provider need a matching approved
-// bank answer, read under a share lock; required template wording needs a
-// user-reviewed replacement. Other answers need nothing.
+// now, or "". An answer reused from the bank, required or not, needs its bank
+// answer still approved with the wording it carries; required drafts from
+// either AI provider need a matching approved bank answer; both are read under
+// a share lock. Required template wording needs a user-reviewed replacement.
+// Other answers need nothing.
 func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+	if answer.Source == answers.SourceBank || answer.Source == answers.SourceBankSimilar {
+		return reusedRefusal(ctx, tx, userID, jobID, answer)
+	}
 	if !answer.Required || !answer.NeedsReview {
 		return "", nil
 	}
@@ -450,29 +496,96 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	case "template":
 		return OutboxRefusal(fmt.Sprintf("A required question carries template wording you have not reviewed: %q. Save your own answer to it in the answer bank, then prepare this application again.", answer.Label)), nil
 	case "ai", "ai_backup":
-		var banked, scope, bankJob string
-		var bankApproved bool
-		err := pgx.ErrNoRows // a draft the bank never stored has nothing to approve
-		if answer.EntryID != "" {
-			err = tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,'') FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
-				userID, answer.EntryID).Scan(&banked, &bankApproved, &scope, &bankJob)
-		}
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bankApproved) {
-			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
-		}
+		banked, found, err := lockedBankAnswer(ctx, tx, userID, answer.EntryID)
 		if err != nil {
 			return "", err
 		}
+		if !found || !banked.Approved {
+			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
+		}
 		// Drafts for several jobs can share one bank entry; approving it for
 		// one of them only is no approval for the others.
-		if scope == models.AnswerScopeJob && bankJob != jobID {
-			return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", answer.Label)), nil
+		if refusal, err := reachRefusal(ctx, tx, jobID, banked, answers.SourceBank, answer.Label); err != nil || refusal != "" {
+			return refusal, err
 		}
-		if strings.TrimSpace(banked) != strings.TrimSpace(answer.Answer) {
+		if strings.TrimSpace(banked.Answer) != strings.TrimSpace(answer.Answer) {
 			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
 		}
 	}
 	return "", nil
+}
+
+// reusedRefusal is why an answer reused from the bank no longer stands as the
+// bank answer it was taken from, or "". It is sent whether required or not, so
+// it is checked either way. The wording is compared as the form takes it, the
+// way the resolver fitted it, so a select still matches its option.
+func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+	banked, found, err := lockedBankAnswer(ctx, tx, userID, answer.EntryID)
+	if err != nil {
+		return "", err
+	}
+	if !found || !banked.Approved {
+		return OutboxRefusal(fmt.Sprintf("The saved answer to %q was deleted or is no longer approved in the answer bank. Prepare this application again.", answer.Label)), nil
+	}
+	if refusal, err := reachRefusal(ctx, tx, jobID, banked, answer.Source, answer.Label); err != nil || refusal != "" {
+		return refusal, err
+	}
+	if fitted, ok := answers.Fit(banked.Answer, answer.Options, answer.Type); !ok || !sameSent(fitted, answer.Answer, answer.Type) {
+		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
+	}
+	return "", nil
+}
+
+// lockedBankAnswer reads the user's bank answer id under a share lock; found
+// is false when there is none, or when id is empty.
+func lockedBankAnswer(ctx context.Context, tx pgx.Tx, userID, id string) (models.AnswerEntry, bool, error) {
+	var banked models.AnswerEntry
+	if id == "" {
+		return banked, false, nil
+	}
+	err := tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
+		userID, id).Scan(&banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return banked, false, nil
+	}
+	return banked, err == nil, err
+}
+
+// reachRefusal is why the resolver would no longer give banked to jobID as
+// source, going by its scope, or "". The job's text is read as the resolver
+// read it, so a reuse it allowed for a close stack still counts.
+func reachRefusal(ctx context.Context, tx pgx.Tx, jobID string, banked models.AnswerEntry, source, label string) (OutboxRefusal, error) {
+	if banked.Scope == models.AnswerScopeJob && banked.JobID != jobID {
+		return OutboxRefusal(fmt.Sprintf("The answer to %q is approved for another job only. Approve it for this job too in the answer bank, then prepare this application again.", label)), nil
+	}
+	if banked.Scope != models.AnswerScopeRoleFamily {
+		return "", nil
+	}
+	job := models.Job{ID: jobID}
+	if err := tx.QueryRow(ctx, `SELECT title, description FROM jobs WHERE id=$1`, jobID).Scan(&job.Title, &job.Description); err != nil {
+		return "", err
+	}
+	if answers.Reaches(banked, source, job) {
+		return "", nil
+	}
+	return OutboxRefusal(fmt.Sprintf("The saved answer to %q is no longer one the answer bank offers for this job. Check its scope in the answer bank, then prepare this application again.", label)), nil
+}
+
+// sameSent says whether two answers to a question of this kind send the same
+// thing: the same text, or for a multiselect the same options in any order.
+func sameSent(a, b, kind string) bool {
+	if kind != "multiselect" {
+		return strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	chosen := func(answer string) []string {
+		options := strings.Split(answer, ",")
+		for i := range options {
+			options[i] = strings.TrimSpace(options[i])
+		}
+		slices.Sort(options)
+		return options
+	}
+	return slices.Equal(chosen(a), chosen(b))
 }
 
 // AnswerWithdrawnNotice explains why an approved entry went back to review
@@ -480,8 +593,9 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 const AnswerWithdrawnNotice = "You had approved this application, but an answer it carries was changed or is no longer approved in the answer bank, so the application needs approving again."
 
 // syncAnswerApproval carries a change to one bank answer into the approved
-// entries that carry it, as syncCVBlocker does for a CV: an entry whose answer
-// no longer stands reviewed goes back to needs_review with a notice. It runs
+// entries that carry it, those taken for sending but not posted yet included,
+// as syncCVBlocker does for a CV: an entry whose answer no longer stands
+// reviewed goes back to needs_review with a notice. It runs
 // after the change has committed, one entry per transaction, locking the entry
 // before the answer as approving and sending do, so it cannot deadlock with
 // them; a change made while an approval holds the answer waits for it, and
@@ -491,7 +605,7 @@ func (s *Store) syncAnswerApproval(ctx context.Context, userID, answerID string)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	rows, err := s.DB.Query(ctx, `SELECT id FROM application_outbox
-		WHERE user_id=$1 AND status='approved' AND answers @> jsonb_build_array(jsonb_build_object('entry_id',$2::text))`,
+		WHERE user_id=$1 AND `+approvalStands+` AND answers @> jsonb_build_array(jsonb_build_object('entry_id',$2::text))`,
 		userID, answerID)
 	var ids []string
 	if err == nil {
@@ -517,9 +631,9 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 	}
 	defer tx.Rollback(ctx)
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
-		WHERE user_id=$1 AND id=$2 AND status='approved' FOR UPDATE`, userID, id))
+		WHERE user_id=$1 AND id=$2 AND `+approvalStands+` FOR UPDATE`, userID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // taken for sending, recomposed or cancelled meanwhile
+		return nil // posted, recomposed or cancelled meanwhile
 	}
 	if err != nil {
 		return err
@@ -535,14 +649,21 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 		if refusal == "" {
 			continue
 		}
-		if _, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
-				notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
-			WHERE user_id=$1 AND id=$2`, userID, id, AnswerWithdrawnNotice); err != nil {
+		if err := returnToReview(ctx, tx, userID, id, AnswerWithdrawnNotice); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
 	return nil
+}
+
+// returnToReview takes an entry's approval back, with a notice saying why. The
+// caller holds the entry's row.
+func returnToReview(ctx context.Context, tx pgx.Tx, userID, id, notice string) error {
+	_, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
+			notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
+		WHERE user_id=$1 AND id=$2`, userID, id, notice)
+	return err
 }
 
 // CancelOutboxEntry drops an entry from the queue. A sent one is history and

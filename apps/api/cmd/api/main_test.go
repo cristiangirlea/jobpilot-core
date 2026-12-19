@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"jobpilot/core/api/internal/config"
 	"jobpilot/core/api/internal/cv"
@@ -105,13 +106,53 @@ func TestGoogleSignInConfiguration(t *testing.T) {
 }
 
 // The test binary is the API binary for the one thing main does before it
-// reads configuration.
+// reads configuration, and for a whole start when a test asks for one.
 func TestMain(m *testing.M) {
-	if cv.IsPDFWorker(os.Args) {
+	if cv.IsPDFWorker(os.Args) || os.Getenv("JOBPILOT_TEST_RUN_API") == "1" {
 		main()
 		return
 	}
 	os.Exit(m.Run())
+}
+
+// Started with open sign-up, no email and an admin address no account has,
+// the API refuses to start instead of listening.
+func TestStartupRefusesAFreeAdminAddressOnAnOpenServerAgainstPostgres(t *testing.T) {
+	db := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if db == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated test database")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Env = []string{
+		"JOBPILOT_TEST_RUN_API=1",
+		"DATABASE_URL=" + db,
+		"JWT_SECRET=startup-test-not-a-real-secret-0123456789",
+		"REGISTRATION=open",
+		"ADMIN_EMAILS=startup-free-" + time.Now().Format("20060102150405.000000") + "@example.test",
+		"LLM_PROVIDER=none",
+		"API_ADDR=127.0.0.1:0",
+	}
+	for _, v := range []string{"SYSTEMROOT", "PATH", "TEMP", "TMP", "HOME"} {
+		if x, ok := os.LookupEnv(v); ok {
+			cmd.Env = append(cmd.Env, v+"="+x)
+		}
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("the API was still running after a minute instead of refusing: %s", out.String())
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out.String(), "refusing to start") || strings.Contains(out.String(), "listening") {
+		t.Fatalf("err %v, output %s", err, out.String())
+	}
 }
 
 // Started as the PDF worker, with nothing in its environment, the binary

@@ -36,7 +36,7 @@ const similarityFloor = 0.34
 type Bank interface {
 	FindAnswer(ctx context.Context, userID, normalized, roleFamily, jobID string) (models.AnswerEntry, bool, error)
 	CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error)
-	SaveAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error)
+	SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error)
 	TouchAnswer(ctx context.Context, userID, id string) error
 }
 
@@ -142,8 +142,12 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 
 	// 2. This exact question, answered before for this job, this role family,
 	// or every job, the narrowest first.
+	// An approved answer that does not fit this form's options stays as the
+	// user wrote it: a draft for this form is kept for this job only.
+	approvedUnfit := false
 	if s.Bank != nil {
 		if entry, found, err := s.Bank.FindAnswer(ctx, userID, normalized, family, subject.Job.ID); err == nil && found && entry.Approved {
+			approvedUnfit = true
 			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Source = answer, SourceBank
@@ -193,7 +197,10 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 					Answer: answer, RoleFamily: family, JobID: subject.Job.ID, Technologies: signature,
 					Source: source, Approved: false,
 				}
-				if saved, saveErr := s.Bank.SaveAnswer(ctx, userID, entry); saveErr == nil {
+				if approvedUnfit {
+					entry.Scope = models.AnswerScopeJob
+				}
+				if saved, saveErr := s.Bank.SaveDraftAnswer(ctx, userID, entry); saveErr == nil {
 					resolution.EntryID = saved.ID
 				}
 			}
@@ -573,6 +580,34 @@ func listOrNone(items []string) string {
 // to review instead of into a dropdown it does not belong in.
 func fitToOptions(answer string, options []string) (string, bool) {
 	return fitToQuestion(answer, options, "")
+}
+
+// Fit is answer as a question with these options and kind takes it, as the
+// resolver fits a reused answer, and false when it cannot take it.
+func Fit(answer string, options []string, kind string) (string, bool) {
+	return fitToQuestion(answer, options, kind)
+}
+
+// Reaches says whether the resolver could still reuse entry for job as source
+// (SourceBank or SourceBankSimilar), as far as the entry's scope goes: a
+// job-only answer for its own job, a role-family answer for that family (an
+// exact reuse also from "general"; a similar one also for a close enough
+// stack), and an answer for every job anywhere.
+func Reaches(entry models.AnswerEntry, source string, job models.Job) bool {
+	switch entry.Scope {
+	case models.AnswerScopeJob:
+		return entry.JobID == job.ID
+	case models.AnswerScopeGlobal:
+		return true
+	}
+	family := RoleFamily(job.Title)
+	if entry.RoleFamily == family {
+		return true
+	}
+	if source == SourceBankSimilar {
+		return Overlap(TechnologySignature(12, job.Title, job.Description), entry.Technologies) >= similarityFloor
+	}
+	return entry.RoleFamily == "general" || entry.RoleFamily == ""
 }
 
 // fitToQuestion constrains an answer to a question's own options. A

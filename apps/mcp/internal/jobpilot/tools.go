@@ -384,7 +384,7 @@ func NewServer(c *Client, version string, logger *slog.Logger) *mcp.Server {
 		// Omitting notes tells the API to keep what is stored, so there is
 		// nothing to read back first. An older API replaced them instead,
 		// which is the one case worth refusing rather than risking.
-		if in.Notes == nil && c.PredatesContract() {
+		if in.Notes == nil && c.predatesNow(ctx) {
 			return nil, Application{}, errors.New("this API predates notes-preserving updates, so omitting notes would erase them; read the current notes with get_application and pass them explicitly")
 		}
 		a, err := c.UpdateApplication(ctx, in.ApplicationID, status, in.Notes)

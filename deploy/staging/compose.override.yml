@@ -14,7 +14,9 @@ services:
       JWT_SECRET: staging-only-not-a-secret
       FRONTEND_URL: http://localhost:${STAGING_WEB_PORT:-13000}
       REGISTRATION: open
-      ADMIN_EMAILS: staging@jobpilot.test
+      # Named by staging.sh once the staging user exists: an open server refuses an admin
+      # address no account has.
+      ADMIN_EMAILS: ${STAGING_ADMIN_EMAILS:-}
       USER_AGENT_TOKENS: write
       CLIENT_IP_HEADER: ""
       GOOGLE_CLIENT_ID: ""

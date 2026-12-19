@@ -10,7 +10,7 @@ const {renderToStaticMarkup}=require("react-dom/server");
 // Mounts a component file on a small hook runtime: state survives renders,
 // effects run when asked (twice, as React's Strict Mode does in development),
 // and the router, storage, history and API client are recorded stand-ins.
-function mount(file,{answers={},hash=""}={}){
+function mount(file,{answers={},hash="",search=""}={}){
   const seen={stored:[],pushed:[],calls:[],urls:[]};
   const states=[];let index=0;let effects=[];
   const react={
@@ -18,7 +18,7 @@ function mount(file,{answers={},hash=""}={}){
     useEffect(run){effects.push(run)},
     useRef(initial){return {current:initial}},
   };
-  const window={location:{hash,pathname:"/register/confirm",search:""}};
+  const window={location:{hash,pathname:"/register/confirm",search}};
   const source=fs.readFileSync(path.join(__dirname,file),"utf8");
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
@@ -122,6 +122,12 @@ test("an answer for an effect already cleaned up is ignored, as when Strict Mode
 test("the sign-in form always asks for the password",()=>{
   const view=mount("AuthForm.tsx",{answers:{"/auth/providers":{google:false}}});
   assert.match(view.render({mode:"login"}),password);
+});
+
+test("a Google sign-in sent back for too many attempts says so",async()=>{
+  const view=mount("AuthForm.tsx",{search:"?error=google_rate_limited",answers:{"/auth/providers":{google:true}}});
+  view.render({mode:"login"});await view.settle();
+  assert.match(view.render({mode:"login"}),/Too many Google sign-in attempts from this network\./);
 });
 
 test("the sign-up link page takes the token out of the address and creates the account with the chosen password",async()=>{

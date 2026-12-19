@@ -86,11 +86,6 @@ func snapshot(ctx context.Context, tx pgx.Tx, u string) (ProfileSnapshot, error)
 	if e != nil {
 		return ProfileSnapshot{}, e
 	}
-	for _, list := range []*[]string{&p.DesiredTitles, &p.Seniorities, &p.Certifications, &p.Languages, &p.WorkPreference, &p.PreferredCountries, &p.PreferredTimezones, &p.IndustryPreferences} {
-		if *list == nil {
-			*list = []string{}
-		}
-	}
 	b, e := ps.Blacklist(ctx, u)
 	sort.Slice(p.Experiences, func(i, j int) bool { return p.Experiences[i].ID < p.Experiences[j].ID })
 	sort.Slice(p.Skills, func(i, j int) bool { return p.Skills[i].ID < p.Skills[j].ID })
@@ -549,5 +544,8 @@ SELECT id,$1,name,level,years FROM unnest($2::uuid[],$3::text[],$4::text[],$5::n
 	_, e := tx.Exec(ctx, `INSERT INTO company_blacklist(id,user_id,company_name,company_domain,normalized_name,reason,created_at)
 SELECT id,$1,company_name,company_domain,normalized_name,reason,created_at
 FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::text[],$7::timestamptz[]) AS t(id,company_name,company_domain,normalized_name,reason,created_at)`, u, ids, a, b, c, d, created)
-	return e
+	if e != nil {
+		return e
+	}
+	return (&profileStore{tx}).refuseKnownCompanies(ctx, u)
 }
