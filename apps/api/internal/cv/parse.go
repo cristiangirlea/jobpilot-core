@@ -399,18 +399,99 @@ func (p *Parsed) parseIdentity(lines []string, sections map[string][]string) {
 	}
 	p.Name = titleCaseName(best)
 	// The headline is normally the line immediately below the name.
-	for _, next := range lines[bestIndex+1:] {
+	passedContact := false
+	rest := lines[bestIndex+1:]
+	for i, next := range rest {
 		// "Lead Engineer | Python | Go | ..." puts the title first and the stack
 		// after it; the stack is not part of the title.
 		candidate := next
 		if strings.Contains(next, "|") {
 			candidate = strings.TrimSpace(strings.Split(next, "|")[0])
 		}
+		if section, ok := headingFor(next); isContactDetail(next, *p) || (ok && section == "contact") {
+			// Stricter rules follow only a line that was once taken as the title.
+			passedContact = passedContact || looksLikeTitle(candidate)
+			continue
+		}
+		if passedContact && strings.IndexFunc(next, unicode.IsLetter) < 0 {
+			continue // a second phone number or a rule
+		}
+		// Below such a line only a short headline is taken; anything else means there is none.
+		if passedContact {
+			following := ""
+			if i+1 < len(rest) {
+				following = rest[i+1]
+			}
+			// A long line continued in lowercase is a wrapped sentence.
+			wrapped := len(strings.Fields(candidate)) >= 5 && continuesInLowercase(following, *p)
+			if headlineBelowContacts(candidate) && !wrapped {
+				p.CurrentTitle = spacedCompound.ReplaceAllString(strings.TrimSpace(candidate), "$1-$2")
+			}
+			break
+		}
 		if looksLikeTitle(candidate) {
 			p.CurrentTitle = spacedCompound.ReplaceAllString(strings.TrimSpace(candidate), "$1-$2")
 			break
 		}
 	}
+}
+
+var (
+	// labelledHandle is a contact label, a colon and a value: "LinkedIn: jane-example".
+	labelledHandle = regexp.MustCompile(`^(?i:` + contactLabels + `)\s*:\s*\S`)
+	// contactLabel is a label on its own: "LinkedIn · GitHub", or "Phone" above the number.
+	contactLabel = regexp.MustCompile(`^(?i:` + contactLabels + `)$`)
+	// trailingNote is "(Remote)" after a place.
+	trailingNote = regexp.MustCompile(`\s*\([^()]*\)$`)
+	// titleWords name a headline that roleWords does not: "VP Engineering, Payments".
+	titleWords = regexp.MustCompile(`(?i)\b(vp|vice president|chief|principal|staff|leader|engineering)\b`)
+	// firstPerson opens a summary, never a headline: "I build payment platforms".
+	firstPerson = regexp.MustCompile(`^(?:I|I'm|I've|My)\b`)
+)
+
+// isContactDetail reports a line under the name whose first segment is certainly
+// a contact detail: the phone, an email or a link, a contact label, or a place
+// that names no role ("Backend Engineer, Payments" is a title).
+func isContactDetail(line string, p Parsed) bool {
+	segments := contactSegments(line)
+	if len(segments) == 0 {
+		return false
+	}
+	lead := segments[0]
+	place := trailingNote.ReplaceAllString(lead, "")
+	// "Web · Mobile Developer" starts with a label word but is not all labels.
+	labels := true
+	for _, segment := range segments {
+		labels = labels && contactLabel.MatchString(segment)
+	}
+	return strings.Contains(lead, "@") || linkedInPattern.MatchString(lead) || gitHubPattern.MatchString(lead) ||
+		sitePattern.MatchString(lead) || labelledHandle.MatchString(lead) || labels ||
+		(p.Phone != "" && strings.Contains(lead, p.Phone)) ||
+		(isPlaceLine(place) && !roleWords.MatchString(lead) && !titleWords.MatchString(lead))
+}
+
+// continuesInLowercase reports a line that carries on the one above it, as a
+// wrapped sentence does; a headline is never continued.
+func continuesInLowercase(following string, p Parsed) bool {
+	r := []rune(strings.TrimSpace(following))
+	return len(r) > 0 && unicode.IsLower(r[0]) && !isContactDetail(following, p)
+}
+
+// headlineBelowContacts reports a line below the contact lines that reads as a
+// headline: short, not a sentence or a summary's opening, and not a heading, a
+// skills line or a dated role ("EXPERIENCE DESIGNER" names a role).
+func headlineBelowContacts(candidate string) bool {
+	if !looksLikeTitle(candidate) || len(strings.Fields(candidate)) > 8 || firstPerson.MatchString(candidate) ||
+		strings.LastIndexAny(candidate, ".!?,;") == len(candidate)-1 || datePeriod.MatchString(candidate) {
+		return false
+	}
+	if _, exact := sectionHeadings[strings.ToLower(strings.Trim(candidate, " :-—–"))]; exact {
+		return false
+	}
+	if _, ok := headingFor(candidate); ok || skillsPrefix.MatchString(candidate) {
+		return roleWords.MatchString(candidate)
+	}
+	return true
 }
 
 func looksLikeName(line string) bool {
