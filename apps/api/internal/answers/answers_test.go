@@ -273,7 +273,7 @@ func TestGeneratedAnswersAskForTheNumberOfOptionsTheFieldAllows(t *testing.T) {
 func TestProfileFactsNeverReachTheProvider(t *testing.T) {
 	provider := &countingProvider{}
 	service := &Service{Bank: &fakeBank{}, LLM: llm.New(provider, nil, 0, 0)}
-	for _, question := range []string{"Full name", "What is your notice period?", "Are you authorized to work in the EU?"} {
+	for _, question := range []string{"Full name", "What is your notice period?", "Are you authorized to work in your country of residence?"} {
 		resolution, err := service.Resolve(context.Background(), "u1", Question{Text: question}, subject())
 		if err != nil {
 			t.Fatal(err)
@@ -287,6 +287,50 @@ func TestProfileFactsNeverReachTheProvider(t *testing.T) {
 	}
 	if provider.calls != 0 {
 		t.Fatalf("stored facts must cost nothing, got %d provider calls", provider.calls)
+	}
+}
+
+// The answer itself: an explicit statement answers an authorization or a
+// sponsorship question that names no place, and nothing else is asked.
+func TestProfileFactsAnswerAnAuthorizationQuestionWithoutTheProvider(t *testing.T) {
+	provider := &countingProvider{}
+	bank := &fakeBank{}
+	service := &Service{Bank: bank, LLM: llm.New(provider, nil, 0, 0)}
+	s := subject()
+	s.Profile.WorkAuthorization = "Authorized to work where I live, no sponsorship required"
+	yesNo := []string{"Yes", "No"}
+	for _, c := range []struct {
+		question string
+		options  []string
+		want     string
+	}{
+		{"Are you authorized to work in your country of residence?", nil, "Yes"},
+		{"Are you authorized to work in your country of residence?", yesNo, "Yes"},
+		{"Are you authorized to work in your country of residence?", []string{"No", "Yes"}, "Yes"},
+		{"Are you legally authorised to work full-time in the country where this job is based?", yesNo, "Yes"},
+		{"Will you now or in the future require sponsorship for a visa?", nil, "No"},
+		{"Will you now or in the future require sponsorship for a visa?", yesNo, "No"},
+	} {
+		kind := ""
+		if len(c.options) > 0 {
+			kind = "select"
+		}
+		resolution, err := service.Resolve(context.Background(), "u1", Question{Text: c.question, Kind: kind, Options: c.options}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolution.Answer != c.want || resolution.Source != SourceProfile || !resolution.Approved || resolution.NeedsReview {
+			t.Errorf("%q (options %q): want %q approved from the profile, got %+v", c.question, c.options, c.want, resolution)
+		}
+	}
+	// A statement that says neither is given as it stands, and never as a yes.
+	s.Profile.WorkAuthorization = "Holder of a residence card"
+	resolution, err := service.Resolve(context.Background(), "u1", Question{Text: "Are you authorized to work in your country of residence?"}, s)
+	if err != nil || resolution.Answer != "Holder of a residence card" || resolution.Source != SourceProfile {
+		t.Errorf("want the statement as stored, got %+v, %v", resolution, err)
+	}
+	if provider.calls != 0 || len(bank.saved) != 0 || len(bank.touched) != 0 {
+		t.Fatalf("stored facts must cost nothing: %d provider calls, saved %v, touched %v", provider.calls, bank.saved, bank.touched)
 	}
 }
 
@@ -846,7 +890,7 @@ func TestNoticeQuestionsMentioningTheCurrentCompany(t *testing.T) {
 
 func TestSponsorshipNeedsAnExplicitStatement(t *testing.T) {
 	service := &Service{Bank: &fakeBank{}, LLM: llm.New(nil, nil, 0, 0)}
-	visa := []string{"No", "Yes, EU Blue Card"}
+	visa := []string{"No", "Yes"}
 
 	s := subject()
 	s.Profile.WorkAuthorization = "EU citizen, no sponsorship required"
@@ -891,7 +935,7 @@ func TestLocationGateAsymmetry(t *testing.T) {
 		{"Are you based in București?", true, true, "their own city"},
 		{"Are you based in the EU?", true, true, "a region containing their country"},
 		{"Are you based in Europe?", true, true, "geographic Europe"},
-		{"Are you currently located in Bangalore?", false, true, "an unrecognised city is somewhere they are not"},
+		{"Are you currently located in Bangalore?", false, false, "an unrecognised city may be where they are"},
 		{"Are you currently located in the United States?", false, true, "a different country"},
 		{"Are you based in Germany, Spain, Sweden, Ireland or the UK?", false, true, "a list they are not in"},
 		{"Are you based in Germany, Romania or Spain?", true, true, "a list including their country"},

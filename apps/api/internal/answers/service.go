@@ -97,6 +97,11 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 
 	resolution := Resolution{Question: text, QuestionKey: key, Technologies: signature}
 
+	// A question about authorization, sponsorship or citizenship that may
+	// name a place, or asks something else as well, is the user's to answer:
+	// only their approved answer to this exact question is reused.
+	gated := OwnAnswerOnly(text, question.Options)
+
 	// 1. Stored profile facts. These are verifiable, so they need no review.
 	//
 	// A question with a fixed option list must be answered with one of its own
@@ -104,51 +109,29 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// select with two hundred entries and every yes/no question resolve here,
 	// at no cost. A fact that does not match cleanly falls through rather than
 	// submitting free text into a select.
-	if answer, ok := subjectAnswer(key, subject); ok {
-		if fitted, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
-			resolution.Answer, resolution.Source, resolution.Approved = fitted, SourceProfile, true
-			return resolution, nil
-		}
-	}
-	// A years question that names a technology is about that skill, not the
-	// whole career. It is answered from the skill's recorded years or not at
-	// all: the total, or a banked answer about another skill, would be a
-	// false claim.
-	skillScoped := false
-	if key == KeyYearsExperience {
-		if answer, scoped := skillYears(text, subject.Profile); scoped {
-			skillScoped = true
-			if fitted, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
-				resolution.Answer, resolution.Source, resolution.Approved = fitted, SourceProfile, true
-				return resolution, nil
-			}
-		}
-	}
-	if answer, ok := profileAnswer(key, subject.Profile); ok && !skillScoped {
-		// A stored fact is approved as it stands, unless something in it is
-		// the candidate's to confirm; then it is offered for review.
-		confirm := needsConfirming(key, subject.Profile)
-		if len(question.Options) == 0 {
-			resolution.Answer, resolution.Source = answer, SourceProfile
-			resolution.Approved, resolution.NeedsReview = !confirm, confirm
-			return resolution, nil
-		}
-		if option, matched := fitToQuestion(answer, question.Options, question.Kind); matched {
-			resolution.Answer, resolution.Source = option, SourceProfile
-			resolution.Approved, resolution.NeedsReview = !confirm, confirm
-			return resolution, nil
-		}
+	fact, confirm, skillScoped, found := profileFact(key, question, subject)
+	if found && !gated {
+		resolution.Answer, resolution.Source = fact, SourceProfile
+		resolution.Approved, resolution.NeedsReview = !confirm, confirm
+		return resolution, nil
 	}
 
 	// 2. This exact question, answered before for this job, this role family,
 	// or every job, the narrowest first.
 	// An approved answer that does not fit this form's options stays as the
 	// user wrote it: a draft for this form is kept for this job only.
+	// A question that is the user's to answer, and one that names a place,
+	// take the answer only as they approved it: saved for this very text,
+	// and fitted onto no option that says more.
 	approvedUnfit := false
 	if s.Bank != nil {
 		if entry, found, err := s.Bank.FindAnswer(ctx, userID, normalized, family, subject.Job.ID); err == nil && found && entry.Approved {
 			approvedUnfit = true
-			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable {
+			answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind)
+			if gated || !TakesSimilar(text) {
+				usable = usable && SameQuestion(entry.QuestionText, text) && SameAnswer(answer, entry.Answer)
+			}
+			if usable {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Source = answer, SourceBank
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
@@ -158,7 +141,8 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	}
 
 	// 3. The same kind of question, answered for a sufficiently similar stack.
-	if s.Bank != nil && key != "" && !skillScoped {
+	// An answer about one country is no answer about another.
+	if s.Bank != nil && key != "" && TakesSimilar(text) && !skillScoped && !gated {
 		if entry, ok := s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature); ok {
 			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
@@ -167,6 +151,14 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 				return resolution, nil
 			}
 		}
+	}
+
+	// Neither a provider nor template wording answers for the user here, nor
+	// for a question that takes only the answer saved for its very text: a
+	// draft saved for it would stand under that text in the bank.
+	if gated || !TakesSimilar(text) {
+		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
+		return resolution, nil
 	}
 
 	// A first or last name split out of the one stored name guesses at word
@@ -679,6 +671,85 @@ func subjectAnswer(key string, subject Subject) (string, bool) {
 		return "No", true
 	}
 	return "", false
+}
+
+// fitFact fits a profile fact onto a question's options. A located-in answer
+// takes only an option that says yes or no and nothing more.
+func fitFact(key, answer string, options []string, kind string) (string, bool) {
+	fitted, usable := fitToQuestion(answer, options, kind)
+	if key == KeyLocatedIn && len(options) > 0 {
+		usable = usable && plainDecision(fitted)
+	}
+	return fitted, usable
+}
+
+// profileFact is the resolver's profile step: what the stored profile answers
+// to this question today, fitted onto its options. confirm says the fact is
+// the candidate's to confirm; skillScoped that the question is about one
+// skill's years, answered or not.
+//
+// A years question that names a technology is about that skill, not the
+// whole career. It is answered from the skill's recorded years or not at
+// all: the total, or a banked answer about another skill, would be a
+// false claim.
+func profileFact(key string, question Question, subject Subject) (answer string, confirm, skillScoped, ok bool) {
+	if fact, found := subjectAnswer(key, subject); found {
+		if fitted, usable := fitFact(key, fact, question.Options, question.Kind); usable {
+			return fitted, false, false, true
+		}
+	}
+	if key == KeyYearsExperience {
+		if fact, scoped := skillYears(subject.Question, subject.Profile); scoped {
+			skillScoped = true
+			if fitted, usable := fitToQuestion(fact, question.Options, question.Kind); usable {
+				return fitted, false, true, true
+			}
+		}
+	}
+	if fact, found := profileAnswer(key, subject.Profile); found && !skillScoped {
+		// A stored fact is approved as it stands, unless something in it is
+		// the candidate's to confirm; then it is offered for review.
+		confirm = needsConfirming(key, subject.Profile)
+		if len(question.Options) == 0 {
+			return fact, confirm, false, true
+		}
+		if option, matched := fitToQuestion(fact, question.Options, question.Kind); matched {
+			return option, confirm, false, true
+		}
+	}
+	return "", false, skillScoped, false
+}
+
+// ProfileGives reports whether the resolver would give answer to this
+// question from the profile today: the question is not the user's alone, and
+// what the profile in subject answers to it, as a fact or as a name split out
+// of the full name, fitted onto the options, is answer. An answer filled in
+// from the profile before the rules or the profile changed is not.
+func ProfileGives(label string, options []string, kind, answer string, subject Subject) bool {
+	text := strings.TrimSpace(label)
+	if text == "" || OwnAnswerOnly(text, options) {
+		return false
+	}
+	subject.Question = text
+	key := Classify(text)
+	today, _, _, ok := profileFact(key, Question{Text: text, Kind: kind, Options: options}, subject)
+	if !ok && nameKeys[key] {
+		if split, found := splitName(key, subject.Profile.Name); found {
+			today, ok = fitToQuestion(split, options, kind)
+		}
+	}
+	return ok && sameText(today, answer)
+}
+
+// TakesSimilar reports whether an answer approved for another wording of the
+// question may answer this one. A location gate never does: it is the same
+// kind of question for every place, so it takes only the answer saved for
+// its very text. The raw text is read too, since a place in another script
+// is dropped before the rules read the question. Nor does a question a rule
+// reads only in part: the profile no longer answers it first, and an answer
+// saved for other words, or fitted to a longer option, is not the user's.
+func TakesSimilar(label string) bool {
+	return !locatedInStart.MatchString(strings.Join(strings.Fields(label), " ")) && Classify(strings.TrimSpace(label)) != KeyLocatedIn && !ReadInPart(label)
 }
 
 // needsConfirming reports whether a profile answer to key holds something the

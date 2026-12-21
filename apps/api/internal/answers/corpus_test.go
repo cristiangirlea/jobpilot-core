@@ -63,12 +63,10 @@ var corpus = []corpusCase{
 		options: []string{"Portugal", "Romania", "Spain"}, want: "Romania"},
 	{label: "Please choose the country in which you are located.", kind: handledFact,
 		options: []string{"Portugal", "Romania", "Spain"}, want: "Romania"},
-	{label: "In which country do you currently work?", kind: handledFact,
-		options: []string{"Portugal", "Romania", "Spain"}, want: "Romania"},
 	{label: "What country and time zone are you based in?", kind: handledFact, want: "Romania (EET)"},
 
 	// Location gates, which otherwise block an application on a fact we hold.
-	{label: "Are you currently located in Bangalore?", kind: handledFact, options: yesNo, want: "No"},
+	{label: "Are you currently located in Bangalore?", kind: handledHuman, options: yesNo},
 	{label: "Are you currently located in the United States?", kind: handledFact, options: yesNo, want: "No"},
 	{label: "Are you currently located in Canada?", kind: handledFact, options: yesNo, want: "No"},
 	{label: "Are you based in Germany, Spain, Sweden, Ireland or the UK?", kind: handledFact, options: yesNo, want: "No"},
@@ -108,6 +106,10 @@ var corpus = []corpusCase{
 	{label: "In what cities are you available to work?", kind: handledHuman,
 		options: []string{"Berlin", "Paris", "Remote"}},
 	{label: "Please list any Accounting qualifications that you have obtained.", kind: handledHuman},
+	// Where the candidate works is not always where they live, even with
+	// their own country among the options.
+	{label: "In which country do you currently work?", kind: handledHuman,
+		options: []string{"Portugal", Country(corpusSubject().Profile.Location), "Spain"}},
 	{label: "Do you have strong proficiency in at least one modern scripting language and a solid understanding of REST APIs?", kind: handledHuman, options: yesNo},
 
 	// Free text that genuinely needs drafting.

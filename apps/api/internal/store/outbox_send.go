@@ -44,32 +44,61 @@ type OutboxClaim struct {
 // fails those checks, or that was posted once before, is marked failed instead.
 // With verifiedOnly, an entry of an account whose email is not verified is
 // refused too: it may have been approved before the server sent email.
-// ok is false when nothing is due. onlyUser limits the claim to one user's
-// entries, so a test never takes another's; the sender passes "".
+// A user whose profile is being written is passed over, entry left approved,
+// for the next user's oldest due entry: one open write holds up nobody else.
+// ok is false when nothing is due. onlyUser limits the claim to the entries of
+// one user, or of several with commas between their ids, so a test never takes
+// another's; the sender passes "".
 func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verifiedOnly bool, onlyUser string) (OutboxClaim, bool, error) {
+	busy := []string{}
+	for {
+		claim, ok, writing, err := s.claimOutboxEntry(ctx, delay, verifiedOnly, onlyUser, busy)
+		if err != nil || ok || writing == "" || len(busy) == claimPasses {
+			return claim, ok, err
+		}
+		busy = append(busy, writing)
+	}
+}
+
+// claimPasses is how many users with an open profile write one claim passes
+// over before it leaves the rest for the next round.
+const claimPasses = 4
+
+// claimOutboxEntry makes one attempt, on the oldest due entry of a user not
+// in busy. When that user's profile is being written it takes nothing, ends
+// its transaction, and names the user in writing.
+func (s *Store) claimOutboxEntry(ctx context.Context, delay time.Duration, verifiedOnly bool, onlyUser string, busy []string) (claim OutboxClaim, ok bool, writing string, err error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
-		return OutboxClaim{}, false, err
+		return OutboxClaim{}, false, "", err
 	}
 	defer tx.Rollback(ctx)
 
-	var claim OutboxClaim
 	var id string
 	var attempted, verified bool
 	err = tx.QueryRow(ctx, `SELECT id, user_id, submit_attempted_at IS NOT NULL,
 			EXISTS(SELECT 1 FROM users u WHERE u.id=user_id AND u.email_verified_at IS NOT NULL)
 		FROM application_outbox
-		WHERE status='approved' AND approved_at <= now() - make_interval(secs => $1) AND ($2='' OR user_id::text=$2)
-		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser).Scan(&id, &claim.UserID, &attempted, &verified)
+		WHERE status='approved' AND approved_at <= now() - make_interval(secs => $1) AND ($2='' OR user_id::text = ANY(string_to_array($2, ',')))
+			AND NOT (user_id::text = ANY($3::text[]))
+		ORDER BY approved_at LIMIT 1 FOR UPDATE SKIP LOCKED`, delay.Seconds(), onlyUser, busy).Scan(&id, &claim.UserID, &attempted, &verified)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return OutboxClaim{}, false, nil
+		return OutboxClaim{}, false, "", nil
 	}
 	if err != nil {
-		return OutboxClaim{}, false, err
+		return OutboxClaim{}, false, "", err
+	}
+	// The lock is only tried: waiting for it would hold the entry's row.
+	var steady bool
+	if err = tx.QueryRow(ctx, profileTryReadLockSQL, claim.UserID).Scan(&steady); err != nil {
+		return OutboxClaim{}, false, "", err
+	}
+	if !steady {
+		return OutboxClaim{}, false, claim.UserID, nil
 	}
 	claim.Entry, err = scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE id=$1`, id))
 	if err != nil {
-		return OutboxClaim{}, false, err
+		return OutboxClaim{}, false, "", err
 	}
 
 	refusal := OutboxRefusal("")
@@ -82,7 +111,7 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verif
 		var rejected bool
 		err = tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, claim.UserID, claim.Entry.JobID).Scan(&rejected)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return OutboxClaim{}, false, err
+			return OutboxClaim{}, false, "", err
 		}
 		if rejected {
 			refusal = OutboxRefusal(ErrApplicationBlocked.Error())
@@ -90,7 +119,7 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verif
 	}
 	if refusal == "" {
 		if refusal, err = approvalRefusal(ctx, tx, claim.UserID, claim.Entry); err != nil {
-			return OutboxClaim{}, false, err
+			return OutboxClaim{}, false, "", err
 		}
 	}
 
@@ -101,12 +130,12 @@ func (s *Store) ClaimOutboxEntry(ctx context.Context, delay time.Duration, verif
 	claim.Entry, err = scanOutbox(tx.QueryRow(ctx, `UPDATE application_outbox SET status=$2, error=$3, updated_at=now()
 		WHERE id=$1 RETURNING `+outboxColumns, id, status, message))
 	if err != nil {
-		return OutboxClaim{}, false, err
+		return OutboxClaim{}, false, "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return OutboxClaim{}, false, err
+		return OutboxClaim{}, false, "", err
 	}
-	return claim, true, nil
+	return claim, true, "", nil
 }
 
 // RecordSubmitAttempt notes, just before an entry is posted, that it may reach
@@ -122,6 +151,9 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, profileReadLockSQL, claim.UserID); err != nil {
+		return err
+	}
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
 		WHERE user_id=$1 AND id=$2 AND status='sending' AND submit_attempted_at IS NULL AND approved_at=$3 FOR UPDATE`,
 		claim.UserID, claim.Entry.ID, claim.Entry.ApprovedAt))
@@ -208,12 +240,12 @@ func (s *Store) FinishOutboxSend(ctx context.Context, claim OutboxClaim, sent bo
 
 // FailStaleSends writes off entries left sending for longer than after, which
 // only a stopped or crashed sender leaves behind. One that was posted may have
-// arrived, and says so. onlyUser limits it to one user's entries, as in
+// arrived, and says so. onlyUser limits it to the same users' entries as in
 // ClaimOutboxEntry; the sender passes "".
 func (s *Store) FailStaleSends(ctx context.Context, after time.Duration, onlyUser string) (int64, error) {
 	tag, err := s.DB.Exec(ctx, `UPDATE application_outbox SET status='failed', updated_at=now(),
 			error=CASE WHEN submit_attempted_at IS NULL THEN $2 ELSE $3 END
-		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1) AND ($4='' OR user_id::text=$4)`,
+		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1) AND ($4='' OR user_id::text = ANY(string_to_array($4, ',')))`,
 		after.Seconds(), SendInterrupted, SendOutcomeUnknown, onlyUser)
 	if err != nil {
 		return 0, err

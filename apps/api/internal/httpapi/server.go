@@ -152,6 +152,38 @@ import (
 //	35: answering a job's questions or preparing an application never
 //	   replaces an approved answer with a draft: a draft for a form an
 //	   approved answer does not fit is stored for that job only.
+//	36: answering a job's questions or preparing an application answers a
+//	   work authorization or sponsorship question from the profile only when
+//	   the whole question is one of a closed set of templates that ask that
+//	   alone and name no place, and its options, if any, are each exactly
+//	   yes or no. Any other question the authorization or sponsorship rule
+//	   reads, and any question holding a trigger word (authorization,
+//	   sponsorship, visa, permit, eligibility, citizenship, nationality,
+//	   immigration, right to work, permanent residence), comes back
+//	   unanswered for review whichever rule reads it, with no profile fact
+//	   (a skill's years included), similar answer, provider draft or
+//	   template wording, unless the user approved an answer to that very
+//	   text, which is reused only as approved. Country, city and location
+//	   questions are answered from the stored location only when they ask
+//	   where the candidate lives or is based, and the current title only by
+//	   a whole label or question asking for it. A question one of those
+//	   rules reads only in part is left unread, not handed to a later rule,
+//	   and takes a saved answer only for its very text, as written.
+//	   Without one it comes back unanswered, as a location gate does,
+//	   with no provider draft or template wording.
+//	   A location gate is answered only when the whole question is a list
+//	   of places the software knows or the candidate's own city or country,
+//	   where a comma beside a city narrows ("Paris, France" is one place),
+//	   "and" joins nothing and an empty part makes it no list ("Portland,
+//	   OR"), and only when reading it place by place gives the same answer;
+//	   it never takes an answer approved for another gate. Approving, taking
+//	   for sending or posting an application prepared earlier is refused
+//	   when it answers a question that is the user's to answer any other
+//	   way, carries a similar answer to a location gate, or carries, to any
+//	   question, a profile answer other than the one the profile gives
+//	   today: prepare it again. Approving and posting wait for a profile
+//	   write in progress; the sender leaves that user's entries for a later
+//	   round and takes the next user's.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -161,7 +193,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 35
+const Contract = 36
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

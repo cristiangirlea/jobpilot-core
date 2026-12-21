@@ -129,20 +129,51 @@ var rules = []rule{
 	{KeyAdditionalContext, regexp.MustCompile(`anything else|additional (information|context|comments)|further comments|cover letter|message to (the )?(hiring|recruiter|team)`)},
 }
 
-// Classify maps a question to a canonical key, or "" when nothing matches. An
-// unclassified question is not a failure: it still goes through the bank on its
-// normalized text before any provider is consulted.
+// narrowed holds what a question must be as a whole to get the key its rule
+// gives a part of it: a degree's country, "are you working in Berlin" or "in
+// your current role" inside another question is not the candidate's. Such a
+// question is left unread, never handed to a later rule to answer from another fact.
+var narrowed = map[string]*regexp.Regexp{
+	KeyLocatedIn:        regexp.MustCompile(`^(are|do) you\s+(currently\s+)?(located|based|living|residing|reside|live)\s*(in|from|out of)\s.+$`),
+	KeyCountryTimezone:  regexp.MustCompile(`^(what is |what s )?(your )?(current )?(country and time ?zone|time ?zone and country)$|^(in )?(what|which) (country and time ?zone|time ?zone and country) (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$`),
+	KeyCurrentTitle:     regexp.MustCompile(`^current (job )?title$|^(what is |what s )?(your )?current role$|^(what is |what s )?your present (job )?title$`),
+	KeyAuthorization:    regexp.MustCompile(`(legally )?(authori[sz]ed|eligible|permitted|right) to work|work permit|work authori[sz]ation`),
+	KeyRemotePreference: regexp.MustCompile(`remote|hybrid|onsite|on site|in office|work from home|working arrangement`),
+	KeyCountry:          regexp.MustCompile(`^(what is |what s )?(your )?(current )?country of residence( (select|choose) one)?$|^(in )?(which|what) country (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$|^(in )?(which|what) country are you (currently )?in$|^(choose |select )?(the )?country (in which|where) you (are |re )?(currently )?(located|based|living|residing|reside|live)$|^(the )?country you (are |re )?(currently )?(located|based|living|residing)( in)?$`),
+	KeyCity:             regexp.MustCompile(`^(what is |what s )?(your )?(current )?city of residence$|^(in )?(which|what) city (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$|^(the )?city you (are |re )?(currently )?(located|based|living)( in)?$`),
+	KeyLocation:         regexp.MustCompile(`^(your )?(current )?(location|city|country)( (and|or|city|town|state|province|region|country))*$|^where (are|do) you (based|live|located)( (and|or|city|town|state|province|region|country))*$`),
+}
+
+// Classify maps a question to a canonical key, or "" when nothing matches or
+// the first rule to match reads only a part of it. An unclassified question is
+// not a failure: it still goes through the bank on its normalized text before
+// any provider is consulted.
 func Classify(question string) string {
-	normalized := Normalize(question)
+	key, _ := classify(Normalize(question))
+	return key
+}
+
+// ReadInPart reports whether a rule reads a part of the question and not the
+// whole of it. It has no key, and no rule after that one read it, so a stored
+// answer is taken only for its very text.
+func ReadInPart(question string) bool {
+	_, inPart := classify(Normalize(question))
+	return inPart
+}
+
+func classify(normalized string) (key string, inPart bool) {
 	if normalized == "" {
-		return ""
+		return "", false
 	}
 	for _, r := range rules {
 		if r.pattern.MatchString(normalized) {
-			return r.key
+			if whole, ok := narrowed[r.key]; ok && !whole.MatchString(normalized) {
+				return "", true
+			}
+			return r.key, false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // roleFamilies are ordered so a compound title resolves to its dominant family;
