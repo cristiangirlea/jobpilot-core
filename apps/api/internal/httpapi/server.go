@@ -152,6 +152,15 @@ import (
 //	35: answering a job's questions or preparing an application never
 //	   replaces an approved answer with a draft: a draft for a form an
 //	   approved answer does not fit is stored for that job only.
+//	36: a question is answered from the profile, and filed under such a
+//	   fact's question_key, only when the whole of it is a label for that
+//	   fact ("E-mail address") or asks for the candidate's own value; one
+//	   that only shares words with it, in any language, is left for review,
+//	   and the remote-work preference follows the same rule. Approving an
+//	   outbox entry is refused (409) while it carries a profile answer to a
+//	   question no longer read that way, or an answer reused by kind
+//	   (bank_similar) to a question that lost its key to this rule, and the
+//	   sender sends neither.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -161,7 +170,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 35
+const Contract = 36
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
