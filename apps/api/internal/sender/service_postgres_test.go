@@ -40,6 +40,10 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// What the profile answers in the entries come from.
+	if err := st.SaveProfile(ctx, ana.ID, models.Profile{GivenName: "Ana", Email: "ana@example.test", WorkAuthorization: "No sponsorship required"}); err != nil {
+		t.Fatal(err)
+	}
 	cv, err := st.SaveCV(ctx, ana.ID, models.CVDocument{Kind: "base", Filename: "ana-cv.pdf", Format: "pdf", ContentType: "application/pdf", Approved: true, Fingerprint: "sweep-" + run}, []byte("%PDF-1.4 ana"))
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +96,9 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 	// write-off, as packages sharing the database need.
 	bea, err := st.CreateUser(ctx, "sweep-bea-"+run+"@example.test", "not a real hash")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(ctx, bea.ID, models.Profile{GivenName: "Ana", Email: "ana@example.test", WorkAuthorization: "No sponsorship required"}); err != nil {
 		t.Fatal(err)
 	}
 	beaJob, err := st.CreateDiscoveredJob(ctx, bea.ID, "", "", "", "", "sweep-bea-"+run, models.JobInput{

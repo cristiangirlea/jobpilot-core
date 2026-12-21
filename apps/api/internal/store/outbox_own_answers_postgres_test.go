@@ -1,0 +1,781 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"jobpilot/core/api/internal/answers"
+	database "jobpilot/core/api/internal/db"
+	"jobpilot/core/api/internal/llm"
+	"jobpilot/core/api/internal/models"
+)
+
+// janeProfile is an invented profile: where Jane lives, and a statement that
+// answers an authorization or sponsorship question naming no place.
+func janeProfile() models.Profile {
+	return models.Profile{
+		Name: "Jane Example", Location: "Lisbon, Portugal", CurrentTitle: "Senior Backend Engineer",
+		WorkAuthorization: "Authorized to work in Portugal and across the EU, no sponsorship required",
+		WorkPreference:    []string{"remote"},
+		Phone:             "+351 000 000 000", LinkedIn: "https://linkedin.example/in/jane-example",
+		Portfolio: "https://jane.example", YearsExperience: 9, NoticePeriod: "30 days",
+		Languages: []string{"English", "Portuguese"},
+	}
+}
+
+// A question about work authorization, sponsorship or citizenship that may
+// name a place is the user's to answer, and the profile answers only what it
+// still gives. An application prepared by an older version can carry answers
+// those rules no longer give, so approving, taking for sending and posting
+// check each answer against them again.
+// Runs on a migrated database named by JOBPILOT_TEST_DATABASE_URL, and is
+// skipped without one.
+func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+
+	run := time.Now().Format("20060102150405.000000")
+	jane, err := st.CreateUser(ctx, "own-answers-jane-"+run+"@example.test", "not a real hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(ctx, jane.ID, janeProfile()); err != nil {
+		t.Fatal(err)
+	}
+	cv, err := st.SaveCV(ctx, jane.ID, models.CVDocument{Kind: "base", Filename: "jane.pdf", Format: "pdf", Approved: true, Fingerprint: "own-answers-" + run}, []byte("%PDF-1.4 jane"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddExperience(ctx, jane.ID, models.WorkExperience{Company: "Harbourline", Title: "Senior Backend Engineer", StartDate: "Jan 2024", Current: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddSkill(ctx, jane.ID, models.Skill{Name: "Go", Years: 7}); err != nil {
+		t.Fatal(err)
+	}
+	jobs := 0
+	// composed queues an entry for a new job Jane matches, carrying answers.
+	composed := func(t *testing.T, answers ...models.OutboxAnswer) models.OutboxEntry {
+		t.Helper()
+		jobs++
+		name := "own-answers-" + run + "-" + fmt.Sprint(jobs)
+		job, err := st.CreateDiscoveredJob(ctx, jane.ID, "", "", "", "", name, models.JobInput{
+			Title: "Backend Engineer", Company: "Own Answers Test " + run, Description: "Build services.", ApplyURL: "https://example.test/" + name,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,80)`, jane.ID, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		application, err := st.CreateApplication(ctx, jane.ID, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, jane.ID, models.OutboxEntry{
+			JobID: job.ID, ApplicationID: application.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm,
+			ATSProvider: "greenhouse", CVDocumentID: cv.ID, Form: map[string]any{"board": "fakeco", "job_id": name}, Answers: answers,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	// own saves an answer Jane approved for every job. Each gets a row of its
+	// own, as rows saved before two questions compared alike could.
+	saved := 0
+	own := func(t *testing.T, question, answer string) models.AnswerEntry {
+		t.Helper()
+		saved++
+		entry, err := st.SaveAnswer(ctx, jane.ID, models.AnswerEntry{
+			QuestionKey: "work_authorization", QuestionText: question, QuestionNormalized: fmt.Sprint(strings.ToLower(question), " ", run, " ", saved),
+			Answer: answer, RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	// given is an answer as the resolver hands one over approved: not held for
+	// review, a select when the form lists options.
+	given := func(label, source, answer, entryID string, options ...string) models.OutboxAnswer {
+		kind := "text"
+		if len(options) > 0 {
+			kind = "select"
+		}
+		return models.OutboxAnswer{Field: label, Label: label, Type: kind, Options: options, Required: true, Answer: answer, Source: source, EntryID: entryID}
+	}
+	yesNo := []string{"Yes", "No"}
+	citizen := []string{"Yes - US citizen", "No"}
+	const canada = "Are you authorized to work in Canada?"
+
+	unitedStates := own(t, "Are you authorized to work in the United States?", "Yes")
+	japan := own(t, "Are you authorized to work in 日本?", "yes")
+	plain := own(t, "Are you authorized to work?", "Yes")
+	const first = "Are you authorized to work in 日本/中国 but not in 香港?"
+	const second = "Are you authorized to work in 日本 but not in 中国/香港?"
+	firstSaved, secondSaved := own(t, first, "Yes"), own(t, second, "Yes")
+	lisbon, bangalore := own(t, "Are you based in Lisbon?", "Yes"), own(t, "Are you based in Bangalore?", "No")
+	nippon := own(t, "Are you based in 日本?", "Yes")
+	// Questions a rule reads only in part: the profile answers none of them.
+	hybridOptional, hybrid := own(t, "Do you work in a hybrid setup? (optional)", "Yes"), own(t, "Do you work in a hybrid setup?", "Yes")
+	hybridOptions := []string{"Yes, four days on site", "No, fully remote"}
+	citizenship := models.OutboxAnswer{Field: "status", Label: "What is your citizenship status?", Type: "textarea",
+		Answer: "Template wording.", Source: "template", NeedsReview: true}
+	draft := models.OutboxAnswer{Field: "permit", Label: "Do you have the right to work in the UK?", Type: "textarea",
+		Answer: "Template wording.", Source: "template", NeedsReview: true}
+
+	// Each case is one answer as an older version stored it, and the refusal
+	// it now gets; "" for an answer that still stands.
+	cases := []struct {
+		name    string
+		answer  models.OutboxAnswer
+		refusal string
+	}{
+		{"a similar answer, saved for another place", given(canada, "bank_similar", "Yes", unitedStates.ID, yesNo...), "yours to answer"},
+		{"optional template wording", draft, "yours to answer"},
+		{"a profile fact, not held for review", given(canada, "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact another rule gave to an authorization question",
+			given("Are you authorized to work in Canada in your current role?", "profile", "Senior Backend Engineer", ""), "yours to answer"},
+		{"an exact answer saved for a place the comparison drops",
+			given("Are you authorized to work in 中国?", "bank", "Yes", japan.ID, yesNo...), "worded differently"},
+		{"an exact answer fitted onto an option that says more",
+			given("Are you authorized to work?", "bank", "Yes - US citizen", plain.ID, citizen...), "says less than the option"},
+		{"the user's own answer to the very question",
+			given("ARE YOU  AUTHORIZED TO WORK IN 日本?", "bank", "Yes", japan.ID, yesNo...), ""},
+		{"an exact answer saved for the question without the text around it",
+			given("Are you authorized to work in 日本? (required)", "bank", "Yes", japan.ID, yesNo...), "worded differently"},
+		{"an exact answer saved for the places grouped another way",
+			given(second, "bank", "Yes", firstSaved.ID, yesNo...), "worded differently"},
+		{"an exact answer saved for the places grouped the first way",
+			given(first, "bank", "Yes", secondSaved.ID, yesNo...), "worded differently"},
+		{"the user's own answer to the places as grouped", given(first, "bank", "Yes", firstSaved.ID, yesNo...), ""},
+
+		// A trigger word makes the question the user's own, whichever rule read it.
+		{"a remote preference given to an authorization question",
+			given("Do you have authorization to work remotely in Canada?", "profile", "remote", ""), "yours to answer"},
+		{"a similar answer to a citizenship question", given("Are you a US citizen?", "bank_similar", "Yes", unitedStates.ID, yesNo...), "yours to answer"},
+		{"optional template wording to a citizenship question", citizenship, "yours to answer"},
+		{"a profile fact to a code written with underscores", given("CAN_WORK_AUTHORIZATION", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to two questions in one",
+			given("Are you allowed to work here and do you currently live here?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to two questions in one, the first in a template's wording",
+			given("Are you authorized to work here and do you currently live here?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a wording no rule reads", given("Are you allowed to work here?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a similar answer to a wording no rule reads", given("Are you entitled to work here?", "bank_similar", "Yes", unitedStates.ID, yesNo...), "yours to answer"},
+		{"a profile fact to the usual sponsorship wording", given("Will you now or in the future require visa sponsorship?", "profile", "No", "", yesNo...), ""},
+		{"a profile fact to a sponsorship question with a second one after \"or\"",
+			given("Do you require sponsorship or a work permit?", "profile", "No", "", yesNo...), "yours to answer"},
+		{"a profile fact to the usual sponsorship wording naming a place",
+			given("Will you now or in the future require sponsorship in Canada?", "profile", "No", "", yesNo...), "yours to answer"},
+		{"an optional draft to a citizenship question, never approved",
+			models.OutboxAnswer{Field: "draft", Label: "What is your citizenship status?", Type: "text", Answer: "generated answer", Source: "ai", NeedsReview: true}, "yours to answer"},
+		{"a backup draft to a place question, stored as reviewed",
+			models.OutboxAnswer{Field: "draft", Label: "Are you authorized to work in Canada?", Type: "text", Answer: "generated answer", Source: "ai_backup"}, "yours to answer"},
+		{"an optional draft approved under another question",
+			models.OutboxAnswer{Field: "draft", Label: "Are you authorized to work in 中国?", Type: "text", Answer: "yes", Source: "ai", NeedsReview: true, EntryID: japan.ID}, "worded differently"},
+		{"an optional draft to a question about something else",
+			models.OutboxAnswer{Field: "draft", Label: "Why do you want this role?", Type: "text", Answer: "generated answer", Source: "ai", NeedsReview: true}, ""},
+		{"a profile fact to a legal name", given("Legal name", "profile", "Jane Example", ""), ""},
+
+		// A yes or no the profile does not give today.
+		{"an old title answer to an authorization question",
+			given("Are you authorized to work in your current role?", "profile", "Senior Backend Engineer", ""), "yours to answer"},
+		{"an old title answer to an authorization question naming no place",
+			given("Are you authorized to work in your current location?", "profile", "Senior Backend Engineer", ""), "no longer"},
+		{"a No to an authorization question", given("Are you authorized to work here?", "profile", "No", "", yesNo...), "no longer"},
+		{"a Yes to a sponsorship question", given("Do you need visa sponsorship?", "profile", "Yes", "", yesNo...), "no longer"},
+		{"a No to a sponsorship question", given("Do you need visa sponsorship?", "profile", "No", "", yesNo...), ""},
+		{"a location gate the stored location answers otherwise", given("Are you based in Portugal?", "profile", "No", "", yesNo...), "no longer"},
+		{"a location gate naming a city nothing here knows", given("Are you currently located in Bangalore?", "profile", "No", "", yesNo...), "no longer"},
+		{"a location gate with a grouping beside the candidate's city", given("Are you based in Lisbon or the Nordics?", "profile", "Yes", "", yesNo...), "no longer"},
+		{"a location gate fitted onto an option that says more",
+			given("Are you based in Portugal?", "profile", "Yes, as a resident", "", "Yes, as a resident", "No"), "no longer"},
+		{"a location gate that goes on after a line break", given("Are you based in Portugal\nand a US citizen?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a location gate with a second question in capitals", given("Are you based in Portugal and A US Citizen?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a location gate with a second sentence", given("Are you based in Portugal? You Must Hold A Passport", "profile", "Yes", "", yesNo...), "no longer"},
+		{"a location gate naming the candidate's country", given("Are you based in Portugal?", "profile", "Yes", "", yesNo...), ""},
+		{"a location gate naming the candidate's city in small letters", given("are you based in lisbon?", "profile", "Yes", "", yesNo...), ""},
+		{"a required draft approved under a question that only compares alike",
+			models.OutboxAnswer{Field: "draft", Label: "Are you authorized to work in 中国?", Type: "text", Required: true, Answer: "yes", Source: "ai", NeedsReview: true, EntryID: japan.ID}, "worded differently"},
+		{"a required draft approved under the very question",
+			models.OutboxAnswer{Field: "draft", Label: "Are you authorized to work in 日本?", Type: "text", Required: true, Answer: "yes", Source: "ai", NeedsReview: true, EntryID: japan.ID}, ""},
+		{"a profile fact to a question naming no place",
+			given("Are you authorized to work in the country where this job is based?", "profile", "Yes", "", yesNo...), ""},
+
+		{"a profile fact to a degree's country", given("Which country did you get your degree in?", "profile", "Portugal", "", "Germany", "Portugal", "Spain"), "no longer"},
+		{"a profile fact to where the candidate works", given("Are you working in Berlin?", "profile", "No", "", yesNo...), "no longer"},
+		{"a profile fact to a question that mentions the current role", given("Why are you leaving your current role?", "profile", "Senior Backend Engineer", ""), "no longer"},
+		{"a profile fact to a location gate that asks more", given("Are you based in Portugal and a US citizen?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a country of residence", given("Country of residence", "profile", "Portugal", "", "Germany", "Portugal", "Spain"), ""},
+		{"a profile fact to a location gate", given("Are you based in Germany or the UK?", "profile", "No", "", yesNo...), ""},
+		{"a profile fact to a first name held for review", models.OutboxAnswer{Field: "first", Label: "First name", Type: "text", Required: true, Answer: "Jane", Source: "profile", NeedsReview: true}, ""},
+
+		// A whole question outside the templates, and options beyond yes and no.
+		{"a profile fact to a code joined to the label", given("be-work-authorization", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a second question after a slash",
+			given("Are you allowed to work here / currently employed full time?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a second question after nothing",
+			given("Are you entitled to work here currently employed full time?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a second question after a slash, the first in a template's wording",
+			given("Are you authorized to work here / currently employed full time?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact to a second question after nothing, the first in a template's wording",
+			given("Are you eligible to work here currently employed full time?", "profile", "Yes", "", yesNo...), "yours to answer"},
+		{"a profile fact fitted onto an option that says the question again",
+			given("Do you need visa sponsorship?", "profile", "No, I will not require sponsorship", "", "No, I will not require sponsorship", "Yes, I will require sponsorship"), "yours to answer"},
+		{"a profile fact to the skill's years and a citizenship",
+			given("How many years of Go experience do you have as a US citizen?", "profile", "7", ""), "yours to answer"},
+
+		// What the profile gives today, for every kind of profile answer.
+		{"a title carried by a notice period question", given("What is your notice period in your current role?", "profile", "Senior Backend Engineer", ""), "no longer"},
+		{"a notice period given to a question the title rule reads first", given("What is your notice period in your current role?", "profile", "30 days", ""), "no longer"},
+		{"a title carried by a plain notice period question", given("What is your notice period?", "profile", "Senior Backend Engineer", ""), "no longer"},
+		{"today's notice period", given("What is your notice period?", "profile", "30 days", ""), ""},
+		{"another person's first name", given("First name", "profile", "Someone Else", ""), "no longer"},
+		{"the stored name's first word as a last name", given("Last name", "profile", "Jane", ""), "no longer"},
+		{"the stored name's last word as a last name", given("Last name", "profile", "Example", ""), ""},
+		{"an old full name", given("Full name", "profile", "Joan Sample", ""), "no longer"},
+		{"today's full name, in other case", given("Full name", "profile", "jane  EXAMPLE", ""), ""},
+		{"an old last name", given("Last name", "profile", "Sample", ""), "no longer"},
+		{"an old phone number", given("Phone", "profile", "+351 000 000 009", ""), "no longer"},
+		{"today's phone number", given("Phone", "profile", "+351 000 000 000", ""), ""},
+		{"an old location", given("Current location", "profile", "Leeds, United Kingdom", ""), "no longer"},
+		{"an old country", given("Country of residence", "profile", "Spain", "", "Germany", "Portugal", "Spain"), "no longer"},
+		{"an old city", given("City of residence", "profile", "Porto", ""), "no longer"},
+		{"today's city", given("City of residence", "profile", "Lisbon", ""), ""},
+		{"an old title", given("Current title", "profile", "Staff Engineer", ""), "no longer"},
+		{"today's title", given("Current title", "profile", "Senior Backend Engineer", ""), ""},
+		{"an old employer", given("Current employer", "profile", "Tessera Works", ""), "no longer"},
+		{"today's employer", given("Current employer", "profile", "Harbourline", ""), ""},
+		{"an old LinkedIn address", given("LinkedIn profile", "profile", "https://linkedin.example/in/joan-sample", ""), "no longer"},
+		{"an old portfolio", given("Portfolio", "profile", "https://joan.example", ""), "no longer"},
+		{"old years of experience", given("How many years of experience do you have?", "profile", "3", ""), "no longer"},
+		{"today's years of experience", given("How many years of experience do you have?", "profile", "9", ""), ""},
+		{"another skill's years", given("How many years of experience do you have with Go?", "profile", "9", ""), "no longer"},
+		{"the skill's years", given("How many years of experience do you have with Go?", "profile", "7", ""), ""},
+		{"old languages", given("Which languages do you speak?", "profile", "English", ""), "no longer"},
+		{"an old remote preference", given("Remote work preference", "profile", "hybrid", ""), "no longer"},
+		{"today's remote preference", given("Remote work preference", "profile", "remote", ""), ""},
+		{"an old statement to a sponsorship question", given("Do you need visa sponsorship?", "profile", "Sponsorship required", ""), "no longer"},
+		{"having worked for this employer, which the profile does not say", given("Have you worked here before?", "profile", "Yes", "", yesNo...), "no longer"},
+		{"not having worked for this employer", given("Have you worked here before?", "profile", "No", "", yesNo...), ""},
+		{"having worked for an employer the profile names", given("Have you previously worked at Harbourline?", "profile", "Yes", "", yesNo...), ""},
+
+		// A location gate takes the user's answer to that very gate only.
+		{"a similar answer to a location gate, saved for the candidate's own city",
+			given("Are you based in Bangalore?", "bank_similar", "Yes", lisbon.ID, yesNo...), "names a place"},
+		{"a similar answer to a location gate, saved for that gate", given("Are you based in Bangalore?", "bank_similar", "No", bangalore.ID, yesNo...), "names a place"},
+		{"the user's own answer to a location gate", given("Are you based in Bangalore?", "bank", "No", bangalore.ID, yesNo...), ""},
+		{"a similar answer to a location gate behind marks the comparison drops",
+			given("Are you (currently) based in Bangalore?", "bank_similar", "No", bangalore.ID, yesNo...), "names a place"},
+		{"an exact answer to a location gate, saved for a place the comparison drops",
+			given("Are you based in 中国?", "bank", "Yes", nippon.ID, yesNo...), "worded differently"},
+		{"an exact answer to a location gate, fitted onto an option that says more",
+			given("Are you based in 日本?", "bank", "Yes, in 東京", nippon.ID, "Yes, in 東京", "No"), "says less than the option"},
+		{"the user's own answer to a location gate in another script", given("are you based in 日本?", "bank", "Yes", nippon.ID, yesNo...), ""},
+		{"a location gate naming the candidate's city in another country", given("Are you based in Lisbon, Spain?", "profile", "Yes", "", yesNo...), "no longer"},
+		{"a location gate naming the candidate's city in another country, answered no", given("Are you based in Lisbon, Spain?", "profile", "No", "", yesNo...), "no longer"},
+		{"a location gate naming the candidate's city and country", given("Are you based in Lisbon, Portugal?", "profile", "Yes", "", yesNo...), ""},
+		{"a location gate naming two countries with \"and\"", given("Are you based in Portugal and Spain?", "profile", "Yes", "", yesNo...), "no longer"},
+
+		// A question a rule reads only in part takes the user's answer to that very text only.
+		{"an exact answer to a question read in part, saved with other text around it and fitted onto a longer option",
+			given("Do you work in a hybrid setup?", "bank", "Yes, four days on site", hybridOptional.ID, hybridOptions...), "worded differently"},
+		{"an exact answer to a question read in part, saved with other text around it",
+			given("Do you work in a hybrid setup?", "bank", "Yes", hybridOptional.ID, yesNo...), "worded differently"},
+		{"an exact answer to a question read in part, fitted onto an option that says more",
+			given("Do you work in a hybrid setup?", "bank", "Yes, four days on site", hybrid.ID, hybridOptions...), "says less than the option"},
+		{"the user's own answer to a question read in part", given("do you work in a  hybrid setup?", "bank", "Yes", hybrid.ID, yesNo...), ""},
+		{"a similar answer to a question read in part",
+			given("Do you work in a hybrid setup?", "bank_similar", "Yes", lisbon.ID, yesNo...), "asks more than the one it resembles"},
+		{"a similar answer to a degree's country",
+			given("Which country did you get your degree in?", "bank_similar", "Yes", hybrid.ID), "asks more than the one it resembles"},
+		{"a profile fact to a code joined to the label, written the other way", given("in-work-authorization", "profile", "Yes", "", yesNo...), "yours to answer"},
+	}
+
+	t.Run("approving", func(t *testing.T) {
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				entry := composed(t, c.answer)
+				approved, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version)
+				if c.refusal == "" {
+					if err != nil || approved.Status != models.OutboxApproved {
+						t.Fatalf("want it approved, got %q, %v", approved.Status, err)
+					}
+					// Out of the sender's way.
+					if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				var refusal OutboxRefusal
+				if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), c.refusal) || !strings.Contains(refusal.Error(), "Prepare this application again") {
+					t.Errorf("want a refusal containing %q that says to prepare it again, got %v", c.refusal, err)
+				}
+				if stored, err := st.OutboxEntry(ctx, jane.ID, entry.ID); err != nil || stored.Status == models.OutboxApproved {
+					t.Errorf("a refused approval must leave the entry unapproved, got %q, %v", stored.Status, err)
+				}
+				if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
+
+	// approvedBefore is an approved entry holding answers as an older version
+	// approved them: stored in SQL, past today's approval.
+	approvedBefore := func(t *testing.T, answers ...models.OutboxAnswer) models.OutboxEntry {
+		t.Helper()
+		entry := composed(t)
+		if _, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET answers=$2::jsonb, approved_at=approved_at-interval '1 minute' WHERE id=$1`, entry.ID, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	claim := func(t *testing.T) OutboxClaim {
+		t.Helper()
+		got, ok, err := st.ClaimOutboxEntry(ctx, 0, false, jane.ID)
+		if err != nil || !ok {
+			t.Fatalf("expected an entry taken, got %v, %v", ok, err)
+		}
+		return got
+	}
+	// finish ends a send that was allowed to start, so the next claim is the
+	// next case's own.
+	finish := func(t *testing.T, got OutboxClaim) {
+		t.Helper()
+		if got.Entry.Status != models.OutboxSending {
+			return
+		}
+		if err := st.RecordSubmitAttempt(ctx, got, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FinishOutboxSend(ctx, got, false, "test outcome"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("the sender's claim", func(t *testing.T) {
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				entry := approvedBefore(t, c.answer)
+				got := claim(t)
+				defer finish(t, got)
+				if got.Entry.ID != entry.ID {
+					t.Fatalf("took entry %s, want %s", got.Entry.ID, entry.ID)
+				}
+				if c.refusal == "" {
+					if got.Refused != "" || got.Entry.Status != models.OutboxSending {
+						t.Errorf("want it taken for sending, got status %q, refused %q", got.Entry.Status, got.Refused)
+					}
+					return
+				}
+				if !strings.Contains(got.Refused, c.refusal) || got.Entry.Status != models.OutboxFailed {
+					t.Errorf("want it failed with a refusal containing %q, got status %q, refused %q", c.refusal, got.Entry.Status, got.Refused)
+				}
+			})
+		}
+	})
+
+	// The form is fetched after the claim, so the answers are checked once more
+	// just before the post: here they change in between.
+	t.Run("the sender's post", func(t *testing.T) {
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				entry := approvedBefore(t)
+				got := claim(t)
+				if got.Entry.ID != entry.ID || got.Refused != "" {
+					t.Fatalf("want the entry taken for sending, got %+v", got)
+				}
+				raw, err := json.Marshal([]models.OutboxAnswer{c.answer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `UPDATE application_outbox SET answers=$2::jsonb WHERE id=$1`, entry.ID, string(raw)); err != nil {
+					t.Fatal(err)
+				}
+				err = st.RecordSubmitAttempt(ctx, got, nil)
+				stored, readErr := st.OutboxEntry(ctx, jane.ID, entry.ID)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if c.refusal == "" {
+					if err != nil || stored.Status != models.OutboxSending {
+						t.Errorf("want the post allowed, got %v, status %q", err, stored.Status)
+					}
+				} else if !errors.Is(err, ErrSendStopped) || stored.Status != models.OutboxNeedsReview || !slices.Contains(stored.Notices, AnswerWithdrawnNotice) {
+					t.Errorf("want the send stopped and the entry back in review with the notice, got %v, status %q, %q", err, stored.Status, stored.Notices)
+				}
+				if stored.Status == models.OutboxSending {
+					if err := st.FinishOutboxSend(ctx, got, false, "test outcome"); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
+
+	// The profile is read again at each check: an answer it gave when the
+	// application was prepared does not outlive a change to it.
+	t.Run("a location answer after the stored location changes", func(t *testing.T) {
+		answer := given("Are you based in Portugal?", "profile", "Yes", "", yesNo...)
+		entry := composed(t, answer)
+		moved := janeProfile()
+		moved.Location = "Leeds, United Kingdom"
+		if err := st.SaveProfile(ctx, jane.ID, moved); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := st.SaveProfile(ctx, jane.ID, janeProfile()); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		var refusal OutboxRefusal
+		if _, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "no longer") {
+			t.Errorf("approving it must be refused, got %v", err)
+		}
+		if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		entry = approvedBefore(t, answer)
+		got := claim(t)
+		defer finish(t, got)
+		if got.Entry.ID != entry.ID || !strings.Contains(got.Refused, "no longer") || got.Entry.Status != models.OutboxFailed {
+			t.Errorf("want it failed, got status %q, refused %q", got.Entry.Status, got.Refused)
+		}
+	})
+
+	// The bank keeps one answer per compared question, so saving an answer to
+	// a question that compares alike rewords the saved one.
+	t.Run("an approved own answer whose bank record changes before sending", func(t *testing.T) {
+		const peru = "Are you authorized to work in <Peru>?"
+		carried := func(t *testing.T) (models.AnswerEntry, models.OutboxEntry) {
+			t.Helper()
+			saved := own(t, peru, "Yes")
+			entry := composed(t, given(peru, "bank", "Yes", saved.ID, yesNo...))
+			entry, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 minute' WHERE id=$1`, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+			return saved, entry
+		}
+		reword := func(t *testing.T, id string) {
+			t.Helper()
+			if _, err := pool.Exec(ctx, `UPDATE answer_bank SET question_text='Are you authorized to work in <Chile>?' WHERE id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		t.Run("saved again for another place, it goes back to review", func(t *testing.T) {
+			saved, entry := carried(t)
+			again := saved
+			again.ID, again.QuestionText = "", "Are you authorized to work in <Chile>?"
+			if resaved, err := st.SaveAnswer(ctx, jane.ID, again); err != nil || resaved.ID != saved.ID {
+				t.Fatalf("saving the answer again: %+v, %v", resaved, err)
+			}
+			stored, err := st.OutboxEntry(ctx, jane.ID, entry.ID)
+			if err != nil || stored.Status != models.OutboxNeedsReview || !slices.Contains(stored.Notices, AnswerWithdrawnNotice) {
+				t.Errorf("want the entry back in review with the notice, got %q, %q, %v", stored.Status, stored.Notices, err)
+			}
+			var refusal OutboxRefusal
+			if _, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, stored.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "worded differently") {
+				t.Errorf("approving it again must be refused, got %v", err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Run("changed before the claim, it is not taken for sending", func(t *testing.T) {
+			saved, entry := carried(t)
+			reword(t, saved.ID)
+			got := claim(t)
+			defer finish(t, got)
+			if got.Entry.ID != entry.ID || !strings.Contains(got.Refused, "worded differently") || got.Entry.Status != models.OutboxFailed {
+				t.Errorf("want it failed as worded differently, got status %q, refused %q", got.Entry.Status, got.Refused)
+			}
+		})
+		t.Run("changed after the claim, it is not posted", func(t *testing.T) {
+			saved, entry := carried(t)
+			got := claim(t)
+			if got.Entry.ID != entry.ID || got.Refused != "" {
+				t.Fatalf("want the unchanged entry taken for sending, got %+v", got)
+			}
+			reword(t, saved.ID)
+			err := st.RecordSubmitAttempt(ctx, got, nil)
+			stored, readErr := st.OutboxEntry(ctx, jane.ID, entry.ID)
+			if !errors.Is(err, ErrSendStopped) || readErr != nil || stored.Status != models.OutboxNeedsReview {
+				t.Errorf("want the send stopped and the entry back in review, got %v, status %q, %v", err, stored.Status, readErr)
+			}
+			if err == nil {
+				// The post was allowed to begin: end it.
+				if err := st.FinishOutboxSend(ctx, got, false, "test outcome"); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+// The user's own answer to a question that is theirs alone, saved and found
+// through the bank itself: it answers that text for the jobs it reaches, and
+// nothing else. Runs on a migrated database named by
+// JOBPILOT_TEST_DATABASE_URL, and is skipped without one.
+// sameWordingProvider drafts the wording the user approved elsewhere.
+type sameWordingProvider struct{}
+
+func (sameWordingProvider) Name() string  { return "same-wording" }
+func (sameWordingProvider) Model() string { return "test" }
+func (sameWordingProvider) Complete(context.Context, llm.Request) (string, error) {
+	return "Yes", nil
+}
+
+func TestOwnAnswersThroughTheBankAgainstPostgres(t *testing.T) {
+	url := os.Getenv("JOBPILOT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set JOBPILOT_TEST_DATABASE_URL to a migrated database to run this")
+	}
+	ctx := context.Background()
+	pool, err := database.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := New(pool)
+	service := &answers.Service{Bank: st, LLM: llm.New(nil, nil, 0, 0)}
+
+	run := time.Now().Format("20060102150405.000000")
+	type person struct {
+		id, cv string
+	}
+	signUp := func(name string) person {
+		user, err := st.CreateUser(ctx, "bank-answers-"+name+"-"+run+"@example.test", "not a real hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveProfile(ctx, user.ID, janeProfile()); err != nil {
+			t.Fatal(err)
+		}
+		cv, err := st.SaveCV(ctx, user.ID, models.CVDocument{Kind: "base", Filename: name + ".pdf", Format: "pdf", Approved: true, Fingerprint: "bank-answers-" + name + run}, []byte("%PDF-1.4 "+name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return person{user.ID, cv.ID}
+	}
+	jane, joan := signUp("jane"), signUp("joan")
+	jobs := 0
+	posting := func(owner person) models.Job {
+		jobs++
+		name := "bank-answers-" + run + "-" + fmt.Sprint(jobs)
+		job, err := st.CreateDiscoveredJob(ctx, owner.id, "", "", "", "", name, models.JobInput{
+			Title: "Backend Engineer", Company: "Bank Answers Test " + run, Description: "Build services.", ApplyURL: "https://example.test/" + name,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range []person{jane, joan} {
+			if _, err := pool.Exec(ctx, `INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,80)`, user.id, job.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return job
+	}
+	// approve saves the answer as the user's own save does.
+	approve := func(owner person, question, answer, scope string, job models.Job) models.AnswerEntry {
+		t.Helper()
+		entry, err := st.SaveAnswer(ctx, owner.id, models.AnswerEntry{
+			QuestionKey: answers.Classify(question), QuestionText: question, QuestionNormalized: answers.Normalize(question),
+			Answer: answer, RoleFamily: answers.RoleFamily(job.Title), Scope: scope, JobID: job.ID, Source: "human", Approved: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	resolve := func(owner person, question string, options []string, job models.Job) answers.Resolution {
+		t.Helper()
+		resolution, err := service.Resolve(ctx, owner.id, answers.Question{Text: question, Kind: "select", Options: options},
+			answers.Subject{Profile: janeProfile(), Job: job})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolution
+	}
+	// queued is an application of owner's for job carrying one answer.
+	queued := func(owner person, job models.Job, answer models.OutboxAnswer) models.OutboxEntry {
+		t.Helper()
+		application, err := st.CreateApplication(ctx, owner.id, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, owner.id, models.OutboxEntry{
+			JobID: job.ID, ApplicationID: application.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm,
+			ATSProvider: "greenhouse", CVDocumentID: owner.cv, Form: map[string]any{"board": "fakeco", "job_id": job.ID}, Answers: []models.OutboxAnswer{answer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	carried := func(question string, options []string, answer, entryID string) models.OutboxAnswer {
+		return models.OutboxAnswer{Field: "q", Label: question, Type: "select", Options: options, Required: true, Answer: answer, Source: "bank", EntryID: entryID}
+	}
+	// refused checks that owner's application for job carrying answer is
+	// refused at approval, and at the sender's claim once it is stored approved.
+	refused := func(t *testing.T, owner person, job models.Job, answer models.OutboxAnswer, why string) {
+		t.Helper()
+		entry := queued(owner, job, answer)
+		var refusal OutboxRefusal
+		if _, err := st.ApproveOutboxEntry(ctx, owner.id, entry.ID, entry.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), why) {
+			t.Errorf("approving %q: want a refusal containing %q, got %v", answer.Label, why, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET status='approved', approved_at=now()-interval '1 minute' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := st.ClaimOutboxEntry(ctx, 0, false, owner.id)
+		if err != nil || !ok || got.Entry.ID != entry.ID || !strings.Contains(got.Refused, why) || got.Entry.Status != models.OutboxFailed {
+			t.Errorf("claiming %q: want it failed with %q, got %+v, %v, %v", answer.Label, why, got, ok, err)
+		}
+		if got.Entry.Status == models.OutboxSending {
+			if err := st.FinishOutboxSend(ctx, got, false, "test outcome"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unanswered := func(t *testing.T, owner person, question string, options []string, job models.Job) {
+		t.Helper()
+		if r := resolve(owner, question, options, job); r.Answer != "" || r.Source != answers.SourceUnanswered || r.EntryID != "" || r.Approved {
+			t.Errorf("%q (options %q): want it left unanswered, got %q from %q (entry %q)", question, options, r.Answer, r.Source, r.EntryID)
+		}
+	}
+	yesNo := []string{"Yes", "No"}
+	const first = "Are you authorized to work in 日本/中国 but not in 香港?"
+	const second = "Are you authorized to work in 日本 but not in 中国/香港?"
+	const citizen = "Are you a US citizen?"
+	const peru = "Are you authorized to work in Peru?"
+	job := posting(jane)
+
+	saved := approve(jane, first, "Yes", models.AnswerScopeGlobal, job)
+	own := approve(jane, citizen, "No", models.AnswerScopeGlobal, job)
+
+	t.Run("the very question is answered and sent", func(t *testing.T) {
+		for _, c := range []struct {
+			question, want, id string
+		}{{first, "Yes", saved.ID}, {citizen, "No", own.ID}, {"ARE YOU A  US CITIZEN?", "No", own.ID}} {
+			r := resolve(jane, c.question, yesNo, job)
+			if r.Answer != c.want || r.Source != answers.SourceBank || !r.Approved || r.EntryID != c.id {
+				t.Fatalf("%q: want the user's own %q from the bank, got %q from %q (entry %q)", c.question, c.want, r.Answer, r.Source, r.EntryID)
+			}
+			entry := queued(jane, posting(jane), carried(c.question, yesNo, r.Answer, r.EntryID))
+			approved, err := st.ApproveOutboxEntry(ctx, jane.id, entry.ID, entry.Version)
+			if err != nil || approved.Status != models.OutboxApproved {
+				t.Fatalf("%q: want it approved, got %q, %v", c.question, approved.Status, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, jane.id, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("another place", func(t *testing.T) {
+		for _, question := range []string{second, peru, "Are you authorized to work in 日本/中国 but not in 香港? (required)", "Are you a UK citizen?", "Are you a U.S. citizen?"} {
+			unanswered(t, jane, question, yesNo, job)
+		}
+		refused(t, jane, posting(jane), carried(second, yesNo, "Yes", saved.ID), "worded differently")
+		refused(t, jane, posting(jane), carried(peru, yesNo, "Yes", saved.ID), "worded differently")
+		refused(t, jane, posting(jane), carried("Are you a UK citizen?", yesNo, "No", own.ID), "worded differently")
+	})
+	t.Run("an option that says more", func(t *testing.T) {
+		more := []string{"Yes - permanent resident", "No, I would need a visa"}
+		unanswered(t, jane, first, more, job)
+		unanswered(t, jane, citizen, more, job)
+		refused(t, jane, posting(jane), carried(first, more, "Yes - permanent resident", saved.ID), "says less than the option")
+		refused(t, jane, posting(jane), carried(citizen, more, "No, I would need a visa", own.ID), "says less than the option")
+	})
+	t.Run("another job than the one it was approved for", func(t *testing.T) {
+		here, there := posting(jane), posting(jane)
+		scoped := approve(jane, peru, "Yes", models.AnswerScopeJob, here)
+		if r := resolve(jane, peru, yesNo, here); r.Answer != "Yes" || r.Source != answers.SourceBank || r.EntryID != scoped.ID {
+			t.Errorf("for its own job: want the user's own Yes, got %q from %q", r.Answer, r.Source)
+		}
+		unanswered(t, jane, peru, yesNo, there)
+		refused(t, jane, there, carried(peru, yesNo, "Yes", scoped.ID), "another job only")
+	})
+	t.Run("a draft never stands under the text of an approved answer", func(t *testing.T) {
+		drafting := &answers.Service{Bank: st, LLM: llm.New(sameWordingProvider{}, nil, 0, 0)}
+		for _, c := range []struct {
+			question, location string
+		}{
+			{"Do you work in a hybrid setup?", "Lisbon, Portugal"},
+			{"Are you based in Bangalore?", "Lisbon, Portugal"},
+			{"Are you based in Capital REG\u0130ON?", "Capital Region, Denmark"},
+			{"Are you authorized to work in Chile?", "Lisbon, Portugal"},
+		} {
+			// The user approved "Yes" for this job, for other text found under the same comparison.
+			here := posting(jane)
+			other := c.question + " (optional)"
+			kept := approve(jane, other, "Yes", models.AnswerScopeJob, here)
+			profile := janeProfile()
+			profile.Location = c.location
+			for round := 1; round <= 2; round++ {
+				r, err := drafting.Resolve(ctx, jane.id, answers.Question{Text: c.question, Kind: "select", Options: yesNo},
+					answers.Subject{Profile: profile, Job: here})
+				if err != nil || r.Answer != "" || r.Source != answers.SourceUnanswered || r.Approved || r.EntryID != "" {
+					t.Errorf("%q, resolved for the %d. time: want it left unanswered, got %q from %q (approved %v, entry %q), %v",
+						c.question, round, r.Answer, r.Source, r.Approved, r.EntryID, err)
+				}
+			}
+			bank, err := st.ListAnswers(ctx, jane.id, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var under []models.AnswerEntry
+			for _, entry := range bank {
+				if entry.QuestionNormalized == answers.Normalize(c.question) {
+					under = append(under, entry)
+				}
+			}
+			if len(under) != 1 || under[0].ID != kept.ID || under[0].QuestionText != other || under[0].Answer != "Yes" || !under[0].Approved {
+				t.Errorf("%q: want the approved answer unchanged and alone under that text, got %+v", c.question, under)
+			}
+			refused(t, jane, here, carried(c.question, yesNo, "Yes", kept.ID), "worded differently")
+		}
+	})
+	t.Run("another user's answer", func(t *testing.T) {
+		unanswered(t, joan, first, yesNo, job)
+		unanswered(t, joan, citizen, yesNo, job)
+		refused(t, joan, posting(joan), carried(first, yesNo, "Yes", saved.ID), "deleted or is no longer approved")
+		refused(t, joan, posting(joan), carried(citizen, yesNo, "No", own.ID), "deleted or is no longer approved")
+	})
+}

@@ -300,6 +300,39 @@ func TestOutboxSendingAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("a profile answer to a question naming a place, approved before that was refused, is not sent", func(t *testing.T) {
+		if err := st.SaveProfile(ctx, ana.ID, models.Profile{WorkAuthorization: "Authorized to work, no sponsorship required"}); err != nil {
+			t.Fatal(err)
+		}
+		job, err := st.CreateDiscoveredJob(ctx, ana.ID, "", "", "", "", "send-place-"+run, models.JobInput{
+			Title: "Backend Engineer", Company: "Send Test " + run, Description: "Build services.", ApplyURL: "https://example.test/place-" + run,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := st.SaveOutboxEntry(ctx, ana.ID, models.OutboxEntry{
+			JobID: job.ID, Status: models.OutboxReady, Channel: models.ChannelATSForm, ATSProvider: "greenhouse", CVDocumentID: cv.ID,
+			Form: map[string]any{"board": "fakeco", "job_id": "place"},
+			Answers: []models.OutboxAnswer{{Field: "auth", Label: "Are you authorized to work?", Type: "select", Required: true,
+				Answer: "Yes", Source: "profile", Options: []string{"Yes", "No"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ApproveOutboxEntry(ctx, ana.ID, entry.ID, entry.Version); err != nil {
+			t.Fatal(err)
+		}
+		backdate(entry.ID)
+		// The label as an older version stored it, approved then.
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET answers=jsonb_set(answers, '{0,label}', '"Are you authorized to work in Canada?"') WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := claim(0)
+		if !ok || got.Entry.ID != entry.ID || !strings.Contains(got.Refused, "yours to answer") || got.Entry.Status != models.OutboxFailed {
+			t.Fatalf("an entry answering a place question from the profile must not be sent, got %+v", got)
+		}
+	})
+
 	t.Run("a CV withdrawn as the post begins comes wholly before or after it", func(t *testing.T) {
 		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()

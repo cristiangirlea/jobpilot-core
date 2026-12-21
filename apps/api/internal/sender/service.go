@@ -35,7 +35,7 @@ type Service struct {
 	// set it while the server sends email.
 	VerifiedOnly bool
 	kick         chan struct{}
-	// onlyUser keeps a test's sweeps to its own user's entries.
+	// onlyUser keeps a test's sweeps to its own users' entries.
 	onlyUser string
 }
 

@@ -67,6 +67,10 @@ func TestSweepSendsOnlyForVerifiedAccountsPostgres(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// What the profile answers in the entry come from.
+			if err := st.SaveProfile(ctx, user.ID, models.Profile{GivenName: "Ana", Email: "ana@example.test", WorkAuthorization: "No sponsorship required"}); err != nil {
+				t.Fatal(err)
+			}
 			if tc.verified {
 				if _, err = pool.Exec(ctx, `UPDATE users SET email_verified_at=now() WHERE id=$1`, user.ID); err != nil {
 					t.Fatal(err)

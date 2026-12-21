@@ -26,6 +26,16 @@ type profileStore struct{ DB profileDB }
 // The lock is per user: one account's writes never wait for another's.
 const profileLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('profile:' || $1::text, 0))`
 
+// A transaction that decides something from the profile holds the same lock
+// shared, taken before any row lock: a write waits for the decision, and the
+// decision reads no half-written profile. The sender's claim knows its user
+// only once it holds an outbox row, so it tries the lock and never waits: a
+// user whose profile is being written is passed over for that round.
+const (
+	profileReadLockSQL    = `SELECT pg_advisory_xact_lock_shared(hashtextextended('profile:' || $1::text, 0))`
+	profileTryReadLockSQL = `SELECT pg_try_advisory_xact_lock_shared(hashtextextended('profile:' || $1::text, 0))`
+)
+
 // profileGates queues one user's profile writes in this process before any of
 // them takes a pooled connection, so requests waiting for the lock cannot use
 // up the pool. A gate exists only while someone holds or waits for it.
