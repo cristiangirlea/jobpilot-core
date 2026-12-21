@@ -12,7 +12,7 @@ import (
 // introduction reads an unheaded summary: prose between the identity and
 // contact lines and the first section. It starts at a sentence-length line and
 // never crosses a heading, a dated role, a bullet or a labelled skills list.
-func introduction(lines []string, p Parsed) []string {
+func introduction(lines []string, p Parsed, headlinePlace bool) []string {
 	if p.Name == "" {
 		return nil
 	}
@@ -32,8 +32,11 @@ func introduction(lines []string, p Parsed) []string {
 		if datePeriod.MatchString(line) || skillsPrefix.MatchString(line) || bulletMarker(line) != "" || strings.HasPrefix(line, "-") {
 			break
 		}
-		title := !seenTitle && p.CurrentTitle != "" && strings.HasPrefix(spacedCompound.ReplaceAllString(line, "$1-$2"), p.CurrentTitle)
-		if title || isContactLine(line, p) {
+		compact := spacedCompound.ReplaceAllString(line, "$1-$2")
+		title := !seenTitle && p.CurrentTitle != "" && strings.HasPrefix(compact, p.CurrentTitle)
+		// A place-shaped headline that was read as the place, written again, does not start the summary.
+		repeated := headlinePlace && len(body) == 0 && compact == p.CurrentTitle && isPlaceLine(line)
+		if title || repeated || isContactLine(line, p) {
 			seenTitle = seenTitle || title
 			if len(body) > 0 {
 				break

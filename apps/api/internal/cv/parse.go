@@ -103,11 +103,23 @@ func Parse(text string) Parsed {
 	// does not report either as the place.
 	// A "City, Country" line that spells out the contact line's place ("Lisbon,
 	// Portugal" over "Portugal") is the same place, given in full.
-	if place := contactLinePlace(lines[:min(len(lines), 25)], parsed.Name); place != "" && !namesPlace(parsed.Location, place) {
+	top := lines[:min(len(lines), 25)]
+	if place := contactLinePlace(top, parsed.Name, ""); place != "" && !namesPlace(parsed.Location, place) {
 		parsed.Location = place
 	}
+	// The headline is never the place ("VP Engineering, Payments"), as a line
+	// or on the contact line: the contact line's other place is, or with none
+	// the first other place line ("Acme Ltd, Berlin" lower down is an employer
+	// in Berlin). Any other location stands as found.
+	headlinePlace := parsed.isHeadline(parsed.Location)
+	if headlinePlace {
+		parsed.Location = contactLinePlace(top, parsed.Name, parsed.CurrentTitle)
+		if parsed.Location == "" {
+			parsed.Location = parsed.placeBesideHeadline(lines)
+		}
+	}
 	if len(sections["summary"]) == 0 {
-		sections["summary"] = introduction(lines, parsed)
+		sections["summary"] = introduction(lines, parsed, headlinePlace)
 	}
 	parsed.parseSummary(sections)
 	parsed.parseSkills(lines, sections)
@@ -233,6 +245,25 @@ phone:
 	}
 }
 
+// isHeadline reports the text read as the headline.
+func (p *Parsed) isHeadline(text string) bool {
+	return p.CurrentTitle != "" && spacedCompound.ReplaceAllString(text, "$1-$2") == p.CurrentTitle
+}
+
+// placeBesideHeadline is the first place line that is not the headline, above
+// the first heading other than a contact one, or "".
+func (p *Parsed) placeBesideHeadline(lines []string) string {
+	for _, line := range lines[:min(len(lines), 25)] {
+		if section, heading := headingFor(line); heading && section != "contact" {
+			return "" // below it such a line is an employer and its city
+		}
+		if isPlaceLine(line) && !p.isHeadline(line) {
+			return line
+		}
+	}
+	return ""
+}
+
 // isPlaceLine reports a "City, Country" line: up to four words on each side of
 // the comma, as for a contact line's place, and no full stop after a lowercase
 // word, so a sentence with one comma is not one ("Washington, D.C." is; a rare
@@ -317,7 +348,7 @@ func phoneOf(segment string) string {
 // contactLinePlace reads the place from a separated contact line, such as
 // "Portugal" in "Portugal | Remote (EU) | +351 ... | me@example.com": the first
 // segment that reads as a place rather than a way to reach the candidate.
-func contactLinePlace(lines []string, name string) string {
+func contactLinePlace(lines []string, name, title string) string {
 	for _, line := range lines {
 		segments := contactSegments(line)
 		if len(segments) < 2 || !(strings.Contains(line, "@") || slices.ContainsFunc(segments, func(s string) bool {
@@ -326,7 +357,8 @@ func contactLinePlace(lines []string, name string) string {
 			continue
 		}
 		for _, segment := range segments {
-			if looksLikePlace(segment) && !strings.EqualFold(segment, name) && !roleWords.MatchString(segment) {
+			if looksLikePlace(segment) && !strings.EqualFold(segment, name) && !roleWords.MatchString(segment) &&
+				(title == "" || spacedCompound.ReplaceAllString(segment, "$1-$2") != title) {
 				return segment
 			}
 		}
