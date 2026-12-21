@@ -50,6 +50,7 @@ export function JobList({matchesOnly=false}:{matchesOnly?:boolean}){
   useEffect(()=>{
     const request=++latest.current;setLoading(true);setError("");
     apiPage<JobMatch>(pathAt(0)).then(page=>{if(request===latest.current){setItems(page.items);setTotal(page.total)}}).catch(e=>{if(request===latest.current)setError(e.message)}).finally(()=>{if(request===latest.current)setLoading(false)});
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- pathAt is built from these same controls
   },[matchesOnly,search,relatedOnly,applied]);
   async function loadMore(){
     const request=latest.current;setMore(true);

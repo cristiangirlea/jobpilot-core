@@ -77,7 +77,7 @@ test("after a save the form shows the saved profile and keeps what was typed mea
 });
 
 test("the profile the page loads is what later saves are measured against",async()=>{
-  const p=page({3:true},values=>({status:200,body:loaded}));
+  const p=page({3:true},()=>({status:200,body:loaded}));
   await p.load();
   assert.equal(p.values[3],false);
   p.values[0]={...p.values[0],summary:"Builds data platforms."};

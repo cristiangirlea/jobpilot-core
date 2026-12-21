@@ -27,6 +27,7 @@ export default function AnswersPage(){
     try{setItems(await api<AnswerEntry[]>(`/answers?status=${status==="all"?"":status}`))}
     catch(e){setError((e as Error).message)}
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is made anew on every render; the list follows the filter
   useEffect(()=>{load(filter)},[filter]);
 
   const pendingCount=items.filter(item=>!item.approved).length;

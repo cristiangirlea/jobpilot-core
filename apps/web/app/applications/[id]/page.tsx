@@ -16,6 +16,7 @@ export default function ApplicationDetail(){
   const {id}=useParams<{id:string}>();
   const [data,setData]=useState<Detail|null>(null),[status,setStatus]=useState("draft"),[notes,setNotes]=useState(""),[error,setError]=useState(""),[saved,setSaved]=useState("");
   const load=()=>api<Detail>(`/applications/${id}`).then(x=>{setData(x);setStatus(x.application.status);setNotes(x.application.notes)}).catch(e=>setError(e.message));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is made anew on every render; the page follows the id
   useEffect(()=>{load()},[id]);
   const me=useMe();
   async function save(){setError("");try{await api(`/applications/${id}`,{method:"PATCH",body:JSON.stringify({status,notes})});setSaved("Application updated.");load()}catch(e){setError(e instanceof Error?e.message:"Unable to update")}}
