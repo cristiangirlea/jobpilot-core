@@ -54,7 +54,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   web:
-    name: web (typecheck and tests)
+    name: web (lint, typecheck and tests)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -69,6 +69,8 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: npm ci
         run: npm ci
+      - name: lint
+        run: npm run lint
       - name: typecheck
         run: npm run typecheck
       - name: test

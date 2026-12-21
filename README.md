@@ -1371,7 +1371,7 @@ The job mints a token for `infra` alone, with only those two permissions, revoke
 
 ```bash
 make dev              # build and run PostgreSQL, migrations, API, and web
-make test             # Go tests (API and MCP), frontend tests and TypeScript typecheck
+make test             # Go tests (API and MCP), frontend lint, TypeScript typecheck and tests
 make migrate          # apply SQL migrations not applied yet
 make seed             # add sample data to the first registered user
 make smoke            # full local API workflow
@@ -1420,9 +1420,13 @@ npm run dev
 Useful frontend checks:
 
 ```bash
+npm run lint
 npm run typecheck
 npm run build
 ```
+
+`npm run lint` is ESLint with the Next.js rules (`apps/web/eslint.config.mjs`). A warning fails it, and
+CI runs it; the rules turned off there each carry their reason.
 
 ## Verification
 
@@ -1453,7 +1457,7 @@ make smoke-mcp
 
 ### Continuous integration
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `master`: `gofmt`, `go vet`, and `go test` for `apps/api` and `apps/mcp`, the web typecheck and tests, and an integration job that starts PostgreSQL, applies the migrations, runs the Postgres-backed Go tests (named `...Postgres`, skipped unless `JOBPILOT_TEST_DATABASE_URL` names a migrated database), runs the API, and executes `scripts/smoke.ps1`, `scripts/seniority-filter-smoke.ps1`, and the MCP stdio end-to-end test. The live Remotive smoke (`make smoke-live`) is deliberately not run in CI. Jobs run on GitHub's runners; the workflow installs PowerShell itself where a runner lacks it. The images are built and checked, never pushed.
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `master`: `gofmt`, `go vet`, and `go test` for `apps/api` and `apps/mcp`, the web lint, typecheck and tests, and an integration job that starts PostgreSQL, applies the migrations, runs the Postgres-backed Go tests (named `...Postgres`, skipped unless `JOBPILOT_TEST_DATABASE_URL` names a migrated database), runs the API, and executes `scripts/smoke.ps1`, `scripts/seniority-filter-smoke.ps1`, and the MCP stdio end-to-end test. The live Remotive smoke (`make smoke-live`) is deliberately not run in CI. Jobs run on GitHub's runners; the workflow installs PowerShell itself where a runner lacks it. The images are built and checked, never pushed.
 
 The test suites cover:
 
