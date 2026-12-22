@@ -7,7 +7,9 @@ Agent tokens are normally created under Settings in the web app. This does
 the same from a shell: it asks for your email and password, logs in to get a
 short-lived session token, uses it to mint a long-lived agent token, and
 prints that token once together with the command that registers the MCP
-server with Claude Code.
+server with Claude Code: ready to run when the server is built in this
+checkout and its path is plain text in any shell, otherwise a template to
+fill in.
 
 The password is read as a secure string and sent only to the JobPilot API you
 point this at. It is never printed, stored, or written to history. The agent
@@ -57,10 +59,11 @@ $login = Invoke-JobPilot POST "/auth/login" @{
     email    = $Credential.UserName
     password = $Credential.GetNetworkCredential().Password
 }
-$scopes = if ($Write) { @("read", "write") } else { @("read") }
+# The outer @() keeps a single scope a list in the JSON.
+$scopes = @(if ($Write) { "read"; "write" } else { "read" })
 $created = Invoke-JobPilot POST "/tokens" @{ name = $Name; scopes = $scopes; expires_in_days = $ExpiresInDays } $login.token
 
-$binary = Join-Path (Split-Path $PSScriptRoot -Parent) "apps/mcp/jobpilot-mcp"
+$binary = [IO.Path]::GetFullPath((Join-Path (Split-Path $PSScriptRoot -Parent) "apps/mcp/jobpilot-mcp"))
 if ($IsWindows -or $env:OS -eq "Windows_NT") { $binary += ".exe" }
 $access = if ($Write) { "read and write" } else { "read only" }
 $expiry = if ($ExpiresInDays -gt 0) { "expires in $ExpiresInDays days" } else { "never expires; revoke it under Settings when done" }
@@ -69,5 +72,20 @@ Write-Host ""
 Write-Host "Agent token '$Name' ($access, $expiry). It will not be shown again:" -ForegroundColor Yellow
 Write-Output $created.token
 Write-Host ""
-Write-Host "Register the MCP server with Claude Code (build it first with 'make mcp' if needed):"
-Write-Host "  claude mcp add jobpilot -e JOBPILOT_TOKEN=$($created.token) -e JOBPILOT_API_URL=$Api -- $binary"
+# The template ends in a placeholder, so a shell refuses it until it is filled
+# in. It is also what a path or an address gets that some shell would read as
+# more than text.
+$built = Test-Path -LiteralPath $binary -PathType Leaf
+$plainApi = $Api -match '^[\w.:/-]+$'
+if ($built -and $plainApi -and $binary -match '^[\w .:/\\~-]+$') {
+    Write-Host "For your first connector in Claude Code, run:"
+    Write-Host "  claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=$($created.token) -e JOBPILOT_API_URL=$Api -- `"$binary`""
+} else {
+    if ($built) { Write-Host "The server is built at: $binary" } else { Write-Host "Build the MCP server first, with 'make mcp'." }
+    if (-not $plainApi) { Write-Host "The API address is: $Api" }
+    $shownApi = if ($plainApi) { $Api } else { "<API address>" }
+    Write-Host "For your first connector in Claude Code, fill in the parts in angle brackets, quoted as your shell needs:"
+    Write-Host "  claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<token> -e JOBPILOT_API_URL=$shownApi -- <path to jobpilot-mcp>"
+}
+Write-Host "With a jobpilot connector already registered, replace the token in it instead."
+Write-Host "A script needs no connector: save the token to a file and name that file in JOBPILOT_TOKEN_FILE."

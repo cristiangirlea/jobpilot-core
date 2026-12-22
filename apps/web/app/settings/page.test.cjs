@@ -8,7 +8,7 @@ const {renderToStaticMarkup}=require("react-dom/server");
 // Page files may export only what Next allows, so the test exports the
 // helpers it needs from its own copy of the source.
 function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={},modules={}}={}){
-  const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Safety,SafetyBoundaries,healthSending,GenerationMode,GenerationModeCard};";
+  const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Tokens,Safety,SafetyBoundaries,healthSending,GenerationMode,GenerationModeCard};";
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
   vm.runInNewContext(code,{exports,process,URLSearchParams,window:{location:{origin:"http://localhost",search:""}},require(name){
@@ -66,15 +66,18 @@ test("only a boolean sending flag from health is believed",async()=>{
 
 // mount runs a hook component the way React would for this test: state kept
 // in slots across renders, effects run once after the first render.
-function mount(component,lib,modules){
+function mount(component,lib,modules,props){
   const slots=[],effects=[];let slot=0,mounted=false;
   const exports=page({lib,modules,react:{
     useState(initial){const i=slot++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=v}]},
     useEffect(effect){if(!mounted)effects.push(effect)},
   }});
-  const render=()=>{slot=0;return renderToStaticMarkup(exports[component]())};
+  let tree;const render=()=>{slot=0;tree=exports[component](props);return renderToStaticMarkup(tree)};
   const first=render();mounted=true;effects.forEach(effect=>effect());
-  return {first,render};
+  const search=(node,match)=>Array.isArray(node)?node.map(child=>search(child,match)).find(Boolean):node?.props&&(match(node)?node:search(node.props.children,match));
+  const find=match=>search(tree,match);
+  const click=label=>{const button=find(n=>n.type==="button"&&n.props.children===label);assert.ok(!button.props.disabled,`${label} can be clicked`);button.props.onClick()};
+  return {first,render,find,click};
 }
 
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
@@ -127,6 +130,30 @@ test("Generation mode reads the AI status",async()=>{
   assert.match(view.first,/Checking the AI provider/);
   await settle();
   assert.match(view.render(),/Drafts are written by cli\/model-a/);
+});
+
+test("a new token is shown once to copy, with a connector template no shell runs as it is",async()=>{
+  const token="jpat_example",copied=[],asked=[];
+  const ui=new Proxy({CopyButton:({text})=>{copied.push(text);return null}},{get:(known,name)=>known[name]||(()=>null)});
+  const view=mount("Tokens",{api:(path,options)=>{if(options)asked.push([path,options.method,JSON.parse(options.body)]);return Promise.resolve(options?{token,agent_token:{}}:[])}},{"@/components/UI":ui},{policy:"write"});
+  await settle();
+  assert.doesNotMatch(view.render(),/claude mcp add/);
+  view.find(n=>n.type==="input").props.onChange({target:{value:"Example"}});view.render();
+  view.click("Create token");await settle();
+  assert.deepEqual(asked,[["/tokens","POST",{name:"Example",scopes:["read"],expires_in_days:0}]]);
+  copied.length=0;
+  const text=view.render().replace(/<[^>]*>/g,"").replaceAll("&lt;","<").replaceAll("&gt;",">");
+  assert.deepEqual(copied,[token]);
+  assert.equal(text.split(token).length,2,"the token stands alone, outside the template");
+  // Ending in a placeholder's ">" makes the line a syntax error in sh, PowerShell and cmd.
+  assert.equal(view.render().match(/<code[^>]*>(claude mcp add.*?)<\/code>/)[1].replace(/<[^>]*>/g,""),
+    "claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=&lt;token&gt; -- &lt;path to jobpilot-mcp&gt;");
+  assert.equal(text.split("claude mcp add").length,2);
+  assert.match(text,/first connector/);
+  assert.match(text,/already registered, replace the token in it/);
+  assert.match(text,/JOBPILOT_TOKEN_FILE/);
+  view.render();view.click("Done");
+  assert.ok(!view.render().includes(token));
 });
 
 function memberDrafts(){

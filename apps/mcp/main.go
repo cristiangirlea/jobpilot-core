@@ -148,7 +148,7 @@ Environment:
                      .pdf or .docx from; unset (the default), upload_cv refuses
 
 Register with Claude Code:
-  claude mcp add jobpilot -e JOBPILOT_TOKEN=<token> -- <path to jobpilot-mcp>
+  claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<token> -- <path to jobpilot-mcp>
 or, with --http running:
   claude mcp add --transport http jobpilot http://127.0.0.1:PORT/mcp --header "Authorization: Bearer <http token>"
 `)

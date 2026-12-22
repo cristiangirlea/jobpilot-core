@@ -1040,12 +1040,19 @@ It is its own Go module because the MCP SDK brings dependencies the API does not
 
 ```bash
 make mcp
-claude mcp add jobpilot -e JOBPILOT_TOKEN=<token> -- /absolute/path/to/apps/mcp/jobpilot-mcp
 ```
+
+For your first connector in Claude Code, fill in both parts in angle brackets, the path as an absolute one. A shell refuses the line until the path is filled in:
+
+```text
+claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<token> -- <path to jobpilot-mcp>
+```
+
+`--scope user` makes the connector available in every folder; without it, it exists only in the folder the terminal is in, where it also hides a user-scoped one of the same name. With a `jobpilot` connector already registered, replace the token in it instead: `claude mcp get jobpilot` shows its scope, command and variables and the command that removes it; then add it again with the line above, those values and the new token.
 
 Register the built binary with `claude mcp add`, as above, for day-to-day use. The repository does not ship a project-scoped `.mcp.json`, because a project server overrides a user's server of the same name: a checked-in `jobpilot` entry replaced the registered binary, and its token, in every session opened in the repository, and every tool answered "not configured". To run the server straight from source instead, with `go run` and no build step, copy `.mcp.json.example` to `.mcp.json`, which git ignores, and set `JOBPILOT_TOKEN` in your environment; the host expands it. It runs from whichever checkout the session is in, so a worktree on an older branch runs older code. Either way the server starts without credentials rather than exiting, and every tool answers with what is missing and how to fix it, instead of the host reporting only a closed connection.
 
-To mint an agent token without the web app, run the script below. It asks for your email and password in the terminal, never echoes or stores them, and prints the token once with the ready-made `claude mcp add` command:
+To mint an agent token without the web app, run the script below. It asks for your email and password in the terminal, never echoes or stores them, and prints the token once with the `claude mcp add` command above, ready to run when `make mcp` has built the server in that checkout:
 
 ```bash
 pwsh -File scripts/agent-token.ps1 -Write
@@ -1177,6 +1184,7 @@ cd apps/mcp && JOBPILOT_E2E_ATS_PORT=18999 go test -count=1 -run TestEndToEnd . 
 A browser login returns a token that expires after `TOKEN_TTL_HOURS` and cannot be revoked on its own. That is the wrong shape for the MCP server or a script, which needs a credential that lasts, can be limited, and can be withdrawn. **Settings > Agent tokens** mints one.
 
 - The value is shown once at creation and never stored; only its SHA-256 digest is, so a copy of the database cannot be replayed against the API.
+- For your first connector, put it in the template under [Build and register](#build-and-register); with a `jobpilot` connector already registered, replace the token in it instead. A script needs no connector: save the token to a file and name that file in `JOBPILOT_TOKEN_FILE`.
 - Tokens carry the `jpat_` prefix, which makes them recognisable in a config file or a log and lets the middleware route them without a lookup.
 - Scopes are `read` (every `GET`, plus `POST /api/discovery/validate` and `POST /api/discovery/detect`, which change nothing) or `read` and `write`. Write implies read.
 - Revocation takes effect on the next request. Expiry is optional, from 30 to 365 days, and defaults to never because a revocable token that stops working on a forgotten date is worse than one the user retires deliberately.
