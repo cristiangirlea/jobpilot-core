@@ -184,6 +184,19 @@ import (
 //	   today: prepare it again. Approving and posting wait for a profile
 //	   write in progress; the sender leaves that user's entries for a later
 //	   round and takes the next user's.
+//	37: a question is answered from the profile, and filed under such a
+//	   fact's question_key, only when the whole of it is a label for that
+//	   fact ("E-mail address") or asks for the candidate's own value; one
+//	   that only shares words with it, in any language, has no key and is
+//	   left for review as a question no rule reads is, and the remote-work
+//	   preference follows the same rule. Work
+//	   authorization, sponsorship, residence and current title questions
+//	   are read as at contract 36, and none is answered from the profile
+//	   when it holds letters outside ASCII, a location gate apart.
+//	   Approving an outbox entry is refused (409) while it carries a
+//	   profile answer to a question no longer read that way, or an answer
+//	   reused by kind (bank_similar) to a question that lost its key to
+//	   this rule, and the sender sends neither.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -193,7 +206,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 36
+const Contract = 37
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

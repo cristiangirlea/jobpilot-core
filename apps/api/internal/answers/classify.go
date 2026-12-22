@@ -9,6 +9,7 @@ package answers
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"jobpilot/core/api/internal/technology"
 )
@@ -129,6 +130,105 @@ var rules = []rule{
 	{KeyAdditionalContext, regexp.MustCompile(`anything else|additional (information|context|comments)|further comments|cover letter|message to (the )?(hiring|recruiter|team)`)},
 }
 
+// own is how a label says the value asked for is the candidate's.
+const own = `(?:(?:what is|what s|enter|provide) )?(?:your )?`
+
+// mode is one way of working, and modes a list of them.
+const (
+	mode  = `(?:fully remote|remote|remotely|hybrid|onsite|on site|in office|in the office|from home)`
+	modes = mode + `(?:(?: or| and)? ` + mode + `)*`
+)
+
+// whole matches a question only when one alternative is all of it.
+func whole(alternatives ...string) *regexp.Regexp {
+	return regexp.MustCompile(`^(?:` + strings.Join(alternatives, `|`) + `)$`)
+}
+
+// wholeForms holds the keys a stored fact can answer, but for those in
+// wholeElsewhere. A fragment of such a question proves nothing: "Phone number
+// of your manager" holds "phone" and asks for someone else's. So the key
+// stands only when the whole question is a label for the fact or asks for the
+// candidate's own value. A form ends in free text only where the question
+// names an employer or a skill.
+var wholeForms = map[string]*regexp.Regexp{
+	KeyFullName:  whole(own+`(?:full |legal |first and last )?name`, `legal name as on your passport`),
+	KeyFirstName: whole(own+`(?:legal )?(?:first|given) name`, own+`forename`),
+	KeyLastName:  whole(own+`(?:legal )?(?:last|family) name`, own+`surname`),
+	KeyPreferredName: whole(
+		own+`preferred (?:first |given )?name`,
+		`what(?: s| is)? (?:the )?name (?:would |do )?you(?: d| would)? prefer us to use(?: (?:throughout|during|in|for) (?:the|our|this) (?:interview|hiring|recruitment|application) process)?`,
+		`what should we call you`,
+	),
+	KeyWorkedHere: whole(
+		`have you (?:ever |previously )?(?:worked (?:at|for)|worked at or consulted for|been employed (?:at|by)) .+`,
+		`were you (?:ever |previously )?employed (?:at|by) .+`,
+		`are you a former (?:employee|contractor) of .+`,
+		`have you (?:ever |previously )?worked (?:here|with us)(?: before)?`,
+	),
+	KeyCurrentEmployer: whole(
+		`(?:(?:who is|what is|(?:what is )?(?:the )?name of) )?(?:your )?(?:current|present) (?:employer|company)(?: name)?(?: organi[sz]ation(?: name)?)?`,
+	),
+	KeySpokenLanguages: whole(
+		`select (?:all )?(?:of )?(?:the )?languages (?:that )?you speak(?: fluently)?`,
+		`(?:which|what) languages do you speak(?: fluently)?`,
+		`languages you speak(?: fluently)?`,
+	),
+	KeyEmail:    whole(own + `e ?mail(?: address)?`),
+	KeyPhone:    whole(own+`(?:mobile |cell |contact )?(?:tele)?phone(?: number)?`, own+`mobile number`),
+	KeyLinkedIn: whole(own + `(?:link to (?:your )?)?linkedin(?: (?:profile|url|link|handle|username|profile url|profile link))?`),
+	KeyGitHub:   whole(own + `(?:link to (?:your )?)?github(?: (?:profile|url|link|handle|username|profile url|profile link))?`),
+	KeyPortfolio: whole(
+		own+`(?:link to (?:your )?)?(?:personal )?(?:website|site|portfolio)(?: (?:url|link))?`,
+		own+`portfolio (?:website|site)(?: (?:url|link))?`,
+		own+`personal url`,
+	),
+	KeySalary: whole(
+		`(?:what (?:is|are) )?(?:your )?(?:(?:expected|desired|annual|gross|yearly|base) )*(?:salary|compensation|remuneration|pay|day rate|hourly rate|rate)(?: (?:expectations?|requirements?|range))?`,
+	),
+	KeyNotice: whole(
+		own+`(?:current (?:company|employer|job|role) )?notice period(?: (?:at|with|in) your current (?:company|employer|job|role))?`,
+		`how much notice (?:do you (?:need|have) to give|are you required to give)(?: (?:to )?your current employer)?`,
+		own+`(?:earliest (?:possible )?start date|availability to start)`,
+	),
+	KeyRemotePreference: whole(
+		own+`(?:preferred )?(?:remote )?work(?:ing)? (?:preference|arrangement|model|mode|setup|style)s?(?: `+modes+`)?`,
+		`(?:do|would) you prefer (?:to work |working )?`+modes+`(?: work| working)?`,
+		mode+`(?:(?: or| and)? `+mode+`)+(?: work| working)?(?: preference)?`,
+	),
+	KeyYearsExperience: whole(
+		`how many years of (?:.+ )?experience do you have(?: .+)?`,
+		`how many years have you (?:used|worked with|been using|been working with) .+`,
+		own+`(?:total )?years of (?:professional |total |relevant |work )?experience`,
+		own+`total (?:years of )?experience`,
+	),
+}
+
+// A stored fact also answers these keys. narrowed says what the whole question
+// must be for the first group, and the closed templates of namesNoPlace for
+// work authorization and sponsorship, whose rules keep their key.
+var (
+	wholeInNarrowed = map[string]bool{
+		KeyLocatedIn: true, KeyCountryTimezone: true, KeyCurrentTitle: true,
+		KeyLocation: true, KeyCountry: true, KeyCity: true,
+	}
+	wholeInTemplates = map[string]bool{KeyAuthorization: true, KeySponsorship: true}
+)
+
+// AnswersFromProfile reports whether the resolver may fill a question with
+// this label from a stored fact.
+func AnswersFromProfile(label string) bool {
+	key := Classify(label)
+	_, ok := wholeForms[key]
+	return ok || wholeInNarrowed[key] || wholeInTemplates[key]
+}
+
+// LosesKey reports whether the fragment rules give the label a key that its
+// whole form or narrowed takes away, so an answer reused by that key was for
+// another question.
+func LosesKey(label string) bool {
+	return looseKey(label) != "" && Classify(label) == ""
+}
+
 // narrowed holds what a question must be as a whole to get the key its rule
 // gives a part of it: a degree's country, "are you working in Berlin" or "in
 // your current role" inside another question is not the candidate's. Such a
@@ -147,9 +247,10 @@ var narrowed = map[string]*regexp.Regexp{
 // Classify maps a question to a canonical key, or "" when nothing matches or
 // the first rule to match reads only a part of it. An unclassified question is
 // not a failure: it still goes through the bank on its normalized text before
-// any provider is consulted.
+// any provider is consulted. A key a stored fact answers needs the whole
+// question, so it never falls through to a later rule.
 func Classify(question string) string {
-	key, _ := classify(Normalize(question))
+	key, _ := classify(question)
 	return key
 }
 
@@ -157,23 +258,73 @@ func Classify(question string) string {
 // whole of it. It has no key, and no rule after that one read it, so a stored
 // answer is taken only for its very text.
 func ReadInPart(question string) bool {
-	_, inPart := classify(Normalize(question))
+	_, inPart := classify(question)
 	return inPart
 }
 
-func classify(normalized string) (key string, inPart bool) {
-	if normalized == "" {
+// classify gives the first matching rule's key when the question as a whole
+// is what that key needs: its pattern in narrowed, and its whole form. What
+// Normalize would drop counts as text of the question, so a question holding
+// such text is no whole question; a location gate reads its place names
+// itself. inPart reports a key narrowed took away.
+func classify(question string) (key string, inPart bool) {
+	normalized := Normalize(question)
+	key = firstKey(normalized)
+	if whole, ok := narrowed[key]; ok && !whole.MatchString(normalized) {
+		return "", true
+	}
+	if wholeInNarrowed[key] && key != KeyLocatedIn && dropsText(question) {
+		return "", true
+	}
+	if form, factual := wholeForms[key]; factual && (dropsText(question) || !form.MatchString(normalized)) {
 		return "", false
+	}
+	return key, false
+}
+
+// DroppedTextOnly reports a label that narrowed takes for a whole question
+// and that holds text comparing drops: the whole-label rule leaves it unread.
+func DroppedTextOnly(label string) bool {
+	normalized := Normalize(label)
+	key := firstKey(normalized)
+	return wholeInNarrowed[key] && key != KeyLocatedIn && narrowed[key].MatchString(normalized) && dropsText(label)
+}
+
+// looseKey is the key of the first rule a fragment of the question matches.
+func looseKey(question string) string {
+	return firstKey(Normalize(question))
+}
+
+func firstKey(normalized string) string {
+	if normalized == "" {
+		return ""
 	}
 	for _, r := range rules {
 		if r.pattern.MatchString(normalized) {
-			if whole, ok := narrowed[r.key]; ok && !whole.MatchString(normalized) {
-				return "", true
-			}
-			return r.key, false
+			return r.key
 		}
 	}
-	return "", false
+	return ""
+}
+
+// markup is a tag a label is written with. Anything else in angle brackets
+// is text of the question.
+var markup = regexp.MustCompile(`^</?(?:a|abbr|b|br|code|div|em|font|h[1-6]|i|label|li|ol|p|small|span|strong|sub|sup|u|ul)(?:\s+[a-z-]+=(?:"[^"]*"|'[^']*'|[^\s"'>]+))*\s*/?>$`)
+
+// dropsText reports whether Normalize would drop words of the question, which
+// no whole form may lose: "Email 日本語" and "Email <referee>" are not "Email".
+func dropsText(question string) bool {
+	for _, tag := range tagStripper.FindAllString(question, -1) {
+		if !markup.MatchString(strings.ToLower(tag)) {
+			return true
+		}
+	}
+	for _, r := range tagStripper.ReplaceAllString(question, " ") {
+		if r > unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) {
+			return true
+		}
+	}
+	return false
 }
 
 // roleFamilies are ordered so a compound title resolves to its dominant family;

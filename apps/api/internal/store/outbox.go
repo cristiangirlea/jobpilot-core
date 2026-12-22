@@ -464,7 +464,7 @@ func contentRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.
 	subject := subjectOnce(ctx, tx, userID, entry.JobID)
 	for _, answer := range entry.Answers {
 		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer, subject); err != nil || refusal != "" {
-			return refusal, AnswerWithdrawnNotice, err
+			return refusal, refusalNotice(answer, refusal), err
 		}
 	}
 	return "", "", nil
@@ -517,7 +517,9 @@ func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal,
 // similar answer and template wording do not stand. Neither does a similar
 // answer to a question that names a place, nor a profile fact that the
 // profile, read through subject, does not give to that question today. Other
-// answers need nothing.
+// answers need nothing. A profile answer also needs a question the resolver
+// would still fill from the profile, going by its label alone, and one reused
+// by kind a question that has not lost its kind.
 func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer, subject func() (answers.Subject, error)) (OutboxRefusal, error) {
 	own := answers.OwnAnswerOnly(answer.Label, answer.Options)
 	switch answer.Source {
@@ -533,7 +535,14 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		}
 		return OutboxRefusal(fmt.Sprintf("The answer to %q was taken from your answer to a similar question, and %s takes only your answer to that very question. Prepare this application again.", answer.Label, which)), nil
 	}
+	if lostKind(answer) {
+		return similarReadingRefusal(answer.Label), nil
+	}
 	if answer.Source == answers.SourceProfile {
+		// A question a rule reads in part is refused by the look below.
+		if !answers.AnswersFromProfile(answer.Label) && (!answers.ReadInPart(answer.Label) || answers.DroppedTextOnly(answer.Label)) {
+			return profileReadingRefusal(answer.Label), nil
+		}
 		stored, err := subject()
 		if err != nil {
 			return "", err
@@ -581,6 +590,31 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		}
 	}
 	return "", nil
+}
+
+// refusalNotice tells the user why a refused answer took an approval back.
+func refusalNotice(answer models.OutboxAnswer, refusal OutboxRefusal) string {
+	switch refusal {
+	case profileReadingRefusal(answer.Label):
+		return ProfileAnswerNotice
+	case similarReadingRefusal(answer.Label):
+		return SimilarAnswerNotice
+	}
+	return AnswerWithdrawnNotice
+}
+
+func profileReadingRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in from your profile, but the question may ask for something else. Prepare this application again.", label))
+}
+
+func similarReadingRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The answer to %q was reused from a similar question, but the question may ask for something else. Prepare this application again.", label))
+}
+
+// lostKind reports an answer reused by kind for a question whose key a whole
+// form has taken away: the resolver gives that question nothing by kind.
+func lostKind(answer models.OutboxAnswer) bool {
+	return answer.Source == answers.SourceBankSimilar && answers.LosesKey(answer.Label)
 }
 
 // reusedRefusal is why an answer reused from the bank no longer stands as the
@@ -676,6 +710,15 @@ func sameSent(a, b, kind string) bool {
 // when an answer it carries changed or lost its approval in the answer bank.
 const AnswerWithdrawnNotice = "You had approved this application, but an answer it carries was changed or is no longer approved in the answer bank, so the application needs approving again."
 
+// ProfileAnswerNotice explains why an approved entry went back to review when
+// an answer it carries from the profile is to a question no longer read as
+// asking for that fact.
+const ProfileAnswerNotice = "You had approved this application, but an answer filled in from your profile may not be what its question asks for, so the application needs preparing again."
+
+// SimilarAnswerNotice does the same for an answer reused by kind for a
+// question that is no longer read as one of that kind.
+const SimilarAnswerNotice = "You had approved this application, but an answer reused from a similar question may not be what its question asks for, so the application needs preparing again."
+
 // syncAnswerApproval carries a change to one bank answer into the approved
 // entries that carry it, those taken for sending but not posted yet included,
 // as syncCVBlocker does for a CV: an entry whose answer no longer stands
@@ -736,7 +779,7 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 		if refusal == "" {
 			continue
 		}
-		if err := returnToReview(ctx, tx, userID, id, AnswerWithdrawnNotice); err != nil {
+		if err := returnToReview(ctx, tx, userID, id, refusalNotice(answer, refusal)); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)

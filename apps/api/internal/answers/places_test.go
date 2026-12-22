@@ -240,14 +240,14 @@ func TestOwnAnswerOnlyWhicheverRuleReadsTheQuestion(t *testing.T) {
 		winner   string
 		want     bool
 	}{
-		{"What is your notice period and are you authorized to work in Canada?", nil, KeyNotice, true},
-		{"What is your notice period, and are you authorized to work?", nil, KeyNotice, true},
-		{"What are your salary expectations, and will you require sponsorship?", nil, KeySalary, true},
-		{"Current employer, and whether you need a work permit", nil, KeyCurrentEmployer, true},
+		{"What is your notice period and are you authorized to work in Canada?", nil, "", true},
+		{"What is your notice period, and are you authorized to work?", nil, "", true},
+		{"What are your salary expectations, and will you require sponsorship?", nil, "", true},
+		{"Current employer, and whether you need a work permit", nil, "", true},
 		{"Are you based in Portugal and legally allowed to work in the US?", yesNo, KeyLocatedIn, true},
 		{"Do you live in the country where this job is based and are you authorized to work?", yesNo, KeyLocatedIn, true},
 		{"Are you authorized to work in Canada in your current role?", nil, "", true},
-		{"Are you legally allowed to work remotely in Canada?", yesNo, KeyRemotePreference, true},
+		{"Are you legally allowed to work remotely in Canada?", yesNo, "", true},
 		{"Are you entitled to work in Canada?", yesNo, "", true},
 		{"Are you legally allowed to work in the country where this job is based?", yesNo, "", true},
 		{"Are you entitled to work here?", yesNo, "", true},
