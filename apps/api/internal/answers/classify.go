@@ -144,13 +144,14 @@ func whole(alternatives ...string) *regexp.Regexp {
 	return regexp.MustCompile(`^(?:` + strings.Join(alternatives, `|`) + `)$`)
 }
 
-// wholeForms holds every key a stored fact can answer. A fragment of such a
-// question proves nothing: "Phone number of your manager" holds "phone" and
-// asks for someone else's. So the key stands only when the whole question is a
-// label for the fact or asks for the candidate's own value. A form ends in
-// free text only where the question names a place, an employer or a skill.
+// wholeForms holds the keys a stored fact can answer, but for those in
+// wholeElsewhere. A fragment of such a question proves nothing: "Phone number
+// of your manager" holds "phone" and asks for someone else's. So the key
+// stands only when the whole question is a label for the fact or asks for the
+// candidate's own value. A form ends in free text only where the question
+// names an employer or a skill.
 var wholeForms = map[string]*regexp.Regexp{
-	KeyFullName:  whole(own + `(?:full |legal |first and last )?name`),
+	KeyFullName:  whole(own+`(?:full |legal |first and last )?name`, `legal name as on your passport`),
 	KeyFirstName: whole(own+`(?:legal )?(?:first|given) name`, own+`forename`),
 	KeyLastName:  whole(own+`(?:legal )?(?:last|family) name`, own+`surname`),
 	KeyPreferredName: whole(
@@ -164,34 +165,16 @@ var wholeForms = map[string]*regexp.Regexp{
 		`are you a former (?:employee|contractor) of .+`,
 		`have you (?:ever |previously )?worked (?:here|with us)(?: before)?`,
 	),
-	KeyLocatedIn: whole(`(?:are|do) you (?:currently )?(?:located|based|living|residing|reside|live|work(?:ing)?) ?(?:in|from|out of) .+`),
 	KeyCurrentEmployer: whole(
 		`(?:(?:who is|what is|(?:what is )?(?:the )?name of) )?(?:your )?(?:current|present) (?:employer|company)(?: name)?(?: organi[sz]ation(?: name)?)?`,
-	),
-	KeyCurrentTitle: whole(own + `(?:current|present) (?:job )?(?:title|role)`),
-	KeyCountryTimezone: whole(
-		`(?:` + own + `|what |which )(?:country and time ?zone|time ?zone and country)(?: (?:are|do) you (?:currently )?(?:based|located|living|live|work|working)(?: in)?)?`,
 	),
 	KeySpokenLanguages: whole(
 		`select (?:all )?(?:of )?(?:the )?languages (?:that )?you speak(?: fluently)?`,
 		`(?:which|what) languages do you speak(?: fluently)?`,
 		`languages you speak(?: fluently)?`,
 	),
-	KeyEmail: whole(own + `e ?mail(?: address)?`),
-	KeyPhone: whole(own+`(?:mobile |cell |contact )?(?:tele)?phone(?: number)?`, own+`mobile number`),
-	KeyLocation: whole(
-		own+`(?:current )?(?:location|city|country|city (?:and )?country|location city(?: (?:and )?country)?)`,
-		`where (?:are|do) you (?:based|live|located)`,
-	),
-	KeyCountry: whole(
-		own+`(?:current )?country of residence`,
-		`(?:(?:choose|select|indicate) (?:the|your) )?country (?:in which|where) you (?:are |re )?(?:currently )?(?:located|based|living|residing|live|reside|work)`,
-		`(?:in )?(?:which|what) country (?:do you (?:currently )?(?:live|reside|work)|are you (?:currently )?(?:located|based|living|residing))(?: in)?`,
-	),
-	KeyCity: whole(
-		own+`(?:current )?city of residence`,
-		`(?:in )?(?:which|what) city (?:do you (?:currently )?(?:live|reside|work)|are you (?:currently )?(?:located|based|living))(?: in)?`,
-	),
+	KeyEmail:    whole(own + `e ?mail(?: address)?`),
+	KeyPhone:    whole(own+`(?:mobile |cell |contact )?(?:tele)?phone(?: number)?`, own+`mobile number`),
 	KeyLinkedIn: whole(own + `(?:link to (?:your )?)?linkedin(?: (?:profile|url|link|handle|username|profile url|profile link))?`),
 	KeyGitHub:   whole(own + `(?:link to (?:your )?)?github(?: (?:profile|url|link|handle|username|profile url|profile link))?`),
 	KeyPortfolio: whole(
@@ -207,16 +190,6 @@ var wholeForms = map[string]*regexp.Regexp{
 		`how much notice (?:do you (?:need|have) to give|are you required to give)(?: (?:to )?your current employer)?`,
 		own+`(?:earliest (?:possible )?start date|availability to start)`,
 	),
-	KeySponsorship: whole(
-		`(?:will|do|would) you (?:(?:now or in (?:the )?future|currently) )?(?:require|need) (?:(?:a )?(?:work )?visa sponsorship|sponsorship(?: for (?:a |an )?(?:employment |work )?visa)?)` +
-			`(?: (?:now or in (?:the )?future|in (?:the )?future))?` +
-			`(?: to (?:remain|stay|work|continue working|continue to work) in (?:your (?:current )?(?:location|country)|your country of residence))?`,
-	),
-	KeyAuthorization: whole(
-		`are you (?:(?:currently|legally|lawfully) )*(?:authori[sz]ed|eligible|permitted) to work(?: (?:lawfully|legally|full time))* (?:here|in .+)`,
-		`do you have (?:the |a )?(?:legal )?right to work (?:here|in .+)`,
-		`(?:`+own+`|which (?:best )?describes your )work authori[sz]ation(?: status)?`,
-	),
 	KeyRemotePreference: whole(
 		own+`(?:preferred )?(?:remote )?work(?:ing)? (?:preference|arrangement|model|mode|setup|style)s?(?: `+modes+`)?`,
 		`(?:do|would) you prefer (?:to work |working )?`+modes+`(?: work| working)?`,
@@ -230,38 +203,99 @@ var wholeForms = map[string]*regexp.Regexp{
 	),
 }
 
+// A stored fact also answers these keys. narrowed says what the whole question
+// must be for the first group, and the closed templates of namesNoPlace for
+// work authorization and sponsorship, whose rules keep their key.
+var (
+	wholeInNarrowed = map[string]bool{
+		KeyLocatedIn: true, KeyCountryTimezone: true, KeyCurrentTitle: true,
+		KeyLocation: true, KeyCountry: true, KeyCity: true,
+	}
+	wholeInTemplates = map[string]bool{KeyAuthorization: true, KeySponsorship: true}
+)
+
 // AnswersFromProfile reports whether the resolver may fill a question with
 // this label from a stored fact.
 func AnswersFromProfile(label string) bool {
-	_, ok := wholeForms[Classify(label)]
-	return ok
+	key := Classify(label)
+	_, ok := wholeForms[key]
+	return ok || wholeInNarrowed[key] || wholeInTemplates[key]
 }
 
-// LosesKey reports whether a whole form takes away the key the fragment rules
-// give the label, so an answer reused by that key was for another question.
+// LosesKey reports whether the fragment rules give the label a key that its
+// whole form or narrowed takes away, so an answer reused by that key was for
+// another question.
 func LosesKey(label string) bool {
 	return looseKey(label) != "" && Classify(label) == ""
 }
 
-// Classify maps a question to a canonical key, or "" when nothing matches. An
-// unclassified question is not a failure: it still goes through the bank on its
-// normalized text before any provider is consulted. A key a stored fact
-// answers needs the whole question, so it never falls through to a later rule.
+// narrowed holds what a question must be as a whole to get the key its rule
+// gives a part of it: a degree's country, "are you working in Berlin" or "in
+// your current role" inside another question is not the candidate's. Such a
+// question is left unread, never handed to a later rule to answer from another fact.
+var narrowed = map[string]*regexp.Regexp{
+	KeyLocatedIn:        regexp.MustCompile(`^(are|do) you\s+(currently\s+)?(located|based|living|residing|reside|live)\s*(in|from|out of)\s.+$`),
+	KeyCountryTimezone:  regexp.MustCompile(`^(what is |what s )?(your )?(current )?(country and time ?zone|time ?zone and country)$|^(in )?(what|which) (country and time ?zone|time ?zone and country) (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$`),
+	KeyCurrentTitle:     regexp.MustCompile(`^current (job )?title$|^(what is |what s )?(your )?current role$|^(what is |what s )?your present (job )?title$`),
+	KeyAuthorization:    regexp.MustCompile(`(legally )?(authori[sz]ed|eligible|permitted|right) to work|work permit|work authori[sz]ation`),
+	KeyRemotePreference: regexp.MustCompile(`remote|hybrid|onsite|on site|in office|work from home|working arrangement`),
+	KeyCountry:          regexp.MustCompile(`^(what is |what s )?(your )?(current )?country of residence( (select|choose) one)?$|^(in )?(which|what) country (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$|^(in )?(which|what) country are you (currently )?in$|^(choose |select )?(the )?country (in which|where) you (are |re )?(currently )?(located|based|living|residing|reside|live)$|^(the )?country you (are |re )?(currently )?(located|based|living|residing)( in)?$`),
+	KeyCity:             regexp.MustCompile(`^(what is |what s )?(your )?(current )?city of residence$|^(in )?(which|what) city (are|do) you (currently )?(located|based|living|residing|reside|live)( in)?$|^(the )?city you (are |re )?(currently )?(located|based|living)( in)?$`),
+	KeyLocation:         regexp.MustCompile(`^(your )?(current )?(location|city|country)( (and|or|city|town|state|province|region|country))*$|^where (are|do) you (based|live|located)( (and|or|city|town|state|province|region|country))*$`),
+}
+
+// Classify maps a question to a canonical key, or "" when nothing matches or
+// the first rule to match reads only a part of it. An unclassified question is
+// not a failure: it still goes through the bank on its normalized text before
+// any provider is consulted. A key a stored fact answers needs the whole
+// question, so it never falls through to a later rule.
 func Classify(question string) string {
-	key := looseKey(question)
-	form, factual := wholeForms[key]
-	if !factual {
-		return key
+	key, _ := classify(question)
+	return key
+}
+
+// ReadInPart reports whether a rule reads a part of the question and not the
+// whole of it. It has no key, and no rule after that one read it, so a stored
+// answer is taken only for its very text.
+func ReadInPart(question string) bool {
+	_, inPart := classify(question)
+	return inPart
+}
+
+// classify gives the first matching rule's key when the question as a whole
+// is what that key needs: its pattern in narrowed, and its whole form. What
+// Normalize would drop counts as text of the question, so a question holding
+// such text is no whole question; a location gate reads its place names
+// itself. inPart reports a key narrowed took away.
+func classify(question string) (key string, inPart bool) {
+	normalized := Normalize(question)
+	key = firstKey(normalized)
+	if whole, ok := narrowed[key]; ok && !whole.MatchString(normalized) {
+		return "", true
 	}
-	if !dropsText(question) && form.MatchString(Normalize(question)) {
-		return key
+	if wholeInNarrowed[key] && key != KeyLocatedIn && dropsText(question) {
+		return "", true
 	}
-	return ""
+	if form, factual := wholeForms[key]; factual && (dropsText(question) || !form.MatchString(normalized)) {
+		return "", false
+	}
+	return key, false
+}
+
+// DroppedTextOnly reports a label that narrowed takes for a whole question
+// and that holds text comparing drops: the whole-label rule leaves it unread.
+func DroppedTextOnly(label string) bool {
+	normalized := Normalize(label)
+	key := firstKey(normalized)
+	return wholeInNarrowed[key] && key != KeyLocatedIn && narrowed[key].MatchString(normalized) && dropsText(label)
 }
 
 // looseKey is the key of the first rule a fragment of the question matches.
 func looseKey(question string) string {
-	normalized := Normalize(question)
+	return firstKey(Normalize(question))
+}
+
+func firstKey(normalized string) string {
 	if normalized == "" {
 		return ""
 	}

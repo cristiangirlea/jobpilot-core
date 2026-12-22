@@ -365,6 +365,9 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, versi
 		return models.OutboxEntry{}, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, profileReadLockSQL, userID); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id))
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -458,12 +461,36 @@ func contentRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.
 	if !cvApproved {
 		return OutboxRefusal(cvBlocker(kind)), CVWithdrawnNotice, nil
 	}
+	subject := subjectOnce(ctx, tx, userID, entry.JobID)
 	for _, answer := range entry.Answers {
-		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer); err != nil || refusal != "" {
-			return refusal, refusalNotice(answer), err
+		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer, subject); err != nil || refusal != "" {
+			return refusal, refusalNotice(answer, refusal), err
 		}
 	}
 	return "", "", nil
+}
+
+// subjectOnce reads what the profile step answers from, the user's profile
+// and the job's employer, inside tx, the first time it is asked. The caller
+// holds the user's profile lock, so no profile write lands between this read
+// and the caller's commit.
+func subjectOnce(ctx context.Context, tx pgx.Tx, userID, jobID string) func() (answers.Subject, error) {
+	var subject answers.Subject
+	var err error
+	read := false
+	return func() (answers.Subject, error) {
+		if !read {
+			read = true
+			if subject.Profile, err = (&profileStore{tx}).Profile(ctx, userID); err != nil {
+				return subject, err
+			}
+			err = tx.QueryRow(ctx, `SELECT company FROM jobs WHERE id=$1`, jobID).Scan(&subject.Job.Company)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nil
+			}
+		}
+		return subject, err
+	}
 }
 
 // closedRefusal is set when the posting closed after the entry was composed.
@@ -482,22 +509,58 @@ func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal,
 // answerRefusal is why one answer of an entry for jobID does not stand reviewed
 // now, or "". An answer reused from the bank, required or not, needs its bank
 // answer still approved with the wording it carries; required drafts from
-// either AI provider need a matching approved bank answer; both are read under
-// a share lock. Required template wording needs a user-reviewed replacement.
-// A profile answer, required or not, needs a question the resolver would still
-// fill from the profile, going by its label alone, and one reused by kind a
-// question that has not lost its kind. Other answers need nothing.
-func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+// either AI provider, and any such draft to a question that is the user's own,
+// need a matching approved bank answer; both are read under a share lock.
+// Required template wording needs a user-reviewed replacement.
+// An entry prepared earlier may carry an answer the resolver no longer gives:
+// on a question only the user's own answer may answer, a profile fact, a
+// similar answer and template wording do not stand. Neither does a similar
+// answer to a question that names a place, nor a profile fact that the
+// profile, read through subject, does not give to that question today. Other
+// answers need nothing. A profile answer also needs a question the resolver
+// would still fill from the profile, going by its label alone, and one reused
+// by kind a question that has not lost its kind.
+func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer, subject func() (answers.Subject, error)) (OutboxRefusal, error) {
+	own := answers.OwnAnswerOnly(answer.Label, answer.Options)
+	switch answer.Source {
+	case answers.SourceProfile, answers.SourceBankSimilar, answers.SourceTemplate:
+		if own {
+			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in for you, and a question about work authorization, sponsorship or citizenship is yours to answer. Prepare this application again.", answer.Label)), nil
+		}
+	}
+	if answer.Source == answers.SourceBankSimilar && !answers.TakesSimilar(answer.Label) {
+		which := "a question that names a place"
+		if answers.ReadInPart(answer.Label) {
+			which = "a question that asks more than the one it resembles"
+		}
+		return OutboxRefusal(fmt.Sprintf("The answer to %q was taken from your answer to a similar question, and %s takes only your answer to that very question. Prepare this application again.", answer.Label, which)), nil
+	}
 	if lostKind(answer) {
-		return OutboxRefusal(fmt.Sprintf("The answer to %q was reused from a similar question, but the question may ask for something else. Prepare this application again.", answer.Label)), nil
+		return similarReadingRefusal(answer.Label), nil
 	}
+	if answer.Source == answers.SourceProfile {
+		// A question a rule reads in part is refused by the look below.
+		if !answers.AnswersFromProfile(answer.Label) && (!answers.ReadInPart(answer.Label) || answers.DroppedTextOnly(answer.Label)) {
+			return profileReadingRefusal(answer.Label), nil
+		}
+		stored, err := subject()
+		if err != nil {
+			return "", err
+		}
+		if !answers.ProfileGives(answer.Label, answer.Options, answer.Type, answer.Answer, stored) {
+			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in from your profile, which no longer gives this answer to this question. Prepare this application again.", answer.Label)), nil
+		}
+	}
+	// The user's own question, one that names a place, and one a rule reads
+	// only in part, take a bank answer saved for that very text only.
+	exact := own || !answers.TakesSimilar(answer.Label)
 	if answer.Source == answers.SourceBank || answer.Source == answers.SourceBankSimilar {
-		return reusedRefusal(ctx, tx, userID, jobID, answer)
+		return reusedRefusal(ctx, tx, userID, jobID, answer, exact)
 	}
-	if answer.Source == answers.SourceProfile && !answers.AnswersFromProfile(answer.Label) {
-		return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in from your profile, but the question may ask for something else. Prepare this application again.", answer.Label)), nil
-	}
-	if !answer.Required || !answer.NeedsReview {
+	// A draft to a question that is the user's own needs their approval even
+	// where the form does not require an answer.
+	drafted := answer.Source == answers.SourceAI || answer.Source == answers.SourceAIBackup
+	if !(own && drafted) && (!answer.Required || !answer.NeedsReview) {
 		return "", nil
 	}
 	switch answer.Source {
@@ -509,7 +572,13 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 			return "", err
 		}
 		if !found || !banked.Approved {
+			if !answer.Required {
+				return OutboxRefusal(fmt.Sprintf("The answer to %q was drafted for you, and a question about work authorization, sponsorship or citizenship is yours to answer. Prepare this application again, or approve the draft in the answer bank.", answer.Label)), nil
+			}
 			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
+		}
+		if exact && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+			return otherQuestionRefusal(answer.Label), nil
 		}
 		// Drafts for several jobs can share one bank entry; approving it for
 		// one of them only is no approval for the others.
@@ -524,14 +593,22 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 }
 
 // refusalNotice tells the user why a refused answer took an approval back.
-func refusalNotice(answer models.OutboxAnswer) string {
-	switch {
-	case answer.Source == answers.SourceProfile:
+func refusalNotice(answer models.OutboxAnswer, refusal OutboxRefusal) string {
+	switch refusal {
+	case profileReadingRefusal(answer.Label):
 		return ProfileAnswerNotice
-	case lostKind(answer):
+	case similarReadingRefusal(answer.Label):
 		return SimilarAnswerNotice
 	}
 	return AnswerWithdrawnNotice
+}
+
+func profileReadingRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in from your profile, but the question may ask for something else. Prepare this application again.", label))
+}
+
+func similarReadingRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The answer to %q was reused from a similar question, but the question may ask for something else. Prepare this application again.", label))
 }
 
 // lostKind reports an answer reused by kind for a question whose key a whole
@@ -543,8 +620,11 @@ func lostKind(answer models.OutboxAnswer) bool {
 // reusedRefusal is why an answer reused from the bank no longer stands as the
 // bank answer it was taken from, or "". It is sent whether required or not, so
 // it is checked either way. The wording is compared as the form takes it, the
-// way the resolver fitted it, so a select still matches its option.
-func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer) (OutboxRefusal, error) {
+// way the resolver fitted it, so a select still matches its option. On a
+// question that is the user's own to answer or names a place (exact), the
+// bank answer must also be saved for that very text, and say all the option
+// it was given says.
+func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer, exact bool) (OutboxRefusal, error) {
 	banked, found, err := lockedBankAnswer(ctx, tx, userID, answer.EntryID)
 	if err != nil {
 		return "", err
@@ -555,10 +635,23 @@ func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	if refusal, err := reachRefusal(ctx, tx, jobID, banked, answer.Source, answer.Label); err != nil || refusal != "" {
 		return refusal, err
 	}
-	if fitted, ok := answers.Fit(banked.Answer, answer.Options, answer.Type); !ok || !sameSent(fitted, answer.Answer, answer.Type) {
+	fitted, ok := answers.Fit(banked.Answer, answer.Options, answer.Type)
+	if !ok || !sameSent(fitted, answer.Answer, answer.Type) {
 		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
 	}
+	if exact && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+		return otherQuestionRefusal(answer.Label), nil
+	}
+	if exact && !answers.SameAnswer(fitted, banked.Answer) {
+		return OutboxRefusal(fmt.Sprintf("Your saved answer to %q says less than the option it was given on this form. Prepare this application again.", answer.Label)), nil
+	}
 	return "", nil
+}
+
+// otherQuestionRefusal says the bank answer carried for label was saved for a
+// question of other text.
+func otherQuestionRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The saved answer used for %q was saved for a question worded differently. Prepare this application again.", label))
 }
 
 // lockedBankAnswer reads the user's bank answer id under a share lock; found
@@ -568,8 +661,8 @@ func lockedBankAnswer(ctx context.Context, tx pgx.Tx, userID, id string) (models
 	if id == "" {
 		return banked, false, nil
 	}
-	err := tx.QueryRow(ctx, `SELECT answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
-		userID, id).Scan(&banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies)
+	err := tx.QueryRow(ctx, `SELECT question_text, answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
+		userID, id).Scan(&banked.QuestionText, &banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return banked, false, nil
 	}
@@ -664,6 +757,9 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, profileReadLockSQL, userID); err != nil {
+		return err
+	}
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox
 		WHERE user_id=$1 AND id=$2 AND `+approvalStands+` FOR UPDATE`, userID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -676,14 +772,14 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 		if answer.EntryID != answerID {
 			continue
 		}
-		refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer)
+		refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer, subjectOnce(ctx, tx, userID, entry.JobID))
 		if err != nil {
 			return err
 		}
 		if refusal == "" {
 			continue
 		}
-		if err := returnToReview(ctx, tx, userID, id, refusalNotice(answer)); err != nil {
+		if err := returnToReview(ctx, tx, userID, id, refusalNotice(answer, refusal)); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)

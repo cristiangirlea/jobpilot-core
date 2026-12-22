@@ -206,8 +206,26 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	optional := newDraft("Anything else?", false)
 	optionalDraft := required("Anything else?", "ai", optional.Answer, optional.ID)
 	optionalDraft.Required = false
+	// The name the profile answer comes from.
+	if err := st.SaveProfile(ctx, ana.ID, models.Profile{GivenName: "Ana"}); err != nil {
+		t.Fatal(err)
+	}
 	confirm := required("First name", "profile", "Ana", "")
 	approves("an optional AI draft and a profile answer to confirm", compose(job, cv.ID, []models.OutboxAnswer{optionalDraft, confirm}))
+
+	// Prepared before a question naming a place was left to the user.
+	stale := required("Are you authorized to work in Canada?", "profile", "Yes", "")
+	refuses("a profile answer to a question naming a place", compose(job, cv.ID, []models.OutboxAnswer{stale}), "yours to answer")
+	stale.Required = false
+	refuses("an optional profile answer to a question naming a place", compose(job, cv.ID, []models.OutboxAnswer{stale}), "yours to answer")
+	stale.Label, stale.Options = "Are you authorized to work in the country where this job is based?", []string{"Yes - US citizen", "No"}
+	refuses("a profile answer to a question whose options name a place", compose(job, cv.ID, []models.OutboxAnswer{stale}), "yours to answer")
+	stale.Options = []string{"Yes", "No"}
+	refuses("a profile answer the profile does not give", compose(job, cv.ID, []models.OutboxAnswer{stale}), "no longer gives")
+	if err := st.SaveProfile(ctx, ana.ID, models.Profile{WorkAuthorization: "Authorized to work, no sponsorship required"}); err != nil {
+		t.Fatal(err)
+	}
+	approves("a profile answer to a question naming no place", compose(job, cv.ID, []models.OutboxAnswer{stale}))
 
 	// Approving the CV clears its blocker, but not a required draft beside it.
 	pendingCV := newCV("pending", false)

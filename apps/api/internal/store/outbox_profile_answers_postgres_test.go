@@ -47,6 +47,25 @@ func TestOutboxProfileAnswersAgainstPostgres(t *testing.T) {
 	}
 	ana, anaCV := newUser("ana")
 	bob, bobCV := newUser("bob")
+	// Every profile answer is looked up again, so each user's are what their
+	// profile gives.
+	if err := st.SaveProfile(ctx, ana.ID, models.Profile{
+		Name: "Ana Pop", GivenName: "Ana", FamilyName: "Pop", Email: "ana@example.test", Phone: "+351 900 000 000",
+		Location: "Lisbon, Portugal", CurrentTitle: "Senior Backend Engineer", YearsExperience: 9, NoticePeriod: "30 days",
+		WorkAuthorization: "EU citizen, authorized to work in the EU, no sponsorship required",
+		SalaryExpectation: 85000, Currency: "EUR", WorkPreference: []string{"remote"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddSkill(ctx, ana.ID, models.Skill{Name: "Go", Years: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddExperience(ctx, ana.ID, models.WorkExperience{Company: "Northwind", Title: "Senior Backend Engineer", StartDate: "Jan 2024", Current: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(ctx, bob.ID, models.Profile{Name: "Bob Stone", Email: "bob@example.test"}); err != nil {
+		t.Fatal(err)
+	}
 
 	// queued is a ready entry for a new job, carrying these answers.
 	queued := func(user models.User, cv models.CVDocument, name string, carried ...models.OutboxAnswer) models.OutboxEntry {
@@ -93,6 +112,7 @@ func TestOutboxProfileAnswersAgainstPostgres(t *testing.T) {
 		return models.OutboxAnswer{Field: label, Label: label, Type: "text", Required: true, Answer: answer, Source: "profile"}
 	}
 	const fragment = "E-Mail-Adresse (Referenzperson)"
+	const dropped = "City of residence 日本"
 	refusal := func(label string) string {
 		return fmt.Sprintf("The answer to %q was filled in from your profile, but the question may ask for something else. Prepare this application again.", label)
 	}
@@ -175,6 +195,7 @@ func TestOutboxProfileAnswersAgainstPostgres(t *testing.T) {
 	}{
 		{"a required profile answer", fact(fragment, "ana@example.test"), refusal(fragment), profileNotice},
 		{"an optional profile answer", optional, refusal(fragment), profileNotice},
+		{"a profile answer to a label holding dropped text", fact(dropped, "Lisbon"), refusal(dropped), profileNotice},
 		{"an answer reused by kind", similar(german), similarRefusal, similarNotice},
 	}
 

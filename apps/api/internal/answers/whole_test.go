@@ -4,6 +4,7 @@ import (
 	"context"
 	"go/scanner"
 	"go/token"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -59,6 +60,15 @@ var otherLanguageQuestions = []struct{ language, question string }{
 	{"Italian", "Esperienza remote (anni)"},
 }
 
+// notDrafted are those of them no provider is asked about either: a work
+// authorization or sponsorship question is the user's own to answer, and one
+// a rule reads in part takes only the answer saved for its very text.
+var notDrafted = map[string]string{
+	"Arbeitserlaubnis (Work Permit) vorhanden?": KeyAuthorization,
+	"Wer ist Ihr Sponsor im Unternehmen?":       KeySponsorship,
+	"City de la empresa":                        "",
+}
+
 // A question in another language is never filled from a stored fact, with or
 // without a provider: it is left unanswered, or drafted and held for review.
 func TestQuestionsInOtherLanguagesGetNoStoredFact(t *testing.T) {
@@ -83,6 +93,13 @@ func TestQuestionsInOtherLanguagesGetNoStoredFact(t *testing.T) {
 		got, err = drafting.Resolve(context.Background(), "u1", Question{Text: c.question}, factSubject())
 		if err != nil {
 			t.Fatal(err)
+		}
+		if key, left := notDrafted[c.question]; left {
+			if got.Source != SourceUnanswered || got.Answer != "" || got.Approved || !got.NeedsReview || got.QuestionKey != key || provider.calls != 0 || len(bank.saved) != 0 {
+				t.Errorf("%s %q with a provider: answered %q from %s (key %q, approved %v, review %v, %d provider calls, %d saved), want it left unanswered with key %q and no draft",
+					c.language, c.question, got.Answer, got.Source, got.QuestionKey, got.Approved, got.NeedsReview, provider.calls, len(bank.saved), key)
+			}
+			continue
 		}
 		if got.Source != SourceAI || got.Approved || !got.NeedsReview || provider.calls != 1 {
 			t.Errorf("%s %q with a provider: answered %q from %s (key %q, approved %v, review %v, %d provider calls), want a draft held for review",
@@ -161,6 +178,8 @@ func TestNearMissesOfWholeLabels(t *testing.T) {
 		{"Hybrid", "", "one way of working alone may ask about the job"},
 		{"Current salary", "", "the stored fact is the expectation"},
 		{"Country of origin", "", "the stored fact is where the candidate lives"},
+		{"In which country do you currently work?", "", "the stored fact is where the candidate lives"},
+		{"Are you legally allowed to work remotely in Canada?", "", "a place to work from, not a way of working"},
 		{"GitLab", "", "the stored fact is the GitHub address"},
 		{"Which languages do you speak at C1?", "", "a level the stored list does not state"},
 		{"Email 日本語", "", "the letters Normalize drops are part of the label"},
@@ -245,7 +264,6 @@ var wholeQuestions = []struct {
 	{"Where are you based?", KeyLocation, false},
 	{"What is your current country of residence?", KeyCountry, false},
 	{"Please choose the country in which you are located.", KeyCountry, false},
-	{"In which country do you currently work?", KeyCountry, false},
 	{"Country where you are based", KeyCountry, false},
 	{"City of residence", KeyCity, false},
 	{"Which city do you live in?", KeyCity, false},
@@ -271,7 +289,6 @@ var wholeQuestions = []struct {
 	{"Are you authorized to work here?", KeyAuthorization, false},
 	{"Are you currently eligible to work in your country of residence?", KeyAuthorization, true},
 	{"Are you legally authorised to work full-time in the country where this job is based?", KeyAuthorization, true},
-	{"Which best describes your work authorisation?", KeyAuthorization, false},
 	{"Remote work preference", KeyRemotePreference, false},
 	{"What is your preferred working arrangement?", KeyRemotePreference, false},
 	{"Do you prefer remote, hybrid or onsite work?", KeyRemotePreference, false},
@@ -304,15 +321,18 @@ func TestWholeQuestionsKeepTheirKeyAndFact(t *testing.T) {
 			t.Errorf("%q: got %q from %s, want a stored fact", c.question, got.Answer, got.Source)
 		}
 	}
-	for key := range wholeForms {
-		if !covered[key] {
-			t.Errorf("no whole question in the table for %q", key)
+	for _, keys := range []iter.Seq[string]{maps.Keys(wholeForms), maps.Keys(wholeInNarrowed), maps.Keys(wholeInTemplates)} {
+		for key := range keys {
+			if !covered[key] {
+				t.Errorf("no whole question in the table for %q", key)
+			}
 		}
 	}
 }
 
-// The whole forms are exactly the keys a stored fact can answer: one missing
-// would leave its fragment rule handing the fact out.
+// The whole forms, the whole-question patterns in narrowed and the two keys
+// the closed templates answer are exactly the keys a stored fact can answer:
+// one missing would leave its fragment rule handing the fact out.
 func TestEveryKeyAStoredFactAnswersHasAWholeForm(t *testing.T) {
 	located, worked := factSubject(), factSubject()
 	located.Question = "Are you based in the EU?"
@@ -322,8 +342,21 @@ func TestEveryKeyAStoredFactAnswersHasAWholeForm(t *testing.T) {
 		_, gate := subjectAnswer(r.key, located)
 		_, history := subjectAnswer(r.key, worked)
 		factual := fromProfile || gate || history || nameKeys[r.key] || r.key == KeyYearsExperience
-		if _, narrowed := wholeForms[r.key]; narrowed != factual {
-			t.Errorf("%q: answered by a stored fact %v, has a whole form %v", r.key, factual, narrowed)
+		_, form := wholeForms[r.key]
+		if places := count(form, wholeInNarrowed[r.key], wholeInTemplates[r.key]); places > 1 || (places == 1) != factual {
+			t.Errorf("%q: answered by a stored fact %v, its whole question is stated in %d places", r.key, factual, places)
+		}
+	}
+	for key := range wholeInNarrowed {
+		whole, ok := narrowed[key]
+		if !ok {
+			t.Errorf("%q has no pattern in narrowed", key)
+			continue
+		}
+		source := whole.String()
+		alternatives := strings.Count(source, "$|^")
+		if !strings.HasPrefix(source, "^") || !strings.HasSuffix(source, "$") || strings.Count(source, "|^") != alternatives || strings.Count(source, "$|") != alternatives {
+			t.Errorf("the pattern for %q is not anchored at both ends of each alternative: %s", key, source)
 		}
 	}
 	for key, form := range wholeForms {
@@ -331,6 +364,16 @@ func TestEveryKeyAStoredFactAnswersHasAWholeForm(t *testing.T) {
 			t.Errorf("the form for %q is not anchored at both ends: %s", key, source)
 		}
 	}
+}
+
+func count(stated ...bool) int {
+	n := 0
+	for _, s := range stated {
+		if s {
+			n++
+		}
+	}
+	return n
 }
 
 // A word put before, inside or after a whole question leaves a question the
@@ -345,7 +388,15 @@ func TestAWordAddedToAWholeQuestionTakesItsKey(t *testing.T) {
 					break
 				}
 				changed := strings.Join(append(append(slices.Clone(words[:at]), added), words[at:]...), " ")
-				if got := Classify(changed); AnswersFromProfile(changed) || wholeForms[got] != nil {
+				got := Classify(changed)
+				if wholeInTemplates[got] {
+					// The key stays, and only a closed template gets the fact.
+					if !OwnAnswerOnly(changed, nil) {
+						t.Errorf("%q keeps %q and is still read as a template: %q is not part of the question %q", changed, got, added, c.question)
+					}
+					continue
+				}
+				if AnswersFromProfile(changed) || wholeForms[got] != nil {
 					t.Errorf("Classify(%q) = %q, a key a stored fact answers: %q is not part of the question %q", changed, got, added, c.question)
 				}
 			}
@@ -353,10 +404,10 @@ func TestAWordAddedToAWholeQuestionTakesItsKey(t *testing.T) {
 	}
 }
 
-// testLiterals reads every string a test file holds, and the quoted strings
+// literalsIn reads every string a test file holds, and the quoted strings
 // inside it, so the labels in fixtures written as JSON or HTML count too. A
 // file that is not Go is read for its quoted strings alone.
-func testLiterals(t *testing.T, patterns ...string) []string {
+func literalsIn(t *testing.T, patterns ...string) []string {
 	t.Helper()
 	inner := regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'([^']*)'|>([^<>]+)<`)
 	seen := map[string]bool{}
@@ -407,7 +458,7 @@ func testLiterals(t *testing.T, patterns ...string) []string {
 // end-to-end test and the smoke scripts hold, and for each with a word added,
 // the key is the fragment rules' or none.
 func TestClassifyGivesTheFragmentKeyOrNone(t *testing.T) {
-	literals := testLiterals(t, "*_test.go", "../ats/*_test.go", "../sender/*_test.go", "../httpapi/*_test.go",
+	literals := literalsIn(t, "*_test.go", "../ats/*_test.go", "../sender/*_test.go", "../httpapi/*_test.go",
 		"../../../mcp/e2e_test.go", "../../../../scripts/*.ps1")
 	for _, c := range wholeQuestions {
 		literals = append(literals, c.question)
@@ -426,8 +477,9 @@ func TestClassifyGivesTheFragmentKeyOrNone(t *testing.T) {
 			kept++
 		case got == "":
 			dropped++
-			if _, narrowed := wholeForms[loose]; !narrowed {
-				t.Errorf("Classify(%q) dropped %q, which no stored fact answers", question, loose)
+			_, form := wholeForms[loose]
+			if _, pattern := narrowed[loose]; !form && !pattern {
+				t.Errorf("Classify(%q) dropped %q, which has no whole form and no pattern in narrowed", question, loose)
 			}
 		default:
 			t.Errorf("Classify(%q) = %q, but the fragment rules give %q", question, got, loose)
@@ -459,8 +511,10 @@ var overlapping = []struct{ question, fragment, also, key string }{
 	{"Describe your experience with remote teams", KeyRemotePreference, KeyTechExperience, ""},
 	{"What is your notice period at your current role?", KeyCurrentTitle, KeyNotice, ""},
 	{"What is your salary expectation for this remote role?", KeySalary, KeyRemotePreference, ""},
-	{"Do you require visa sponsorship to work remotely?", KeySponsorship, KeyRemotePreference, ""},
-	{"Are you authorized to work in the US without sponsorship?", KeySponsorship, KeyAuthorization, ""},
+	{"What is your notice period and are you authorized to work in Canada?", KeyNotice, KeyAuthorization, ""},
+	{"What is your notice period, and are you authorized to work?", KeyNotice, KeyAuthorization, ""},
+	{"What are your salary expectations, and will you require sponsorship?", KeySalary, KeySponsorship, ""},
+	{"Current employer, and whether you need a work permit", KeyCurrentEmployer, KeyAuthorization, ""},
 	{"Email address and phone number", KeyEmail, KeyPhone, ""},
 	{"Which country do you live in currently?", KeyLocatedIn, KeyCountry, ""},
 	{"LinkedIn profile or personal website", KeyLinkedIn, KeyPortfolio, ""},
@@ -469,6 +523,8 @@ var overlapping = []struct{ question, fragment, also, key string }{
 	{"Name of your current employer and your notice period", KeyCurrentEmployer, KeyNotice, ""},
 	{"When can you start, and what is your notice period?", KeyNotice, KeyStartDate, ""},
 
+	{"Do you require visa sponsorship to work remotely?", KeySponsorship, KeyRemotePreference, KeySponsorship},
+	{"Are you authorized to work in the US without sponsorship?", KeySponsorship, KeyAuthorization, KeySponsorship},
 	{"What country and time zone are you based in?", KeyCountryTimezone, KeyRemotePreference, KeyCountryTimezone},
 	{"Are you based in a country where you can work remotely?", KeyLocatedIn, KeyRemotePreference, KeyLocatedIn},
 	{"How many years have you worked with Go?", KeyYearsExperience, KeyTechExperience, KeyYearsExperience},
@@ -497,6 +553,9 @@ func TestOverlappingRulesGiveTheFirstKeyOrNone(t *testing.T) {
 		}
 		if got := Classify(c.question); got != c.key {
 			t.Errorf("Classify(%q) = %q, want %q", c.question, got, c.key)
+		}
+		if wholeInTemplates[c.key] && !OwnAnswerOnly(c.question, nil) {
+			t.Errorf("%q keeps %q and is no template: it must be the user's own to answer", c.question, c.key)
 		}
 		if c.key == "" {
 			dropped++
@@ -536,10 +595,91 @@ func TestYearsOfASkillAsALabelIsLeftForReview(t *testing.T) {
 	}
 }
 
+// A work authorization or sponsorship question outside the closed templates
+// keeps its key and is the user's own: no stored fact and no draft.
+func TestAuthorizationQuestionsOutsideTheTemplatesAreLeftToTheUser(t *testing.T) {
+	for question, key := range map[string]string{
+		"Which best describes your work authorisation?":             KeyAuthorization,
+		"Do you require visa sponsorship to work remotely?":         KeySponsorship,
+		"Are you authorized to work in the US without sponsorship?": KeySponsorship,
+		"Referenzperson Do you need sponsorship?":                   KeySponsorship,
+	} {
+		bank, provider := &fakeBank{}, &countingProvider{}
+		service := &Service{Bank: bank, LLM: llm.New(provider, nil, 0, 0)}
+		got, err := service.Resolve(context.Background(), "u1", Question{Text: question}, factSubject())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if Classify(question) != key || !OwnAnswerOnly(question, nil) || LosesKey(question) {
+			t.Errorf("%q: key %q, own answer only %v, lost its key %v; want %q kept for the user to answer",
+				question, Classify(question), OwnAnswerOnly(question, nil), LosesKey(question), key)
+		}
+		if got.Source != SourceUnanswered || got.Answer != "" || got.Approved || !got.NeedsReview || got.QuestionKey != key || provider.calls != 0 || len(bank.saved) != 0 {
+			t.Errorf("%q: answered %q from %s (key %q, approved %v, review %v, %d provider calls, %d saved), want it left unanswered with no draft",
+				question, got.Answer, got.Source, got.QuestionKey, got.Approved, got.NeedsReview, provider.calls, len(bank.saved))
+		}
+	}
+}
+
+// A residence or title question holding text that comparing drops gets no
+// stored fact, and not the answer saved for the label without that text,
+// with or without a provider. A location gate reads its place itself.
+func TestDroppedTextOnAResidenceOrTitleQuestionGetsNoFactAndNoOtherAnswer(t *testing.T) {
+	for _, c := range []struct{ question, savedFor, key string }{
+		{"Country of residence 日本", "Country of residence", KeyCountry},
+		{"City of residence <of your employer>", "City of residence", KeyCity},
+		{"Location 日本", "Location", KeyLocation},
+		{"Current title 日本語", "Current title", KeyCurrentTitle},
+		{"Country and timezone \u0662", "Country and timezone", KeyCountryTimezone},
+	} {
+		if Normalize(c.question) != Normalize(c.savedFor) || Classify(c.savedFor) != c.key || DroppedTextOnly(c.savedFor) {
+			t.Fatalf("%q must compare equal to %q, which keeps %q: the row tests nothing", c.question, c.savedFor, c.key)
+		}
+		if Classify(c.question) != "" || !ReadInPart(c.question) || !DroppedTextOnly(c.question) || !LosesKey(c.question) || TakesSimilar(c.question) || AnswersFromProfile(c.question) {
+			t.Errorf("%q: key %q, read in part %v, dropped text only %v; want it unread and taking only its own answer",
+				c.question, Classify(c.question), ReadInPart(c.question), DroppedTextOnly(c.question))
+		}
+		for _, drafting := range []bool{false, true} {
+			bank := &fakeBank{entries: []models.AnswerEntry{{ID: "other", QuestionKey: c.key, QuestionText: c.savedFor, QuestionNormalized: Normalize(c.savedFor),
+				Answer: "Elsewhere", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true}}}
+			provider := &countingProvider{}
+			service := &Service{Bank: bank, LLM: llm.New(nil, nil, 0, 0)}
+			if drafting {
+				service.LLM = llm.New(provider, nil, 0, 0)
+			}
+			got, err := service.Resolve(context.Background(), "u1", Question{Text: c.question}, factSubject())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Source != SourceUnanswered || got.Answer != "" || got.Approved || got.Reused || got.QuestionKey != "" || provider.calls != 0 || len(bank.saved) != 0 {
+				t.Errorf("%q (provider %v): answered %q from %s (key %q, approved %v, %d provider calls, %d saved), want it left unanswered",
+					c.question, drafting, got.Answer, got.Source, got.QuestionKey, got.Approved, provider.calls, len(bank.saved))
+			}
+		}
+	}
+	// A question narrowed reads in part stays one, whatever text it holds.
+	for _, inPart := range []string{"City of residence of your referee 日本", "City of residence of your referee"} {
+		if DroppedTextOnly(inPart) || !ReadInPart(inPart) || Classify(inPart) != "" {
+			t.Errorf("%q: dropped text only %v, read in part %v, key %q; want it read in part and nothing else",
+				inPart, DroppedTextOnly(inPart), ReadInPart(inPart), Classify(inPart))
+		}
+	}
+	if got := Classify("Are you based in Köln?"); got != KeyLocatedIn {
+		t.Errorf("Classify(%q) = %q, want the location gate, which reads its place itself", "Are you based in Köln?", got)
+	}
+}
+
 // A label loses its key only when the fragment rules gave it one: a label
 // they never knew was never answered by kind, and stays as it was.
 func TestLosesKeyIsTheFragmentKeyTakenAway(t *testing.T) {
 	for _, c := range otherLanguageQuestions {
+		if key := notDrafted[c.question]; key != "" {
+			// The key stays, and the question with it the user's own.
+			if LosesKey(c.question) || Classify(c.question) != key || !OwnAnswerOnly(c.question, nil) {
+				t.Errorf("%s %q: key %q, own answer only %v, want %q kept for the user to answer", c.language, c.question, Classify(c.question), OwnAnswerOnly(c.question, nil), key)
+			}
+			continue
+		}
 		if !LosesKey(c.question) {
 			t.Errorf("%s %q: fragment key %q, key %q, want it read as having lost its key", c.language, c.question, looseKey(c.question), Classify(c.question))
 		}
