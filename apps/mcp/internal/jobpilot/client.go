@@ -574,7 +574,8 @@ func (c *Client) UpdateDiscoverySource(ctx context.Context, id string, in Discov
 		SearchQuery         string `json:"search_query"`
 		ExcludedSearchQuery string `json:"excluded_search_query"`
 		Active              bool   `json:"active"`
-	}{in.Provider, in.Name, in.Identifier, in.SearchQuery, in.ExcludedSearchQuery, in.Active}
+		Version             int64  `json:"version,omitempty"`
+	}{in.Provider, in.Name, in.Identifier, in.SearchQuery, in.ExcludedSearchQuery, in.Active, in.Version}
 	return out, c.do(ctx, http.MethodPut, "/api/discovery/sources/"+url.PathEscape(id), body, &out, c.timeout)
 }
 

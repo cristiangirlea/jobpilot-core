@@ -56,6 +56,8 @@ type fakeAPI struct {
 	sourceGone     bool
 	appSource      string
 	appWriteDenied bool
+	// app, when set, answers the discovery routes it knows; status 0 leaves one to the fixtures.
+	app func(route string, body map[string]any) (int, string)
 
 	// filterVersion is the stored preset's version, listed when non-zero as
 	// an API at contract 23 does; staleSaves refuses that many saves with

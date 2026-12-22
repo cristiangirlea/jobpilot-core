@@ -24,6 +24,13 @@ var ErrDuplicateJob = errors.New("discovered job already exists")
 var ErrApplicationBlocked = errors.New("application actions are blocked for this rejected job")
 var ErrDuplicateDiscoverySource = errors.New("a discovery source with the same provider, identifier, and query already exists")
 
+// These refuse an edit that names an older version than the stored one, so
+// two edits that started from the same values cannot silently undo each other.
+var (
+	ErrDiscoverySettingsChanged = errors.New("The discovery settings were changed since they were opened; your changes were not saved. Check the current settings and save again.")
+	ErrDiscoverySourceChanged   = errors.New("This source was changed since it was opened; your changes were not saved. Open it again to see the change.")
+)
+
 func New(db *pgxpool.Pool) *Store { return &Store{DB: db} }
 
 const userColumns = `id,email,created_at,email_verified_at IS NOT NULL`
@@ -1113,15 +1120,22 @@ func (s *Store) DiscoverySettings(ctx context.Context, u string) (models.Discove
 
 func discoverySettings(ctx context.Context, db extractionDB, u string) (models.DiscoverySettings, error) {
 	var x models.DiscoverySettings
-	err := db.QueryRow(ctx, `SELECT enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,last_run_at,next_run_at FROM discovery_settings WHERE user_id=$1`, u).Scan(&x.Enabled, &x.IntervalMinutes, &x.AutoPrepare, &x.MinScore, &x.MaxJobsPerRun, &x.LastRunAt, &x.NextRunAt)
+	err := db.QueryRow(ctx, `SELECT enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,last_run_at,next_run_at,version FROM discovery_settings WHERE user_id=$1`, u).Scan(&x.Enabled, &x.IntervalMinutes, &x.AutoPrepare, &x.MinScore, &x.MaxJobsPerRun, &x.LastRunAt, &x.NextRunAt, &x.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		x = models.DiscoverySettings{Enabled: false, IntervalMinutes: 360, AutoPrepare: true, MinScore: 75, MaxJobsPerRun: 100}
+		x = models.DiscoverySettings{Enabled: false, IntervalMinutes: 360, AutoPrepare: true, MinScore: 75, MaxJobsPerRun: 100, Version: 1}
 		err = nil
 	}
 	return x, err
 }
+
+// SaveDiscoverySettings returns ErrDiscoverySettingsChanged, saving nothing,
+// when x.Version is set and is not the stored one. An account without a row
+// reads as version 1, so its first save stores 2.
 func (s *Store) SaveDiscoverySettings(ctx context.Context, u string, x models.DiscoverySettings) (models.DiscoverySettings, error) {
-	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_settings(user_id,enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,next_run_at) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $2 THEN now() ELSE NULL END) ON CONFLICT(user_id) DO UPDATE SET enabled=EXCLUDED.enabled,interval_minutes=EXCLUDED.interval_minutes,auto_prepare=EXCLUDED.auto_prepare,min_score=EXCLUDED.min_score,max_jobs_per_run=EXCLUDED.max_jobs_per_run,next_run_at=CASE WHEN EXCLUDED.enabled THEN COALESCE(discovery_settings.next_run_at,now()) ELSE NULL END,updated_at=now() RETURNING enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,last_run_at,next_run_at`, u, x.Enabled, x.IntervalMinutes, x.AutoPrepare, x.MinScore, x.MaxJobsPerRun).Scan(&x.Enabled, &x.IntervalMinutes, &x.AutoPrepare, &x.MinScore, &x.MaxJobsPerRun, &x.LastRunAt, &x.NextRunAt)
+	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_settings(user_id,enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,next_run_at,version) SELECT $1::uuid,$2::boolean,$3::integer,$4::boolean,$5::integer,$6::integer,CASE WHEN $2 THEN now() ELSE NULL END,2 WHERE $7::bigint IN (0,1) OR EXISTS(SELECT 1 FROM discovery_settings WHERE user_id=$1) ON CONFLICT(user_id) DO UPDATE SET enabled=EXCLUDED.enabled,interval_minutes=EXCLUDED.interval_minutes,auto_prepare=EXCLUDED.auto_prepare,min_score=EXCLUDED.min_score,max_jobs_per_run=EXCLUDED.max_jobs_per_run,next_run_at=CASE WHEN EXCLUDED.enabled THEN COALESCE(discovery_settings.next_run_at,now()) ELSE NULL END,updated_at=now(),version=discovery_settings.version+1 WHERE $7=0 OR discovery_settings.version=$7 RETURNING enabled,interval_minutes,auto_prepare,min_score,max_jobs_per_run,last_run_at,next_run_at,version`, u, x.Enabled, x.IntervalMinutes, x.AutoPrepare, x.MinScore, x.MaxJobsPerRun, x.Version).Scan(&x.Enabled, &x.IntervalMinutes, &x.AutoPrepare, &x.MinScore, &x.MaxJobsPerRun, &x.LastRunAt, &x.NextRunAt, &x.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return x, ErrDiscoverySettingsChanged
+	}
 	return x, err
 }
 
@@ -1150,7 +1164,7 @@ func (s *Store) TouchDiscoverySchedule(ctx context.Context, u string) error {
 	return err
 }
 func (s *Store) DiscoverySources(ctx context.Context, u string, activeOnly bool) ([]models.DiscoverySource, error) {
-	q := `SELECT id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at FROM discovery_sources WHERE user_id=$1`
+	q := `SELECT id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at,version FROM discovery_sources WHERE user_id=$1`
 	if activeOnly {
 		q += ` AND active=true`
 	}
@@ -1163,30 +1177,49 @@ func (s *Store) DiscoverySources(ctx context.Context, u string, activeOnly bool)
 	out := []models.DiscoverySource{}
 	for rows.Next() {
 		var x models.DiscoverySource
-		if err = rows.Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt); err != nil {
+		if err = rows.Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt, &x.Version); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
 	}
 	return out, rows.Err()
 }
+
+// raiseSourceVersion is for an upsert that lands on a stored source: only one
+// that changes it is an edit.
+const raiseSourceVersion = `version=discovery_sources.version+CASE WHEN (discovery_sources.name,discovery_sources.active) IS DISTINCT FROM (EXCLUDED.name,EXCLUDED.active) THEN 1 ELSE 0 END`
+
 func (s *Store) AddDiscoverySource(ctx context.Context, u string, x models.DiscoverySource) (models.DiscoverySource, error) {
-	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_sources(user_id,provider,name,identifier,search_query,excluded_search_query,active) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id,provider,identifier,search_query,excluded_search_query) DO UPDATE SET name=EXCLUDED.name,active=EXCLUDED.active,last_error='' RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at`, u, x.Provider, x.Name, x.Identifier, x.SearchQuery, x.ExcludedSearchQuery, x.Active).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt)
+	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_sources(user_id,provider,name,identifier,search_query,excluded_search_query,active) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id,provider,identifier,search_query,excluded_search_query) DO UPDATE SET name=EXCLUDED.name,active=EXCLUDED.active,`+raiseSourceVersion+` RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at,version`, u, x.Provider, x.Name, x.Identifier, x.SearchQuery, x.ExcludedSearchQuery, x.Active).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt, &x.Version)
 	if isUniqueViolation(err) {
 		return x, ErrDuplicateDiscoverySource
 	}
 	return x, err
 }
+
+// UpdateDiscoverySource returns ErrDiscoverySourceChanged, saving nothing,
+// when x.Version is set and is not the stored one. The last crawl's error
+// stays unless the edit changes what is crawled.
 func (s *Store) UpdateDiscoverySource(ctx context.Context, u, id string, x models.DiscoverySource) (models.DiscoverySource, error) {
-	err := s.DB.QueryRow(ctx, `UPDATE discovery_sources SET provider=$3,name=$4,identifier=$5,search_query=$6,excluded_search_query=$7,active=$8,last_error='' WHERE id=$1 AND user_id=$2 RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at`, id, u, x.Provider, x.Name, x.Identifier, x.SearchQuery, x.ExcludedSearchQuery, x.Active).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt)
+	err := s.DB.QueryRow(ctx, `UPDATE discovery_sources SET provider=$3,name=$4,identifier=$5,search_query=$6,excluded_search_query=$7,active=$8,version=version+1,last_error=CASE WHEN (provider,identifier,search_query,excluded_search_query)=($3,$5,$6,$7) THEN last_error ELSE '' END WHERE id=$1 AND user_id=$2 AND ($9::bigint=0 OR version=$9) RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at,version`, id, u, x.Provider, x.Name, x.Identifier, x.SearchQuery, x.ExcludedSearchQuery, x.Active, x.Version).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt, &x.Version)
 	if isUniqueViolation(err) {
 		return x, ErrDuplicateDiscoverySource
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Nothing matched: the source is gone, or its version is another.
+		var exists bool
+		if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM discovery_sources WHERE id=$1 AND user_id=$2)`, id, u).Scan(&exists); e != nil {
+			return x, e
+		}
+		if exists {
+			return x, ErrDiscoverySourceChanged
+		}
 	}
 	return x, err
 }
 func (s *Store) EnsureRecommendedSource(ctx context.Context, u, query string) (models.DiscoverySource, error) {
 	x := models.DiscoverySource{Provider: "remotive", Name: "Profile search: " + query, SearchQuery: query, Active: true}
-	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_sources(user_id,provider,name,identifier,search_query,excluded_search_query,active) VALUES($1,'remotive',$2,'',$3,'',true) ON CONFLICT(user_id,provider,identifier,search_query,excluded_search_query) DO UPDATE SET name=EXCLUDED.name,active=true RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at`, u, x.Name, query).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt)
+	err := s.DB.QueryRow(ctx, `INSERT INTO discovery_sources(user_id,provider,name,identifier,search_query,excluded_search_query,active) VALUES($1,'remotive',$2,'',$3,'',true) ON CONFLICT(user_id,provider,identifier,search_query,excluded_search_query) DO UPDATE SET name=EXCLUDED.name,active=true,`+raiseSourceVersion+` RETURNING id,provider,name,identifier,search_query,excluded_search_query,active,last_crawled_at,last_error,created_at,version`, u, x.Name, query).Scan(&x.ID, &x.Provider, &x.Name, &x.Identifier, &x.SearchQuery, &x.ExcludedSearchQuery, &x.Active, &x.LastCrawledAt, &x.LastError, &x.CreatedAt, &x.Version)
 	return x, err
 }
 func (s *Store) DeleteDiscoverySource(ctx context.Context, u, id string) error {

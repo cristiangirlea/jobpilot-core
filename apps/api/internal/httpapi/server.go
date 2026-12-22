@@ -197,6 +197,11 @@ import (
 //	   profile answer to a question no longer read that way, or an answer
 //	   reused by kind (bank_similar) to a question that lost its key to
 //	   this rule, and the sender sends neither.
+//	38: the discovery settings and each source carry version, raised by every
+//	   edit; a PUT naming another version than the stored one changes nothing
+//	   and answers 409 with code discovery_changed. A PUT without version
+//	   saves as before. An edit of a source keeps the last crawl's error
+//	   unless it changes the provider, identifier or queries.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -206,11 +211,15 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 37
+const Contract = 38
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
 const FilterChangedCode = "filter_changed"
+
+// DiscoveryChangedCode is the code of the 409 an edit of the discovery
+// settings or a source gets when they changed after the version it names.
+const DiscoveryChangedCode = "discovery_changed"
 
 // OutboxChangedCode is the code of the 409 an approval gets when the entry was
 // prepared again after the version it names.
@@ -1336,6 +1345,10 @@ func (s *Server) saveDiscoverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x, e := s.Store.SaveDiscoverySettings(r.Context(), auth.UserID(r.Context()), x)
+	if errors.Is(e, store.ErrDiscoverySettingsChanged) {
+		write(w, http.StatusConflict, map[string]string{"error": e.Error(), "code": DiscoveryChangedCode})
+		return
+	}
 	respond(w, x, e)
 }
 func (s *Server) discoverySources(w http.ResponseWriter, r *http.Request) {
@@ -1367,6 +1380,10 @@ func (s *Server) updateDiscoverySource(w http.ResponseWriter, r *http.Request) {
 	respondDiscoverySource(w, x, e, http.StatusOK)
 }
 func respondDiscoverySource(w http.ResponseWriter, x models.DiscoverySource, err error, status int) {
+	if errors.Is(err, store.ErrDiscoverySourceChanged) {
+		write(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": DiscoveryChangedCode})
+		return
+	}
 	if errors.Is(err, store.ErrDuplicateDiscoverySource) {
 		problem(w, 409, err.Error())
 		return
