@@ -461,6 +461,9 @@ func toolError(err error) error {
 	if !errors.As(err, &apiErr) {
 		return err
 	}
+	if apiErr.NoRoute {
+		return hinted{err, "The JobPilot API is older than this tool and has no route for it. Tell the user to update the JobPilot API; if it is up to date, JOBPILOT_API_URL may point at something else."}
+	}
 	switch apiErr.Status {
 	case http.StatusConflict:
 		if strings.Contains(apiErr.Message, blockedMessage) {

@@ -107,7 +107,7 @@ func main() {
 		logger.Warn("API not reachable at startup; tools will fail until it is", "api", client.BaseURL(), "error", err)
 	case client.PredatesContract():
 		contract = fmt.Sprint(health.Contract)
-		logger.Warn("API is older than this server expects; status-only application updates are refused so notes are not erased", "api_contract", contract)
+		logger.Warn("API is older than this server can work with safely; status-only application updates are refused so notes are not erased", "api_contract", contract)
 	default:
 		contract = fmt.Sprint(health.Contract)
 	}

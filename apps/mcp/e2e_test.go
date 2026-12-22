@@ -182,7 +182,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	r.call("GET", "/api/health", nil, &health)
 	if health.Contract < 1 {
-		t.Fatalf("the API reports contract %d; this server was written against 1", health.Contract)
+		t.Fatalf("the API reports contract %d; this server needs at least 1", health.Contract)
 	}
 
 	tools, err := cs.ListTools(ctx, nil)

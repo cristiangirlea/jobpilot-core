@@ -65,7 +65,7 @@ func addInterviewTools(s *mcp.Server, c *Client) {
 		// is missing or belongs to another user gets the API's JSON error,
 		// "Record not found."; preserve that refusal without probing ownership.
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Message == "404 page not found" {
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.NoRoute {
 			err = errors.New("The JobPilot API does not offer interview preparation yet. Upgrade the API to use prepare_interview.")
 		}
 		return nil, out, toolError(err)
