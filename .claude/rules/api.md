@@ -14,8 +14,8 @@ paths:
 - A path that calls the AI provider takes its client from `s.llmFor(ctx)`, never `s.LLM`, so
   members (#128) get the deterministic drafts.
 - Raise `httpapi.Contract` when a change alters what an existing request does, and say in its
-  comment what the new number guarantees. The MCP server's `requiredContract` names the version it
-  was written against.
+  comment what the new number guarantees. The MCP server's `minimumContract` is the oldest version
+  it works with safely; a later behaviour a tool needs gets a constant of its own there.
 - Every private query is scoped by the authenticated `user_id`. A job is global, a match is per user.
 - `store.ErrApplicationBlocked` is copied word for word as `blockedMessage` in `apps/mcp`; a test
   pins them, so change both together.

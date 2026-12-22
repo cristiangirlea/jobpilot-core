@@ -48,10 +48,11 @@ type Options struct {
 	CVDir string
 }
 
-// requiredContract is the API behaviour this server was written against:
-// see httpapi.Contract in apps/api for what each number guarantees. The
-// server tolerates a newer API and warns about an older one.
-const requiredContract = 1
+// minimumContract is the oldest API this server works with safely: see
+// httpapi.Contract in apps/api for what each number guarantees. Against an
+// older one, a status-only update would erase notes. What later needs more
+// has its own constant below, and a missing route is reported by its tool.
+const minimumContract = 1
 
 // scopesContract is the API contract from which an answer carries a scope. An
 // older API ignores the field and keeps the answer for the whole role family,
@@ -140,7 +141,16 @@ type APIError struct {
 	Message string
 	// Code is the API's machine-readable code for the error, when it has one.
 	Code string
+	// NoRoute is true when the API has no such route, or not for this method.
+	NoRoute bool
 }
+
+// The router's own answers to a path or a method it does not know. The API's
+// refusals are JSON.
+const (
+	routerNotFound         = "404 page not found"
+	routerMethodNotAllowed = "Method Not Allowed"
+)
 
 func (e *APIError) Error() string { return fmt.Sprintf("jobpilot api: %d: %s", e.Status, e.Message) }
 
@@ -204,8 +214,8 @@ func (c *Client) refreshContract(ctx context.Context) bool {
 }
 
 // PredatesContract reports whether the API was seen to be older than this
-// server expects. Only a successful check can say yes.
-func (c *Client) PredatesContract() bool { return c.predates(requiredContract) }
+// server can work with safely. Only a successful check can say yes.
+func (c *Client) PredatesContract() bool { return c.predates(minimumContract) }
 
 // supports reports whether the API is known to meet version. With no
 // successful check yet, or an old one, it checks now, and an API it has never
@@ -326,9 +336,12 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any, t
 			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(data, &problem)
+		body := strings.TrimSpace(string(data))
+		noRoute := resp.StatusCode == http.StatusNotFound && body == routerNotFound ||
+			resp.StatusCode == http.StatusMethodNotAllowed && body == routerMethodNotAllowed
 		message := problem.Error
 		if message == "" {
-			message = strings.TrimSpace(string(data))
+			message = body
 		}
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
@@ -336,7 +349,7 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any, t
 		if runes := []rune(message); len(runes) > maxErrorMessage {
 			message = string(runes[:maxErrorMessage]) + "..."
 		}
-		return &APIError{Status: resp.StatusCode, Message: message, Code: problem.Code}
+		return &APIError{Status: resp.StatusCode, Message: message, Code: problem.Code, NoRoute: noRoute}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
