@@ -22,7 +22,7 @@ the part you need.
 | `apps/mcp` | Separate Go module `jobpilot/core/mcp`: MCP server over stdio, or Streamable HTTP on loopback (`--http`). A client of the REST API only; tools in `internal/jobpilot/tools*.go`. |
 | `apps/web` | Next.js App Router, React, Tailwind. `lib/api.ts` is the client, `lib/types.ts` mirrors `apps/api/internal/models`. |
 | `migrations/` | Numbered SQL files, `migrate.sh` (each file once, advisory lock) and its image. |
-| `scripts/` | PowerShell smoke tests (`smoke.ps1`, `seniority-filter-smoke.ps1`, `discovery-live.ps1`) and `agent-token.ps1`; `infra-bump.sh`, which opens a deploy pull request in a private infra repository (README, "Kubernetes"), tested by `infra-bump-test.sh`; `check-integration.sh`, `/check`'s integration step on a stack of its own; `staging.sh` (`make staging-up REF=...`, `staging-down`), staging on demand, tested by `staging-test.sh`. |
+| `scripts/` | PowerShell smoke tests (`smoke.ps1`, `seniority-filter-smoke.ps1`, `discovery-live.ps1`) and `agent-token.ps1`, tested by `agent-token-test.ps1`; `infra-bump.sh`, which opens a deploy pull request in a private infra repository (README, "Kubernetes"), tested by `infra-bump-test.sh`; `check-integration.sh`, `/check`'s integration step on a stack of its own; `staging.sh` (`make staging-up REF=...`, `staging-down`), staging on demand, tested by `staging-test.sh`. |
 | `deploy/base/` | Kustomize base for the API and web. The lab overlay lives in the private `infra` repo (`apps/jobpilot`). |
 | `Makefile`, `docker-compose.yml` | Local stack and dev commands (`make dev`, `make test`, `make mcp`, smoke targets). |
 
@@ -44,7 +44,7 @@ builds on `golang:1.27.5-alpine` (the golang images run only their own release).
 then `npm ci && npm run lint && npm run typecheck && npm test` in `apps/web` (the lint is ESLint
 with `apps/web/eslint.config.mjs`, and a warning fails it); `docker build` of `apps/api`, `apps/web`
 (`--build-arg NEXT_PUBLIC_API_URL=...`) and `migrations`; kustomize + kubeconform on `deploy/base`
-and `sh scripts/infra-bump-test.sh` (git and jq);
+and `sh scripts/infra-bump-test.sh` (git and jq), `pwsh -NoProfile -File scripts/agent-token-test.ps1`;
 and an integration job: fresh Postgres, `migrations/migrate.sh` (twice, and concurrently), the
 `...Postgres` Go tests, the API, both smoke scripts, and the MCP stdio end-to-end test.
 `make test` covers the Go tests and the web lint, typecheck and tests; `/check` runs the CI steps in order.

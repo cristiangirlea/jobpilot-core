@@ -49,8 +49,10 @@ function Tokens({policy}:{policy:"read"|"write"}){
     {created&&<div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
       <p className="text-sm font-semibold text-amber-900">Copy this now. It is not stored and cannot be shown again.</p>
       <div className="mt-2 flex items-center gap-2"><code className="flex-1 overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">{created.token}</code><CopyButton text={created.token}/></div>
-      <p className="muted mt-3 text-xs">Register it with Claude Code:</p>
-      <div className="mt-1 flex items-center gap-2"><code className="flex-1 overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">{`claude mcp add jobpilot -e JOBPILOT_TOKEN=${created.token} -- /path/to/jobpilot-mcp`}</code><CopyButton text={`claude mcp add jobpilot -e JOBPILOT_TOKEN=${created.token} -- /path/to/jobpilot-mcp`}/></div>
+      <p className="muted mt-3 text-xs">For your first connector in Claude Code, build the MCP server, then fill in both marked parts of this template:</p>
+      {/* It ends in a placeholder: a shell refuses the line until the path is filled in. */}
+      <code className="mt-1 block overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<mark>{"<token>"}</mark> -- <mark>{"<path to jobpilot-mcp>"}</mark></code>
+      <p className="muted mt-2 text-xs">With a <code>jobpilot</code> connector already registered, replace the token in it instead. A script needs no connector: save the token to a file and name that file in <code>JOBPILOT_TOKEN_FILE</code>.</p>
       <button className="btn-secondary mt-3 !px-3 !py-1.5 text-xs" onClick={()=>setCreated(null)}>Done</button>
     </div>}
     <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
