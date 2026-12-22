@@ -130,6 +130,8 @@ func TestEndToEnd(t *testing.T) {
 		"employment_types": []string{"full-time"}, "excluded_industries": []string{"Gambling"}, "required_skills": []string{"Go", "PostgreSQL"},
 		"included_technologies": []string{"Go"}, "excluded_technologies": []string{"PHP"}, "max_age_days": 30,
 	}, nil)
+	// The accepted job is this run's own: one stored by an earlier run keeps
+	// the date it was posted, and the filter turns it down after 30 days.
 	var rejected, accepted jobResult
 	r.call("POST", "/api/jobs", map[string]any{
 		"title": "Backend Engineer", "company": "CurrentCo LLC", "company_domain": "", "location": "Romania", "remote_type": "remote",
@@ -139,7 +141,7 @@ func TestEndToEnd(t *testing.T) {
 	r.call("POST", "/api/jobs", map[string]any{
 		"title": "Senior Backend Engineer", "company": "Fresh Systems GmbH", "company_domain": "fresh.example", "location": "Bucharest, Romania", "remote_type": "remote",
 		"salary_min": 95000, "salary_max": 110000, "currency": "EUR", "employment_type": "full-time", "industry": "Software",
-		"description": "Build reliable backend services with Go and PostgreSQL.", "apply_url": "https://example.test/apply-accepted",
+		"description": "Build reliable backend services with Go and PostgreSQL.", "apply_url": fmt.Sprintf("https://example.test/apply-accepted-%d", time.Now().UnixNano()),
 		"posted_at": time.Now().UTC().Format(time.RFC3339),
 	}, &accepted)
 	if !rejected.Match.Rejected || accepted.Match.Rejected || accepted.Match.Score < 70 {
@@ -670,11 +672,12 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("expected the seeded filter: %s", text)
 	}
 
-	// A manual import lands in the shared catalog and is evaluated.
+	// A manual import lands in the shared catalog and is evaluated. Its link is
+	// this run's own: a second report on one posting closes it for everyone.
 	out, text, isErr = call("import_job", map[string]any{
 		"title": "Staff Backend Engineer", "company": "Imported Systems BV",
 		"description": "Build reliable backend services with Go and PostgreSQL.",
-		"apply_url":   "https://example.test/apply-imported", "remote_type": "remote",
+		"apply_url":   fmt.Sprintf("https://example.test/apply-imported-%d", time.Now().UnixNano()), "remote_type": "remote",
 		"location": "Bucharest, Romania", "employment_type": "full-time",
 		"salary_min": 95000, "salary_max": 120000, "currency": "EUR",
 		"posted_at": time.Now().UTC().Format(time.RFC3339),
@@ -722,8 +725,11 @@ func TestEndToEnd(t *testing.T) {
 
 	if atsPort != "" {
 		boardTermsChooseTitles(t, call)
-		discoveryShareAndCounters(t, r, call)
-		discoveryRecognisesReposts(t, r, call)
+		// A board's name is its postings' company, so this run's own name keeps
+		// an earlier run's postings in the shared catalog from being these.
+		prefix := fmt.Sprintf("Board %d ", time.Now().UnixNano())
+		discoveryShareAndCounters(t, r, call, prefix)
+		discoveryRecognisesReposts(t, r, call, prefix)
 	}
 	remainingAppTools(t, call)
 	filterPresetsFromTheAgent(t, call, accepted.Job.ID)
@@ -1135,15 +1141,38 @@ func filterPresetsFromTheAgent(t *testing.T, call func(string, map[string]any) (
 	}
 }
 
+// boardJobs lists this run's discovered jobs. It asks for accepted and rejected
+// ones apart: a list stops at 100, and in one list the accepted postings of
+// earlier runs would push the rejected ones out.
+func boardJobs(t *testing.T, call func(string, map[string]any) (map[string]any, string, bool), prefix string) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, state := range []string{"accepted", "rejected"} {
+		out, text, isErr := call("list_jobs", map[string]any{"state": state, "limit": 100})
+		if isErr {
+			t.Fatalf("list_jobs: %s", text)
+		}
+		jobs, _ := out["jobs"].([]any)
+		for _, j := range jobs {
+			m, _ := j.(map[string]any)
+			job, _ := m["job"].(map[string]any)
+			if company, _ := job["company"].(string); strings.HasPrefix(company, prefix) {
+				found = append(found, job)
+			}
+		}
+	}
+	return found
+}
+
 // discoveryRecognisesReposts adds board fair-c, which lists one opening twice,
 // the second time under a new link. The fingerprint includes the link, so the
 // repost used to become a second job. It is one job, carrying the newer link.
 // The two boards from the previous step are all known by now, so with a
 // budget of ten they fill eight places and fair-c gives both its postings.
-func discoveryRecognisesReposts(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool)) {
+func discoveryRecognisesReposts(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool), prefix string) {
 	t.Helper()
 	r.call("PUT", "/api/discovery/settings", map[string]any{"enabled": false, "interval_minutes": 360, "auto_prepare": false, "min_score": 75, "max_jobs_per_run": 10}, nil)
-	if _, text, isErr := call("add_discovery_source", map[string]any{"provider": "greenhouse", "name": "Board fair-c", "identifier": "fair-c"}); isErr {
+	if _, text, isErr := call("add_discovery_source", map[string]any{"provider": "greenhouse", "name": prefix + "fair-c", "identifier": "fair-c"}); isErr {
 		t.Fatalf("add_discovery_source fair-c: %s", text)
 	}
 	out, text, isErr := call("run_discovery", nil)
@@ -1154,16 +1183,9 @@ func discoveryRecognisesReposts(t *testing.T, r *rest, call func(string, map[str
 	if want := "seen 10, added 1, rejected 0, known 9"; got != want {
 		t.Fatalf("a repost should be known, not added: got %s, want %s: %s", got, want, text)
 	}
-	out, text, isErr = call("list_jobs", map[string]any{"state": "all", "limit": 100})
-	if isErr {
-		t.Fatalf("list_jobs: %s", text)
-	}
 	var links []string
-	jobs, _ := out["jobs"].([]any)
-	for _, j := range jobs {
-		m, _ := j.(map[string]any)
-		job, _ := m["job"].(map[string]any)
-		if job["company"] == "Board fair-c" {
+	for _, job := range boardJobs(t, call, prefix) {
+		if job["company"] == prefix+"fair-c" {
 			link, _ := job["apply_url"].(string)
 			links = append(links, link)
 		}
@@ -1196,27 +1218,18 @@ func boardTermsChooseTitles(t *testing.T, call func(string, map[string]any) (map
 // Shared, each board gives two per run, new postings before known ones, and a
 // known posting is re-scored without counting as a new rejection. Board fair-b
 // is rejected by the filter, so every one of its new jobs is a rejection.
-func discoveryShareAndCounters(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool)) {
+func discoveryShareAndCounters(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool), prefix string) {
 	t.Helper()
 	r.call("PUT", "/api/discovery/settings", map[string]any{"enabled": false, "interval_minutes": 360, "auto_prepare": false, "min_score": 75, "max_jobs_per_run": 4}, nil)
 	for _, board := range []string{"fair-a", "fair-b"} {
-		if _, text, isErr := call("add_discovery_source", map[string]any{"provider": "greenhouse", "name": "Board " + board, "identifier": board}); isErr {
+		if _, text, isErr := call("add_discovery_source", map[string]any{"provider": "greenhouse", "name": prefix + board, "identifier": board}); isErr {
 			t.Fatalf("add_discovery_source %s: %s", board, text)
 		}
 	}
 	perBoard := func() map[string]int {
-		out, text, isErr := call("list_jobs", map[string]any{"state": "all", "limit": 100})
-		if isErr {
-			t.Fatalf("list_jobs: %s", text)
-		}
 		counts := map[string]int{}
-		jobs, _ := out["jobs"].([]any)
-		for _, j := range jobs {
-			m, _ := j.(map[string]any)
-			job, _ := m["job"].(map[string]any)
-			if company, _ := job["company"].(string); strings.HasPrefix(company, "Board ") {
-				counts[strings.TrimPrefix(company, "Board ")]++
-			}
+		for _, job := range boardJobs(t, call, prefix) {
+			counts[strings.TrimPrefix(job["company"].(string), prefix)]++
 		}
 		return counts
 	}
@@ -1463,8 +1476,9 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 	mux := http.NewServeMux()
 	// Board listings for the discovery steps, in the shape of Greenhouse's
 	// jobs?content=true: five postings per board, except fair-c's repost.
-	// Board fair-b's mention PHP, which the seeded filter excludes, so its
-	// jobs are rejected.
+	// Board fair-b's titles say "Unpaid", which the seeded filter excludes, so
+	// its jobs are rejected. They score like fair-a's: fresh ones stay ahead of
+	// an earlier run's, rejected once they are over 30 days old.
 	mux.HandleFunc("GET /v1/boards/{board}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		board := r.PathValue("board")
 		w.Header().Set("Content-Type", "application/json")
@@ -1476,14 +1490,14 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 			_, _ = w.Write([]byte(`{"jobs":[` + fmt.Sprintf(posting, 301, older, 301) + "," + fmt.Sprintf(posting, 302, newer, 302) + `]}`))
 			return
 		}
-		stack, first := "Go and PostgreSQL", 100
+		title, first := "Backend Engineer", 100
 		if board == "fair-b" {
-			stack, first = "PHP", 200
+			title, first = "Unpaid Backend Engineer", 200
 		}
 		var jobs []string
 		for i := 1; i <= 5; i++ {
-			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"Backend Engineer %s %d","updated_at":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with %s.","location":{"name":"Remote, Romania"}}`,
-				first+i, board, i, time.Now().UTC().Format(time.RFC3339), board, i, stack))
+			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"%s %s %d","updated_at":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`,
+				first+i, title, board, i, time.Now().UTC().Format(time.RFC3339), board, i))
 		}
 		_, _ = w.Write([]byte(`{"jobs":[` + strings.Join(jobs, ",") + `]}`))
 	})
