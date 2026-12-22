@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import {api,token} from "@/lib/api";
+import {api,readAnswer,token} from "@/lib/api";
 import {CVDocument,CVImportResult} from "@/lib/types";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
@@ -20,14 +20,15 @@ export default function CVPage(){
   const file=useRef<HTMLInputElement>(null);
   const me=useMe();
 
-  const load=async()=>{try{const list=await api<CVDocument[]>("/cv");setItems(list);return list}catch(e){setError((e as Error).message);return []}};
+  // null when the list could not be read, which is not an empty list.
+  const load=async()=>{try{const list=await api<CVDocument[]>("/cv");setItems(list);return list}catch(e){setError((e as Error).message);return null}};
   // /cv?open=<id> opens that document, so the outbox can link to the CV an
   // application carries.
   // The parameter is dropped once used, so a reload stays on what the user
   // picked since.
   useEffect(()=>{load().then(list=>{
     const wanted=new URLSearchParams(window.location.search).get("open");
-    if(!wanted)return;
+    if(!wanted||!list)return;
     const match=list.find(item=>item.id===wanted);
     if(match)setOpen(match);else setError("That CV no longer exists.");
     window.history.replaceState(null,"",window.location.pathname);
@@ -40,8 +41,7 @@ export default function CVPage(){
     try{
       const body=new FormData();body.append("file",chosen);
       const response=await fetch(`${API}/cv`,{method:"POST",body,headers:{Authorization:`Bearer ${token()}`}});
-      const data=await response.json().catch(()=>({error:"Unexpected server response"}));
-      if(!response.ok)throw new Error(data?.error||`Upload failed (${response.status})`);
+      const data=await readAnswer(response,"Upload failed");
       setNotice(`Read ${data.filename}. Review the parse below, then import and approve it.`);
       await load();setOpen(data);
     }catch(e){setError((e as Error).message)}finally{setBusy(false);if(file.current)file.current.value=""}
@@ -102,13 +102,14 @@ export default function CVPage(){
 function CVDetail({item,busy,onApprove,onImport,onDelete}:{item:CVDocument;busy:boolean;
   onApprove:(item:CVDocument,approved:boolean)=>void;onImport:(item:CVDocument)=>void;onDelete:(item:CVDocument)=>void}){
   const [full,setFull]=useState<CVDocument|null>(null);
+  const [error,setError]=useState("");
   // A tailored CV opens on its preview; a base CV on what was read from it.
   const [tab,setTab]=useState<"preview"|"parsed"|"text">(item.kind==="tailored"?"preview":"parsed");
   useEffect(()=>{
     // A slower answer for the document open before must not land on this one.
     let current=true;
-    setFull(null);setTab(item.kind==="tailored"?"preview":"parsed");
-    api<CVDocument>(`/cv/${item.id}`).then(doc=>{if(current)setFull(doc)}).catch(()=>{});
+    setFull(null);setError("");setTab(item.kind==="tailored"?"preview":"parsed");
+    api<CVDocument>(`/cv/${item.id}`).then(doc=>{if(current)setFull(doc)}).catch(e=>{if(current)setError((e as Error).message)});
     return ()=>{current=false};
   },[item.id,item.kind]);
   const parsed=full?.parsed;
@@ -134,7 +135,7 @@ function CVDetail({item,busy,onApprove,onImport,onDelete}:{item:CVDocument;busy:
       </div>
     </div>
 
-    {!full&&<p className="muted mt-6 text-sm">Loading…</p>}
+    {error?<div className="mt-6"><ErrorMessage message={error}/></div>:!full&&<p className="muted mt-6 text-sm">Loading…</p>}
     {!!parsed?.blockers?.length&&
       <div className="mt-5 rounded-xl bg-red-50 px-4 py-3 text-red-800">
         <p className="text-sm font-semibold">PDF findings blocking approval</p>

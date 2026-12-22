@@ -1,12 +1,20 @@
 export const API=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8080/api";
 export function token(){return typeof window!=="undefined"?localStorage.getItem("jobpilot_token"):null}
+const unreadable={error:"Unexpected server response"};
+// readAnswer is an answer's JSON, or null for one without content. An answer
+// that is not JSON is an error even with status 200: it is not from the API,
+// but from something in front of it, such as a proxy's own page.
+export async function readAnswer(response:Response,failed="Request failed"){
+  const data=response.status===204?null:await response.json().catch(()=>unreadable);
+  if(!response.ok||data===unreadable)throw Object.assign(new Error(data?.error||`${failed} (${response.status})`),{code:data?.code});
+  return data;
+}
 async function send(path:string,options:RequestInit={}){
   const headers=new Headers(options.headers);headers.set("Content-Type","application/json");const t=token();if(t)headers.set("Authorization",`Bearer ${t}`);
   const response=await fetch(`${API}${path}`,{...options,headers,cache:"no-store"});
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- outside React there is no router, and a full load drops the expired session's state
   if(response.status===401&&typeof window!=="undefined"&&!path.startsWith("/auth/")){localStorage.removeItem("jobpilot_token");window.location.href="/login";throw new Error("Session expired")}
-  const data=response.status===204?null:await response.json().catch(()=>({error:"Unexpected server response"}));
-  if(!response.ok)throw Object.assign(new Error(data?.error||`Request failed (${response.status})`),{code:data?.code});return {data,response};
+  return {data:await readAnswer(response),response};
 }
 // notRescored is true for the API's answer when a change was saved but the
 // matches could not be re-scored: its message then says all there is to say.
