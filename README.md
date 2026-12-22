@@ -266,7 +266,7 @@ Every job visible to a user is reached through that user's `job_matches` row. Pr
 | `/matches/[id]` | Detailed match breakdown |
 | `/applications` | Application pipeline |
 | `/applications/[id]` | Documents, outbound apply action, status, and history |
-| `/cv` | Upload a CV, review the parse, import it, approve it for sending |
+| `/cv` | Upload a CV, review the parse, import it, approve it for sending; `/cv?open=<id>` opens one, also when the list leaves it out |
 | `/answers` | The answer bank: review, edit and approve reusable answers |
 | `/outbox` | Composed applications, their blockers and notices, and approval |
 | `/settings` | Account and product settings |
@@ -1254,6 +1254,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `036_one_active_filter_preset.sql` | Allows one active filter preset per account: an account left with several keeps its newest (on a tie, the lowest id), and a unique index refuses a second. |
 | `037_outbox_version.sql` | Adds `application_outbox.version` (default 1), raised each time an application is prepared again, so an approval given for an older version can be refused. |
 | `038_discovery_versions.sql` | Adds `discovery_settings.version` and `discovery_sources.version` (default 1), raised by every edit, so an edit from an older version can be refused. |
+| `039_cv_notification_link.sql` | A waiting CV's notification links to that CV (`/cv?open=<id>`), the ones already open too |
 
 Core entities:
 

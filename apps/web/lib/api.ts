@@ -6,7 +6,7 @@ const unreadable={error:"Unexpected server response"};
 // but from something in front of it, such as a proxy's own page.
 export async function readAnswer(response:Response,failed="Request failed"){
   const data=response.status===204?null:await response.json().catch(()=>unreadable);
-  if(!response.ok||data===unreadable)throw Object.assign(new Error(data?.error||`${failed} (${response.status})`),{code:data?.code});
+  if(!response.ok||data===unreadable)throw Object.assign(new Error(data?.error||`${failed} (${response.status})`),{code:data?.code,status:data===unreadable?undefined:response.status});
   return data;
 }
 async function send(path:string,options:RequestInit={}){

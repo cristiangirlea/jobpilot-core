@@ -11,28 +11,48 @@ import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
 const API=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8080/api";
 
+const documentID=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export default function CVPage(){
   const [items,setItems]=useState<CVDocument[]>([]);
   const [open,setOpen]=useState<CVDocument|null>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
+  // The CV a link asked for in full, and whether the user has chosen another since.
+  const [linked,setLinked]=useState<CVDocument|null>(null);
+  const picked=useRef(false);
   const file=useRef<HTMLInputElement>(null);
   const me=useMe();
 
   // null when the list could not be read, which is not an empty list.
   const load=async()=>{try{const list=await api<CVDocument[]>("/cv");setItems(list);return list}catch(e){setError((e as Error).message);return null}};
   // /cv?open=<id> opens that document, so the outbox can link to the CV an
-  // application carries.
+  // application carries and a notification to the one that waits. The list
+  // holds the first 100 only, so one that is not in it is asked for by its id.
   // The parameter is dropped once used, so a reload stays on what the user
   // picked since.
-  useEffect(()=>{load().then(list=>{
-    const wanted=new URLSearchParams(window.location.search).get("open");
-    if(!wanted||!list)return;
-    const match=list.find(item=>item.id===wanted);
-    if(match)setOpen(match);else setError("That CV no longer exists.");
-    window.history.replaceState(null,"",window.location.pathname);
-  })},[]);
+  useEffect(()=>{
+    const link=window.location.href,wanted=new URLSearchParams(window.location.search).get("open");
+    // The user may leave, or follow another link, while this one is asked for.
+    let current=true;
+    const left=()=>!current||window.location.href!==link;
+    load().then(async list=>{
+      if(!wanted||!list||left())return;
+      const listed=list.find(item=>item.id===wanted);
+      let found=listed,problem="That CV no longer exists.",answered=true;
+      if(!listed&&documentID.test(wanted))try{found=await api<CVDocument>(`/cv/${wanted}`)}
+      catch(e){if((e as {status?:number}).status!==404){problem=(e as Error).message;answered=false}}
+      if(left())return;
+      if(answered)window.history.replaceState(null,"",window.location.pathname);
+      if(picked.current)return;
+      if(!found)return setError(problem);
+      if(!listed)setLinked(found);
+      setOpen(found);
+    });
+    return ()=>{current=false};
+  },[]);
+  const pick=(item:CVDocument)=>{picked.current=true;setLinked(null);setOpen(item)};
 
   // Upload goes through fetch directly: the shared client sends JSON, and this
   // is multipart.
@@ -43,7 +63,7 @@ export default function CVPage(){
       const response=await fetch(`${API}/cv`,{method:"POST",body,headers:{Authorization:`Bearer ${token()}`}});
       const data=await readAnswer(response,"Upload failed");
       setNotice(`Read ${data.filename}. Review the parse below, then import and approve it.`);
-      await load();setOpen(data);
+      await load();pick(data);
     }catch(e){setError((e as Error).message)}finally{setBusy(false);if(file.current)file.current.value=""}
   };
 
@@ -83,7 +103,7 @@ export default function CVPage(){
       : <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
           <div className="space-y-2">
             {items.map(item=>
-              <button key={item.id} onClick={()=>setOpen(item)}
+              <button key={item.id} onClick={()=>pick(item)}
                 className={`card w-full text-left !py-3 ${open?.id===item.id?"ring-2 ring-moss":""}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -94,12 +114,12 @@ export default function CVPage(){
                 </div>
               </button>)}
           </div>
-          {open&&<CVDetail item={open} busy={busy} onApprove={approve} onImport={importToProfile} onDelete={remove}/>}
+          {open&&<CVDetail item={open} known={linked} busy={busy} onApprove={approve} onImport={importToProfile} onDelete={remove}/>}
         </div>}
   </Shell>;
 }
 
-function CVDetail({item,busy,onApprove,onImport,onDelete}:{item:CVDocument;busy:boolean;
+function CVDetail({item,known=null,busy,onApprove,onImport,onDelete}:{item:CVDocument;known?:CVDocument|null;busy:boolean;
   onApprove:(item:CVDocument,approved:boolean)=>void;onImport:(item:CVDocument)=>void;onDelete:(item:CVDocument)=>void}){
   const [full,setFull]=useState<CVDocument|null>(null);
   const [error,setError]=useState("");
@@ -108,10 +128,11 @@ function CVDetail({item,busy,onApprove,onImport,onDelete}:{item:CVDocument;busy:
   useEffect(()=>{
     // A slower answer for the document open before must not land on this one.
     let current=true;
-    setFull(null);setError("");setTab(item.kind==="tailored"?"preview":"parsed");
+    setFull(known);setError("");setTab(item.kind==="tailored"?"preview":"parsed");
+    if(known)return;
     api<CVDocument>(`/cv/${item.id}`).then(doc=>{if(current)setFull(doc)}).catch(e=>{if(current)setError((e as Error).message)});
     return ()=>{current=false};
-  },[item.id,item.kind]);
+  },[item.id,item.kind,known]);
   const parsed=full?.parsed;
   const tailored=parsed?.tailored;
   // A tailored CV made before previews existed has only its text to show.
