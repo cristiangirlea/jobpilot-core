@@ -154,6 +154,49 @@ func TestSMTPSendsOverSTARTTLSWithAuth(t *testing.T) {
 	}
 }
 
+// Cancelling ends an exchange with a relay that has stopped answering.
+func TestSMTPSendStopsWhenCancelled(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	greeted, sendReturned := make(chan string, 1), make(chan struct{})
+	defer close(sendReturned)
+	go func() {
+		defer cancel()
+		conn, err := ln.Accept()
+		if err != nil {
+			greeted <- err.Error()
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("220 relay ready\r\n"))
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		greeted <- line
+		cancel()
+		<-sendReturned // the EHLO is never answered
+	}()
+	s := &SMTP{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "jobs@example.test"}
+	begun := time.Now()
+	if err := s.Send(ctx, Message{To: "ana.testova@example.test"}); err == nil {
+		t.Fatal("a cancelled message counted as sent")
+	}
+	if took := time.Since(begun); took > 5*time.Second {
+		t.Fatalf("Send went on for %s after it was cancelled", took)
+	}
+	select {
+	case line := <-greeted:
+		if !strings.HasPrefix(line, "EHLO") {
+			t.Fatalf("Send stopped at %q, before the exchange that was to be cancelled", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send never reached the relay")
+	}
+}
+
 // A relay that offers no STARTTLS gets nothing: no credentials, no message.
 func TestSMTPRefusesARelayWithoutTLS(t *testing.T) {
 	cert, _ := testCert(t)

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -22,15 +23,15 @@ const (
 	needsVerifiedEmail = "Verify your email address first: open the link we sent you, or send a new one from Settings."
 	linkInvalid        = "This link is invalid, already used or expired. Ask for a new one."
 	resetRequested     = "If an account uses that email, a link to reset its password is on its way."
+	emailBusy          = "This server cannot send your email right now. Try again later; a link sent earlier works until it expires."
 	passwordTooShort   = "Choose a password of at least 8 characters."
 	passwordTooLong    = "Choose a password of at most 72 bytes."
 )
 
-// Email work (looking an address up, minting its link, sending) runs on
+// Email work (looking an address up, minting its link, sending) runs on up to
 // mailWorkers goroutines fed by a queue of mailQueue jobs, so a slow relay
 // or a burst of requests cannot pile up connections or goroutines. A job that
-// finds the queue full is dropped and logged; the request it came from has
-// already been answered the same way either way.
+// finds the queue full is dropped and logged.
 const (
 	mailWorkers = 4
 	mailQueue   = 64
@@ -40,23 +41,76 @@ type mailJob func(ctx context.Context)
 
 func (s *Server) startMail() {
 	s.mailJobs = make(chan mailJob, mailQueue)
-	for range mailWorkers {
-		go func() {
-			for job := range s.mailJobs {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				job(ctx)
-				cancel()
-			}
-		}()
-	}
+	s.mailCtx, s.cancelMail = context.WithCancel(context.Background())
 }
 
-func (s *Server) enqueue(job mailJob) {
+// enqueue reports whether the job was taken. A worker starts with the work and
+// ends when the queue is empty, so an unused Server leaves none behind.
+func (s *Server) enqueue(job mailJob) bool {
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	if s.mailStopped {
+		slog.Error("the server is stopping; dropped one email")
+		return false
+	}
 	select {
 	case s.mailJobs <- job:
 	default:
 		slog.Error("email queue is full; dropped one")
+		return false
 	}
+	if s.mailBusy < mailWorkers {
+		s.mailBusy++
+		s.mailDone.Add(1)
+		go s.workMail()
+	}
+	return true
+}
+
+func (s *Server) workMail() {
+	defer s.mailDone.Done()
+	for job := s.nextMail(); job != nil; job = s.nextMail() {
+		ctx, cancel := context.WithTimeout(s.mailCtx, time.Minute)
+		job(ctx)
+		cancel()
+	}
+}
+
+// nextMail is nil when the worker is to end: the queue is empty or cut off.
+func (s *Server) nextMail() mailJob {
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	if s.mailCtx.Err() == nil {
+		select {
+		case job := <-s.mailJobs:
+			return job
+		default:
+		}
+	}
+	s.mailBusy--
+	return nil
+}
+
+// StopMail takes no more email work and waits for what is queued. When ctx
+// ends first it cancels the emails being sent and drops the rest.
+func (s *Server) StopMail(ctx context.Context) error {
+	s.mailMu.Lock()
+	s.mailStopped = true
+	s.mailMu.Unlock()
+	done := make(chan struct{})
+	go func() { s.mailDone.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	if s.mailBusy == 0 {
+		return nil
+	}
+	s.cancelMail()
+	return fmt.Errorf("stopped sending email with %d still queued: %w", len(s.mailJobs), ctx.Err())
 }
 
 func (s *Server) mail() mailer.Sender {
@@ -69,11 +123,6 @@ func (s *Server) mail() mailer.Sender {
 // verificationRequired is true when emails can actually be sent: without a
 // sender nobody could verify, so nothing is held back.
 func (s *Server) verificationRequired() bool { return s.mail().Enabled() }
-
-// deliver queues m, so a slow relay does not hold the request up.
-func (s *Server) deliver(m mailer.Message) {
-	s.enqueue(func(ctx context.Context) { s.send(ctx, m) })
-}
 
 // send is the last step of every email job. Failures are logged with the
 // recipient and subject only, never the body with its link.
@@ -89,25 +138,21 @@ func (s *Server) link(page, token string) string {
 	return strings.TrimRight(s.FrontendURL, "/") + page + "#token=" + token
 }
 
-// sendVerification emails u a link to verify their address, when email is
-// on. The token is created before deliver, so a failure to store it is the
-// caller's to report.
-func (s *Server) sendVerification(ctx context.Context, u models.User) error {
-	if !s.verificationRequired() || u.EmailVerified {
-		return nil
-	}
+// sendVerification runs as a mail job. The link is minted here, since a new one
+// retires the earlier: a request whose job was not taken leaves that one working.
+func (s *Server) sendVerification(ctx context.Context, u models.User) {
 	token, err := s.Store.CreateEmailToken(ctx, u.ID, store.PurposeVerify, verifyLinkTTL)
 	if err != nil {
-		return err
+		slog.Error("creating a verification link failed", "error", err)
+		return
 	}
-	s.deliver(mailer.Message{
+	s.send(ctx, mailer.Message{
 		To:      u.Email,
 		Subject: "Verify your email for JobPilot",
 		Body: "Open this link to verify the email address of your JobPilot account:\n\n" +
 			s.link("/verify-email", token) + "\n\n" +
 			"It works once and expires in 24 hours. If you did not create an account, ignore this email.\n",
 	})
-	return nil
 }
 
 // requireVerified refuses accounts whose address is not verified yet, while
@@ -150,8 +195,8 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "Your email address is already verified.")
 		return
 	}
-	if err := s.sendVerification(r.Context(), u); err != nil {
-		internal(w, err)
+	if !s.enqueue(func(ctx context.Context) { s.sendVerification(ctx, u) }) {
+		problem(w, 503, emailBusy)
 		return
 	}
 	write(w, 202, map[string]string{"status": "sent"})

@@ -148,17 +148,14 @@ func main() {
 		slog.Info("sending approved applications through employers' forms", "delay", cfg.OutboxSendDelay)
 	}
 	srv := &http.Server{Addr: cfg.Addr, Handler: api.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: cfg.LLM.RequestBudget(), IdleTimeout: 60 * time.Second}
-	// ListenAndServe returns as soon as Shutdown starts; main waits on drained so requests in flight
-	// get up to 10 seconds to finish (well inside Kubernetes' 30-second grace period).
+	// ListenAndServe returns as soon as Shutdown starts; main waits on drained so requests in flight,
+	// and then the emails they queued, get up to 10 seconds each to finish (well inside the 30-second
+	// grace period of Kubernetes and docker-compose.yml).
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			slog.Error("shutdown did not finish draining", "error", err)
-		}
+		drain(10*time.Second, srv.Shutdown, api.StopMail)
 	}()
 	slog.Info("JobPilot API listening", "addr", cfg.Addr, "registration", cfg.Registration, "admins", len(cfg.AdminEmails), "email", mails.Enabled())
 	if err = srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -166,6 +163,18 @@ func main() {
 		os.Exit(1)
 	}
 	<-drained
+}
+
+// drain runs the steps in order, each with a time limit of its own, so a slow
+// request does not cost the queued emails theirs.
+func drain(limit time.Duration, steps ...func(context.Context) error) {
+	for _, step := range steps {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		if err := step(ctx); err != nil {
+			slog.Error("shutdown did not finish draining", "error", err)
+		}
+		cancel()
+	}
 }
 
 // mailSender is the SMTP relay the configuration names, or a sender that only
