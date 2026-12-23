@@ -178,7 +178,8 @@ var ErrUnsafeSignUp = errors.New("unsafe sign-up configuration")
 // address no account has yet goes to whoever registers it first: refused
 // while anyone may sign up, a warning while an invite is needed. Open sign-up
 // without ADMIN_EMAILS, where every account has full access, also warns.
-// Accounts are never deleted and their email never changes, so what holds at
+// An account's email never changes, and an admin's account cannot be deleted
+// while its address could be signed up with unverified, so what holds at
 // startup holds for the whole run.
 func (s *Server) CheckAdmins(ctx context.Context) (warning string, err error) {
 	mode := s.registrationMode()

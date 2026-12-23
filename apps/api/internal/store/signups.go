@@ -17,11 +17,39 @@ func (s *Store) EmailTaken(ctx context.Context, email string) (bool, error) {
 	return taken, err
 }
 
-// CreatePendingSignUp stores a sign-up that waits for its emailed link and
-// returns the link's token. Only digests of the token and of the invite are
-// stored, and no password: the link's opener chooses it. Expired sign-ups are
-// deleted on the way.
-func (s *Store) CreatePendingSignUp(ctx context.Context, email, invite string, ttl time.Duration) (string, error) {
+// emailLockSQL makes a sign-up for an address and the deletion of its account
+// take turns: no foreign key ties a pending sign-up to the account.
+const emailLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('email:' || lower($1::text), 0))`
+
+// RequestSignUp stores a sign-up that waits for its emailed link and returns
+// the link's token, or ErrEmailTaken when an account uses the email.
+func (s *Store) RequestSignUp(ctx context.Context, email, invite string, ttl time.Duration) (string, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = tx.Exec(ctx, emailLockSQL, email); err != nil {
+		return "", err
+	}
+	var taken bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email=lower($1))`, email).Scan(&taken); err != nil {
+		return "", err
+	}
+	if taken {
+		return "", ErrEmailTaken
+	}
+	token, err := insertPendingSignUp(ctx, tx, email, invite, ttl)
+	if err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
+}
+
+// insertPendingSignUp stores only digests of the token and of the invite, and
+// no password: the link's opener chooses it. Expired sign-ups are deleted on
+// the way.
+func insertPendingSignUp(ctx context.Context, tx pgx.Tx, email, invite string, ttl time.Duration) (string, error) {
 	token, err := newLinkToken()
 	if err != nil {
 		return "", err
@@ -31,10 +59,10 @@ func (s *Store) CreatePendingSignUp(ctx context.Context, email, invite string, t
 		h := hashInvite(invite)
 		inviteHash = &h
 	}
-	if _, err := s.DB.Exec(ctx, `DELETE FROM pending_signups WHERE expires_at<now()`); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM pending_signups WHERE expires_at<now()`); err != nil {
 		return "", err
 	}
-	_, err = s.DB.Exec(ctx, `INSERT INTO pending_signups(email,invite_hash,token_hash,expires_at) VALUES(lower($1),$2,$3,$4)`,
+	_, err = tx.Exec(ctx, `INSERT INTO pending_signups(email,invite_hash,token_hash,expires_at) VALUES(lower($1),$2,$3,$4)`,
 		email, inviteHash, hashEmailToken(token), time.Now().Add(ttl))
 	return token, err
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -460,4 +461,34 @@ func mustLoadLLM(t *testing.T) LLMConfig {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// What the operator has not said has no default, so nothing is claimed in its name.
+func TestLoadPrivacy(t *testing.T) {
+	names := []string{"PRIVACY_OPERATOR", "PRIVACY_CONTACT", "PRIVACY_RETENTION", "PRIVACY_BACKUPS", "PRIVACY_MINIMUM_AGE", "PRIVACY_RECIPIENTS"}
+	for _, name := range names {
+		t.Setenv(name, "")
+	}
+	load := func() PrivacyConfig {
+		t.Helper()
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Privacy
+	}
+	if got := load(); !reflect.DeepEqual(got, PrivacyConfig{Recipients: []string{}}) {
+		t.Errorf("unset values = %+v", got)
+	}
+	for _, name := range names {
+		t.Setenv(name, "  "+name+" value ")
+	}
+	t.Setenv("PRIVACY_RECIPIENTS", " Example Hosting, Ltd ; ;Example Tunnel;")
+	want := PrivacyConfig{
+		Operator: "PRIVACY_OPERATOR value", Contact: "PRIVACY_CONTACT value", Retention: "PRIVACY_RETENTION value",
+		Backups: "PRIVACY_BACKUPS value", MinimumAge: "PRIVACY_MINIMUM_AGE value", Recipients: []string{"Example Hosting, Ltd", "Example Tunnel"},
+	}
+	if got := load(); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
 }

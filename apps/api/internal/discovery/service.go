@@ -261,6 +261,10 @@ func (s *Service) RunUser(ctx context.Context, userID string) (models.DiscoveryR
 			}
 		}
 		evaluation, err := s.saveRunMatch(ctx, userID, job, duplicate)
+		if store.IsJobGone(err) {
+			// The account that pasted it in was deleted since the lookup; the next run stores the posting again.
+			continue
+		}
 		if err != nil {
 			return s.finish(ctx, userID, run, err)
 		}

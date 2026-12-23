@@ -10,7 +10,7 @@ const answer=(status,body)=>({ok:status<400,status,headers:{get:()=>null},json:a
 // Runs a page with its real components and API client on a small hook runtime,
 // over a fake fetch, until its effects have settled. strict runs each new effect,
 // its cleanup and the effect again, as React does on the development server.
-function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true,strict=false}={}){
+function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true,strict=false,globals:more={},createElement}={}){
   const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
   const hook=make=>{const c=stack.at(-1),k=`${c.key}#${c.n++}`;if(!slots.has(k))slots.set(k,make());return [slots.get(k),k]};
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
@@ -23,10 +23,10 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>tru
   const kept={jobpilot_token:"session"},element=(type,props,key)=>({type,props,key});
   let timer=0;
   const listening={addEventListener:(type,run)=>listeners.add({type,run}),removeEventListener:(type,run)=>listeners.forEach(l=>l.type===type&&l.run===run&&listeners.delete(l))};
-  const page={hidden:false,...listening};
-  const globals={confirm,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,...listening,dispatchEvent:event=>fire(event.type)},
+  const page={hidden:false,createElement,...listening};
+  const globals={...more,confirm,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,...listening,dispatchEvent:event=>fire(event.type)},
     localStorage:{getItem:k=>kept[k]??null,setItem:(k,v)=>{kept[k]=v},removeItem:k=>{delete kept[k]}},setTimeout:(run,after)=>{timers.set(++timer,{run,after});return timer},clearTimeout:id=>timers.delete(id),document:page,
-    fetch:async(url,options={})=>{const request=`${options.method||"GET"} ${url.replace(/^.*\/api/,"")}`;sent.push(request);return respond(request)}};
+    fetch:async(url,options={})=>{const request=`${options.method||"GET"} ${url.replace(/^.*\/api/,"")}`;sent.push(request);return respond(request,options.body)}};
   const fire=type=>[...listeners].forEach(l=>l.type===type&&l.run());
   const router={push:to=>moved.push(to),replace:to=>moved.push(to)};
   function load(source){

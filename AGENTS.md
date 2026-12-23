@@ -51,7 +51,8 @@ and an integration job: fresh Postgres, `migrations/migrate.sh` (twice, and conc
 `make test` covers the Go tests and the web lint, typecheck and tests; `/check` runs the CI steps in order.
 
 - Tests whose subject is SQL are named `...Postgres` and skip unless `JOBPILOT_TEST_DATABASE_URL`
-  names a migrated database. A new SQL query gets one.
+  names a migrated database. A new SQL query gets one. A test of everything stored for an account
+  gets a database of its own (`internal/db/dbtest`): packages run at once on the shared one.
 - The MCP end-to-end test needs `-api <origin>` (or `JOBPILOT_E2E_API_URL`); its employer-form
   section also needs `JOBPILOT_E2E_ATS_PORT` with the API's `ATS_GREENHOUSE_URL`, `ATS_ASHBY_URL`
   and `ATS_RECRUITEE_URL` pointing at it.

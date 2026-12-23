@@ -13,7 +13,7 @@ export async function readAnswer(response:Response,failed="Request failed"){
 // The client calls it for every request but a read.
 export const CHANGED="jobpilot:changed";
 export function changed(){if(typeof window!=="undefined")window.dispatchEvent(new Event(CHANGED))}
-async function send(path:string,options:RequestInit={}){
+async function request(path:string,options:RequestInit={}){
   const headers=new Headers(options.headers);headers.set("Content-Type","application/json");const t=token();if(t)headers.set("Authorization",`Bearer ${t}`);
   const response=await fetch(`${API}${path}`,{...options,headers,cache:"no-store"});
   if(response.status===401&&typeof window!=="undefined"&&!path.startsWith("/auth/")){
@@ -25,6 +25,10 @@ async function send(path:string,options:RequestInit={}){
     }
     throw new Error("Session expired");
   }
+  return response;
+}
+async function send(path:string,options:RequestInit={}){
+  const response=await request(path,options);
   const data=await readAnswer(response);
   if((options.method||"GET")!=="GET")changed();
   return {data,response};
@@ -33,6 +37,13 @@ async function send(path:string,options:RequestInit={}){
 // matches could not be re-scored: its message then says all there is to say.
 export const notRescored=(e:unknown)=>e instanceof Error&&(e as Error&{code?:string}).code==="not_rescored";
 export async function api<T>(path:string,options:RequestInit={}):Promise<T>{return (await send(path,options)).data as T}
+// apiFile reads a JSON answer as a file to save. A connection that ends early
+// fails the reading, so half a file is an error and never saved.
+export async function apiFile(path:string):Promise<Blob>{
+  const response=await request(path);
+  if(!response.ok||!(response.headers.get("Content-Type")||"").startsWith("application/json")){await readAnswer(response,"Download failed");throw new Error(unreadable.error)}
+  return response.blob().catch(()=>{throw new Error("The download was cut off, so nothing was saved. Try again.")});
+}
 // apiPage reads one page of a list and the count the API reports for the
 // whole list in X-Total-Count; without the header, the page is the list.
 export async function apiPage<T>(path:string):Promise<{items:T[];total:number}>{

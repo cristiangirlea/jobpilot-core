@@ -245,6 +245,11 @@ import (
 //	   as text is refused (409) as at 36. The current employer's name is
 //	   always one option, so neither rule touches it.
 //
+// Additions at contract 43: GET /api/privacy (no sign-in) says who runs the
+// server, what it stores and who receives it; GET /api/account/export and
+// DELETE /api/account (a browser session only) download everything stored for
+// the account and delete it, the latter once the body repeats its email (422).
+//
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
 // /api/answers names the job (id, slug, title, company) a job-only answer is
@@ -338,8 +343,17 @@ type Server struct {
 	// Mailer sends verification and reset emails; nil sends nothing, and
 	// then no account has to verify its address.
 	Mailer mailer.Sender
+	// Privacy is what the operator says about itself on the privacy page.
+	Privacy config.PrivacyConfig
+	// AIRecipients is who the AI client sends text to, for the same page.
+	AIRecipients []llm.Recipient
 
 	limits *authLimits
+	// exporting holds the accounts with a download of their data running.
+	exportMu  sync.Mutex
+	exporting map[string]bool
+	// exportData replaces the store's export in tests.
+	exportData func(ctx context.Context, userID string, w io.Writer) error
 
 	mailJobs   chan mailJob
 	mailCtx    context.Context
@@ -366,6 +380,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]any{"status": "ok", "contract": Contract, "sending": s.Sender != nil})
 	})
+	m.HandleFunc("GET /api/privacy", s.privacy)
 	m.HandleFunc("POST /api/auth/register", s.register)
 	m.HandleFunc("POST /api/auth/login", s.login)
 	m.HandleFunc("GET /api/auth/registration", s.registration)
@@ -418,6 +433,13 @@ func (s *Server) Handler() http.Handler {
 	admin := func(h http.HandlerFunc) http.Handler {
 		return auth.Middleware(s.Secret, accounts, auth.RequireSession("Use the web app to manage invites.", s.requireAdmin(h)))
 	}
+	// account: browser logins only, so a leaked agent token can neither take
+	// everything the account holds nor delete it.
+	account := func(h http.HandlerFunc) http.Handler {
+		return auth.Middleware(s.Secret, accounts, auth.RequireSession(AccountNeedsSession, h))
+	}
+	m.Handle("GET /api/account/export", account(s.exportAccount))
+	m.Handle("DELETE /api/account", account(s.deleteAccount))
 	m.Handle("POST /api/account/verification", w(s.resendVerification))
 	m.Handle("GET /api/ai/status", ap(s.aiStatus))
 	m.Handle("GET /api/me", p(s.me))
@@ -1135,27 +1157,33 @@ func (s *Server) scoreImport(ctx context.Context, uid string, x models.JobInput)
 		fid = filter.ID
 	}
 	fingerprint := discovery.Fingerprint(x)
-	job, err := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
-	found := err == nil
-	if errors.Is(err, pgx.ErrNoRows) {
-		job, err = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
-	}
-	if err != nil {
-		return "", err
-	}
-	item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
-	if found && s.comparesExtractions() {
-		answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
+	save := func() (string, error) {
+		job, err := s.Store.CatalogJobByFingerprint(ctx, fingerprint)
+		found := err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			job, err = s.Store.CreateDiscoveredJob(ctx, uid, "", "", "", "", fingerprint, x)
+		}
 		if err != nil {
 			return "", err
 		}
-		item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
-		item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
+		item := store.JobEvaluation{JobID: job.ID, Evaluation: evaluation}
+		if found && s.comparesExtractions() {
+			answers, err := s.Discovery.CurrentExtractions(ctx, job.ID)
+			if err != nil {
+				return "", err
+			}
+			item.Shadow = matching.Shadow(p, black, filter, x, evaluation, answers[job.ID], now)
+			item.Evaluation = matching.Visible(evaluation, item.Shadow, s.ExtractionScoring == "on")
+		}
+		_, err = s.Store.SaveJobEvaluation(ctx, uid, fid, item)
+		return job.ID, err
 	}
-	if _, err := s.Store.SaveJobEvaluation(ctx, uid, fid, item); err != nil {
-		return "", err
+	jobID, err := save()
+	// Since the lookup, the account that pasted it in first was deleted, and the job with it, or someone else pasted it.
+	for retries := 0; retries < 3 && (store.IsJobGone(err) || store.IsJobStored(err)); retries++ {
+		jobID, err = save()
 	}
-	return job.ID, nil
+	return jobID, err
 }
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	s.respondJobs(w, r, "")

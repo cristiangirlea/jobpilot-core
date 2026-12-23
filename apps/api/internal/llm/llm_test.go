@@ -39,7 +39,7 @@ func (m memoryCache) LookupCompletion(_ context.Context, key string) (string, bo
 	v, ok := m[key]
 	return v, ok, nil
 }
-func (m memoryCache) StoreCompletion(_ context.Context, key, _, _, _, response string) error {
+func (m memoryCache) StoreCompletion(_ context.Context, key, _, _, _, _, response string) error {
 	m[key] = response
 	return nil
 }
@@ -83,8 +83,58 @@ func TestCacheHitSkipsProvider(t *testing.T) {
 
 func TestCacheKeyChangesWithModel(t *testing.T) {
 	request := Request{Task: "t", Prompt: "p"}
-	if CacheKey("cli", "opus", request) == CacheKey("cli", "haiku", request) {
+	if CacheKey("", "cli", "opus", request) == CacheKey("", "cli", "haiku", request) {
 		t.Fatal("a model switch must not reuse another model's cached answer")
+	}
+}
+
+// ownedCache records the account each answer is stored for.
+type ownedCache struct {
+	memoryCache
+	owners map[string]string
+}
+
+func (c ownedCache) StoreCompletion(ctx context.Context, key, user, task, provider, model, response string) error {
+	c.owners[key] = user
+	return c.memoryCache.StoreCompletion(ctx, key, user, task, provider, model, response)
+}
+
+// Two accounts that send the same request, or fall back on the backup for it,
+// each get and store an answer of their own.
+func TestAccountsShareNoCachedAnswer(t *testing.T) {
+	ctx := context.Background()
+	req := Request{Task: "t", System: "s", Prompt: "same prompt"}
+	for _, failing := range []bool{false, true} {
+		primary, backup := &stubProvider{reply: "for a"}, &stubBackup{stubProvider{reply: "for a"}}
+		if failing {
+			primary.err = errors.New("primary failed")
+		}
+		answering := primary
+		if failing {
+			answering = &backup.stubProvider
+		}
+		cache := ownedCache{memoryCache{}, map[string]string{}}
+		client := New(primary, cache, 0, time.Hour).WithBackup(backup)
+		for _, account := range []string{"a", "b", ""} {
+			answering.reply = "for " + account
+			if got, err := client.ForUser(account).Complete(ctx, req); err != nil || got.Cached || got.Text != strings.TrimSpace(answering.reply) {
+				t.Fatalf("account %q, backup %v: got %+v (%v), want an answer of its own", account, failing, got, err)
+			}
+		}
+		answering.reply = "called again"
+		for _, account := range []string{"a", "b", ""} {
+			if got, err := client.ForUser(account).Complete(ctx, req); err != nil || !got.Cached || got.Text != strings.TrimSpace("for "+account) {
+				t.Fatalf("account %q, backup %v: got %+v (%v), want its own cached answer", account, failing, got, err)
+			}
+		}
+		for key, owner := range cache.owners {
+			if want := strings.TrimSpace("for " + owner); cache.memoryCache[key] != want {
+				t.Errorf("the answer %q is stored for account %q", cache.memoryCache[key], owner)
+			}
+		}
+		if len(cache.owners) != 3 {
+			t.Errorf("want one stored answer an account, got %v", cache.owners)
+		}
 	}
 }
 
@@ -92,7 +142,7 @@ func TestExpiredModelDeadlineSkipsCacheAndProviders(t *testing.T) {
 	req := Request{Prompt: "cached"}
 	primary := &stubProvider{reply: "fresh"}
 	backup := &stubBackup{}
-	cache := memoryCache{CacheKey(primary.Name(), primary.Model(), req): "cached answer"}
+	cache := memoryCache{CacheKey("", primary.Name(), primary.Model(), req): "cached answer"}
 	client := New(primary, cache, 1, time.Hour).WithBackup(backup)
 	expired := WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	if _, err := client.Complete(expired, req); err != ErrNoTime || primary.calls != 0 || backup.calls != 0 {
@@ -152,7 +202,7 @@ func TestBackupCacheAndBudgetAfterPrimaryFailure(t *testing.T) {
 			t.Fatalf("completion %d: %+v, %v; calls primary=%d backup=%d", i+1, got, err, primary.calls, backup.calls)
 		}
 	}
-	if len(cache) != 1 || cache[CacheKey("backup:ollama", "backup-model", req)] != want.Text {
+	if len(cache) != 1 || cache[CacheKey("", "backup:ollama", "backup-model", req)] != want.Text {
 		t.Fatalf("backup answer cached under the wrong key: %v", cache)
 	}
 	if _, err := client.Complete(ctx, req); err != ErrBudget || primary.calls != 2 || backup.calls != 1 {
@@ -360,7 +410,7 @@ func TestServerRefusalKeepsTheAccountsShare(t *testing.T) {
 func TestAccountShareWithCacheAndBackup(t *testing.T) {
 	ctx := context.Background()
 	primary := &stubProvider{reply: "fresh"}
-	cache := memoryCache{CacheKey("stub", "stub-1", Request{Prompt: "cached"}): "from cache"}
+	cache := memoryCache{CacheKey("a", "stub", "stub-1", Request{Prompt: "cached"}): "from cache"}
 	client := New(primary, cache, 10, time.Hour).WithUserLimit(1)
 	a := client.ForUser("a")
 	if got, err := a.Complete(ctx, Request{Prompt: "cached"}); err != nil || !got.Cached {

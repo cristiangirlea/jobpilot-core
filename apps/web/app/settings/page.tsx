@@ -1,4 +1,4 @@
-"use client";import {useEffect,useRef,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api,token} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
+"use client";import {useEffect,useRef,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api,token} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import {YourData} from "@/components/YourData";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
 
 function when(value?:string){return value?new Date(value).toLocaleDateString():"—"}
 
@@ -190,6 +190,7 @@ export default function Settings(){
   // Members (#128) see their own sections only; the cards about how this
   // server is set up are for its admins, and agent tokens follow
   // USER_AGENT_TOKENS.
+  const [session]=useState(()=>token());
   const me=useMe(),admin=me?.admin===true;
   return <Shell>
     <Header eyebrow="Workspace" title="Settings" description="JobPilot Core is configured through local environment variables."/>
@@ -201,6 +202,7 @@ export default function Settings(){
       <GoogleLink/>
       {me&&<Tokens policy={me.agent_tokens}/>}
       <Invites admin={me&&me.admin}/>
+      <YourData me={me} session={session}/>
       <section className="card md:col-span-2"><h2 className="font-semibold">Session</h2><p className="muted mt-2 mb-4">Signing out removes the local access token from this browser.</p><button className="btn-secondary" onClick={()=>{localStorage.removeItem('jobpilot_token');r.push('/login')}}>Sign out</button></section>
     </div>
   </Shell>;

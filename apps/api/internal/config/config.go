@@ -55,6 +55,21 @@ type Config struct {
 	// goes, so the user can still withdraw it.
 	OutboxSending   bool
 	OutboxSendDelay time.Duration
+	Privacy         PrivacyConfig
+}
+
+// PrivacyConfig is what only the operator can say on the privacy page, shown
+// as given. None has a default: a page that made one up would be a false promise.
+type PrivacyConfig struct {
+	Operator string
+	Contact  string
+	// Retention is how long data is kept, and Backups how long deleted data
+	// stays in the backups.
+	Retention  string
+	Backups    string
+	MinimumAge string
+	// Recipients are those the server cannot know of, such as its hosting.
+	Recipients []string
 }
 
 // MailConfig is read from SMTP_HOST, SMTP_PORT (587 by default),
@@ -196,7 +211,26 @@ func Load() (Config, error) {
 		},
 		OutboxSending:   env("OUTBOX_SENDER_ENABLED", "false") == "true",
 		OutboxSendDelay: time.Duration(delay) * time.Second,
+		Privacy: PrivacyConfig{
+			Operator:   strings.TrimSpace(os.Getenv("PRIVACY_OPERATOR")),
+			Contact:    strings.TrimSpace(os.Getenv("PRIVACY_CONTACT")),
+			Retention:  strings.TrimSpace(os.Getenv("PRIVACY_RETENTION")),
+			Backups:    strings.TrimSpace(os.Getenv("PRIVACY_BACKUPS")),
+			MinimumAge: strings.TrimSpace(os.Getenv("PRIVACY_MINIMUM_AGE")),
+			Recipients: list(os.Getenv("PRIVACY_RECIPIENTS"), ";"),
+		},
 	}, nil
+}
+
+// list splits a value on sep and drops what is empty.
+func list(value, sep string) []string {
+	out := []string{}
+	for _, x := range strings.Split(value, sep) {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func loadLLM() (LLMConfig, error) {

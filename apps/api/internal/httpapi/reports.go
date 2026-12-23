@@ -64,11 +64,15 @@ func (s *Server) reportJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	closed := false
 	if reporters >= store.ReportsToClose {
-		if err = s.Store.CloseJob(ctx, job.Job.ID, discovery.ReasonReported); err != nil {
+		// Counted again: the link check above takes time, and the other reporter may be gone.
+		if closed, err = s.Store.CloseReported(ctx, job.Job.ID); err != nil {
 			internal(w, err)
 			return
 		}
+	}
+	if closed {
 		write(w, 200, jobReport{Closed: true, Reason: discovery.ReasonReported, Message: "Someone else reported it too, so the posting has closed for everyone."})
 		return
 	}

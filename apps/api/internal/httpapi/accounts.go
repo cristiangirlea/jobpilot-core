@@ -196,12 +196,8 @@ func signUpRefused(w http.ResponseWriter, err error) bool {
 // address gets the link that creates its account, a taken one a notice that
 // changes nothing.
 func (s *Server) sendSignUp(ctx context.Context, email, invite string) {
-	taken, err := s.Store.EmailTaken(ctx, email)
-	if err != nil {
-		slog.Error("checking a sign-up's email failed", "error", err)
-		return
-	}
-	if taken {
+	token, err := s.Store.RequestSignUp(ctx, email, invite, verifyLinkTTL)
+	if errors.Is(err, store.ErrEmailTaken) {
 		front := strings.TrimRight(s.FrontendURL, "/")
 		s.send(ctx, mailer.Message{
 			To:      email,
@@ -212,7 +208,6 @@ func (s *Server) sendSignUp(ctx context.Context, email, invite string) {
 		})
 		return
 	}
-	token, err := s.Store.CreatePendingSignUp(ctx, email, invite, verifyLinkTTL)
 	if err != nil {
 		slog.Error("creating a sign-up link failed", "error", err)
 		return
