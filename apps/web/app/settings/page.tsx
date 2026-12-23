@@ -1,4 +1,4 @@
-"use client";import {useEffect,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated} from "@/lib/types";
+"use client";import {useEffect,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
 
 function when(value?:string){return value?new Date(value).toLocaleDateString():"—"}
 
@@ -17,7 +17,9 @@ function GoogleLink(){
   </section>;
 }
 
-function Tokens({policy}:{policy:"read"|"write"}){
+// With the policy off, a member keeps the list of tokens made before, to revoke them.
+function Tokens({policy}:{policy:Me["agent_tokens"]}){
+  const off=policy==="off";
   const [tokens,setTokens]=useState<AgentToken[]>([]);
   const [name,setName]=useState("");
   const [canWrite,setCanWrite]=useState(false);
@@ -37,14 +39,15 @@ function Tokens({policy}:{policy:"read"|"write"}){
     // Revocation is immediate and cannot be undone, and the backend has no
     // way to tell a misclick from an intention, so the confirm is the only
     // guard there is.
-    if(!confirm(`Revoke "${t.name}"? Anything using it stops working on its next request, and this cannot be undone.`))return;
+    if(!confirm(`Revoke "${t.name}"? ${off?"It stays unusable even if agent tokens are turned on again":"Anything using it stops working on its next request"}, and this cannot be undone.`))return;
     setError("");
     try{await api(`/tokens/${t.id}`,{method:"DELETE"});load()}catch(e){setError((e as Error).message)}
   };
   const live=tokens.filter(t=>!t.revoked_at);
+  if(off&&!live.length&&!error)return null;
   return <section className="card md:col-span-2">
     <h2 className="font-semibold">Agent tokens</h2>
-    <p className="muted mt-2 mb-4">Long-lived tokens for the MCP server, scripts, or anything that is not this browser. A token can be revoked at any time, which takes effect immediately, and it never gives access to this page.</p>
+    <p className="muted mt-2 mb-4">{off?"Agent tokens are turned off for your account on this server, so the ones you made earlier do not work. Revoke those you no longer need.":"Long-lived tokens for the MCP server, scripts, or anything that is not this browser. A token can be revoked at any time, which takes effect immediately, and it never gives access to this page."}</p>
     <ErrorMessage message={error}/>
     {created&&<div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
       <p className="text-sm font-semibold text-amber-900">Copy this now. It is not stored and cannot be shown again.</p>
@@ -55,16 +58,16 @@ function Tokens({policy}:{policy:"read"|"write"}){
       <p className="muted mt-2 text-xs">With a <code>jobpilot</code> connector already registered, replace the token in it instead. A script needs no connector: save the token to a file and name that file in <code>JOBPILOT_TOKEN_FILE</code>.</p>
       <button className="btn-secondary mt-3 !px-3 !py-1.5 text-xs" onClick={()=>setCreated(null)}>Done</button>
     </div>}
-    <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
+    {!off&&<div className="grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
       <Field label="Name"><input value={name} placeholder="Claude Code on this laptop" onChange={e=>setName(e.target.value)}/></Field>
       {policy==="write"&&<Field label="Access"><select value={canWrite?"write":"read"} onChange={e=>setCanWrite(e.target.value==="write")}><option value="read">Read only</option><option value="write">Read and write</option></select></Field>}
       <Field label="Expires"><select value={days} onChange={e=>setDays(Number(e.target.value))}><option value={0}>Never</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>365 days</option></select></Field>
       <button className="btn-primary" disabled={!name.trim()} onClick={create}>Create token</button>
-    </div>
+    </div>}
     {live.length>0&&<table className="mt-5 w-full text-sm"><thead><tr className="text-left text-xs uppercase tracking-wide text-ink/45"><th className="pb-2">Name</th><th className="pb-2">Token</th><th className="pb-2">Access</th><th className="pb-2">Last used</th><th className="pb-2">Expires</th><th className="pb-2"></th></tr></thead><tbody>
       {live.map(t=><tr key={t.id} className="border-t border-black/5"><td className="py-2 font-semibold">{t.name}</td><td className="py-2"><code className="text-xs">jpat_{t.token_prefix}…</code></td><td className="py-2">{t.scopes.includes("write")?"Read and write":"Read only"}</td><td className="py-2">{when(t.last_used_at)}</td><td className="py-2">{t.expires_at?when(t.expires_at):"Never"}</td><td className="py-2 text-right"><button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={()=>revoke(t)}>Revoke</button></td></tr>)}
     </tbody></table>}
-    {live.length===0&&<p className="muted mt-4 text-sm">No active tokens.</p>}
+    {!off&&live.length===0&&<p className="muted mt-4 text-sm">No active tokens.</p>}
   </section>;
 }
 
@@ -185,7 +188,7 @@ export default function Settings(){
       {memberDraftsText(me)&&<section className="card"><h2 className="font-semibold">Drafts</h2><p className="muted mt-2">{memberDraftsText(me)}</p></section>}
       <QuietReminders/>
       <GoogleLink/>
-      {me&&me.agent_tokens!=="off"&&<Tokens policy={me.agent_tokens}/>}
+      {me&&<Tokens policy={me.agent_tokens}/>}
       <Invites/>
       <section className="card md:col-span-2"><h2 className="font-semibold">Session</h2><p className="muted mt-2 mb-4">Signing out removes the local access token from this browser.</p><button className="btn-secondary" onClick={()=>{localStorage.removeItem('jobpilot_token');r.push('/login')}}>Sign out</button></section>
     </div>

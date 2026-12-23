@@ -10,6 +10,7 @@ import (
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/discovery"
 	"jobpilot/core/api/internal/llm"
+	"jobpilot/core/api/internal/models"
 )
 
 // Roles (#128) on a migrated database: with ADMIN_EMAILS set, a member gets
@@ -132,6 +133,17 @@ func TestRolesAgainstPostgres(t *testing.T) {
 	s.UserAgentTokens = ""
 	if w := call(t, h, "GET", "/api/profile", writeToken, ""); w.Code != 403 || errorText(t, w) != tokensOff {
 		t.Fatalf("a token worked after USER_AGENT_TOKENS went off: %d %s", w.Code, w.Body)
+	}
+	// The member can still tidy up the tokens it holds, and no one else's.
+	var held []models.AgentToken
+	if w := call(t, h, "GET", "/api/tokens", memberSession, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &held) != nil || len(held) != 2 {
+		t.Fatalf("a member's tokens with USER_AGENT_TOKENS off = %d %s, want both", w.Code, w.Body)
+	}
+	if w := call(t, h, "DELETE", "/api/tokens/"+held[0].ID, adminSession, ""); w.Code != 404 {
+		t.Fatalf("an admin revoking a member's token = %d %s, want 404", w.Code, w.Body)
+	}
+	if w := call(t, h, "DELETE", "/api/tokens/"+held[0].ID, memberSession, ""); w.Code != 204 {
+		t.Fatalf("a member revoking its token with USER_AGENT_TOKENS off = %d %s", w.Code, w.Body)
 	}
 	if w := call(t, h, "GET", "/api/profile", adminToken, ""); w.Code != 200 {
 		t.Fatalf("the policy for members stopped an admin's token: %d", w.Code)
