@@ -156,7 +156,44 @@ func TestExtractionRoutesAgainstPostgres(t *testing.T) {
 		post(t, adminSession, invalid, 400)
 	}
 
+	failure := func(id, hash, reason string) string {
+		raw, _ := json.Marshal(map[string]string{"job_id": id, "text_hash": hash, "failure": reason, "model": model, "prompt_version": extraction.PromptVersion})
+		return string(raw)
+	}
+	post(t, "", failure(discovered, hash, "timeout"), 401)
+	post(t, memberSession, failure(discovered, hash, "timeout"), 403)
+	post(t, token.Token, failure(discovered, hash, "timeout"), 403)
+	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "not-a-uuid", pasted} {
+		post(t, adminSession, failure(id, hash, "timeout"), 404)
+	}
+	post(t, adminSession, failure(discovered, extraction.Hash(title, "old text"), "timeout"), 409)
+	for _, invalid := range []string{failure(discovered, hash, ""), failure(discovered, hash, "transport"), failure(discovered, hash, marker),
+		strings.TrimSuffix(failure(discovered, hash, "timeout"), "}") + `,"answer":"{}"}`} {
+		post(t, adminSession, invalid, 400)
+	}
+	// What the failure happened with is named, and is still what the server uses.
+	for _, from := range []string{model, extraction.PromptVersion} {
+		stale := strings.Replace(failure(discovered, hash, "timeout"), `"`+from+`"`, `"another"`, 1)
+		if got := errorText(t, post(t, adminSession, stale, 409)); got != extractionSettingsChanged {
+			t.Fatalf("a failure of other settings answered %q", got)
+		}
+		post(t, adminSession, strings.Replace(failure(discovered, hash, "timeout"), `"`+from+`"`, `""`, 1), 400)
+		withAnswer := strings.TrimSuffix(request, "}") + map[string]string{model: `,"model":"another"}`, extraction.PromptVersion: `,"prompt_version":"another"}`}[from]
+		post(t, adminSession, withAnswer, 409)
+	}
+	failures := func() (n int) {
+		t.Helper()
+		if err := st.DB.QueryRow(ctx, `SELECT count(*) FROM extraction_failures WHERE job_id IN ($1,$2)`, discovered, pasted).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if failures() != 0 {
+		t.Fatal("a refused request recorded a failure")
+	}
+
 	s.ExtractionModel = ""
+	post(t, adminSession, failure(discovered, hash, "timeout"), 409)
 	if got := readPending(get(pendingPath, adminSession, 200), ""); len(got) != 0 {
 		t.Fatal("pending returned jobs with extraction off")
 	}
@@ -165,6 +202,37 @@ func TestExtractionRoutesAgainstPostgres(t *testing.T) {
 	var count int
 	if err := st.DB.QueryRow(ctx, `SELECT count(*) FROM job_extractions WHERE job_id IN ($1,$2)`, discovered, pasted).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("refused requests left %d rows, query error %v", count, err)
+	}
+
+	for _, reason := range []string{"timeout", "cut_off", "bad_response", "status"} {
+		if got := post(t, adminSession, failure(discovered, hash, reason), 200).Body.String(); got != `{"reason":"`+reason+`","status":"failed"}`+"\n" {
+			t.Fatalf("recorded failure answered %s", got)
+		}
+		var storedModel, prompt, textHash, stored string
+		if err := st.DB.QueryRow(ctx, `SELECT model, prompt_version, text_hash, reason FROM extraction_failures WHERE job_id=$1`, discovered).
+			Scan(&storedModel, &prompt, &textHash, &stored); err != nil || failures() != 1 || storedModel != model || prompt != extraction.PromptVersion || textHash != hash || stored != reason {
+			t.Fatalf("stored failure = %q %q %q %q, %v", storedModel, prompt, textHash, stored, err)
+		}
+	}
+
+	// Rejected after accepted: the answer says so, and the accepted one stays.
+	stored := func() (row string) {
+		t.Helper()
+		if err := st.DB.QueryRow(ctx, `SELECT to_jsonb(x)::text FROM job_extractions x WHERE job_id=$1`, discovered).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	post(t, adminSession, request, 200)
+	accepted := stored()
+	if got := post(t, adminSession, body(discovered, hash, marker), 200).Body.String(); !strings.Contains(got, `"rejected"`) {
+		t.Fatalf("a rejected answer after an accepted one answered %s", got)
+	}
+	if kept := stored(); kept != accepted || !strings.Contains(kept, "Go required.") {
+		t.Fatalf("a rejected answer changed the accepted one: %s, was %s", kept, accepted)
+	}
+	if Contract < 41 {
+		t.Fatalf("these rules hold from contract 41, the server reports %d", Contract)
 	}
 
 	badQuote := strings.Replace(good, `"quote":"Go required."}`, `"quote":"Go required."},{"skills":["Fortran"],"quote":"Fortran required. `+marker+`"}`, 1)
@@ -180,6 +248,10 @@ func TestExtractionRoutesAgainstPostgres(t *testing.T) {
 		{name: "NUL in constraint value", answer: nulValue, status: "rejected", reason: "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A rejected answer does not replace an accepted one, so each case starts without any.
+			if _, err := st.DB.Exec(ctx, `DELETE FROM job_extractions WHERE job_id=$1`, discovered); err != nil {
+				t.Fatal(err)
+			}
 			w := post(t, adminSession, body(discovered, hash, tc.answer), 200)
 			var response map[string]any
 			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
@@ -267,6 +339,10 @@ func TestSaveExtractionRescoresShadowAgainstPostgres(t *testing.T) {
 		{"rejected", "shadow", "not JSON", `{"reason":"not_json","status":"rejected"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A rejected answer does not replace an accepted one, so each case starts without any.
+			if _, err := st.DB.Exec(ctx, `DELETE FROM job_extractions WHERE job_id=$1`, jobID); err != nil {
+				t.Fatal(err)
+			}
 			// Keep the service enabled to verify that the route honors its own setting.
 			svc := &discovery.Service{Store: st, ExtractionModel: model, ShadowScoring: true}
 			s := &Server{Store: st, Discovery: svc, Secret: secret, AdminEmails: []string{admin.Email}, ExtractionModel: model, ExtractionScoring: tc.mode}
@@ -452,6 +528,54 @@ func TestSaveExtractionAnswersWhileMatchingIsLockedAgainstPostgres(t *testing.T)
 	s.background.Wait()
 	if shadow := readRouteShadow(t, ctx, st, admin.ID, jobID); shadow == nil || shadow.ExtractionID != answerID || shadow.TextHash != hash {
 		t.Fatalf("after unlock, shadow = %+v, want answer %s with hash %s", shadow, answerID, hash)
+	}
+}
+
+// The text changes after the route has compared it and before the result is stored.
+func TestSaveExtractionRefusesATextEditedMeanwhileAgainstPostgres(t *testing.T) {
+	st := accountsStore(t)
+	ctx := context.Background()
+	const secret = "extraction-edit-test-secret"
+	admin, token := shadowRouteAccount(t, ctx, st, secret)
+	job := models.JobInput{Title: "Backend Engineer", Company: "Example GmbH", Description: "Go required."}
+	const answer = `{"required":[{"skills":["Go"],"quote":"Go required."}],"nice_to_have":[],"stack":[],"seniority":{"level":"unspecified","quote":null},"min_years":null,"constraints":[]}`
+	for field, value := range map[string]string{"answer": answer, "failure": "timeout"} {
+		jobID := shadowRouteJob(t, ctx, st, job, "")
+		body, err := json.Marshal(map[string]string{"job_id": jobID, "text_hash": extraction.Hash(job.Title, job.Description), field: value,
+			"model": "http-edit-" + jobID, "prompt_version": extraction.PromptVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := (&Server{Store: st, Secret: secret, AdminEmails: []string{admin.Email}, ExtractionModel: "http-edit-" + jobID}).Handler()
+		edit, err := st.DB.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = edit.Rollback(ctx) }()
+		if _, err = edit.Exec(ctx, `UPDATE jobs SET description=description||' Rust required.' WHERE id=$1`, jobID); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- call(t, h, "POST", "/api/extractions", token, string(body)) }()
+		waiting := false
+		for deadline := time.Now().Add(10 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err = st.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))`, edit.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !waiting {
+			t.Fatalf("%s did not wait for the edit", field)
+		}
+		if err = edit.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if w := <-done; w.Code != 409 || errorText(t, w) != extractionPostingChanged {
+			t.Errorf("%s for the text before the edit = %d %s, want 409", field, w.Code, w.Body)
+		}
+		var stored int
+		if err = st.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM job_extractions WHERE job_id=$1)+(SELECT count(*) FROM extraction_failures WHERE job_id=$1)`, jobID).Scan(&stored); err != nil || stored != 0 {
+			t.Errorf("%s: %d stored, %v, want none", field, stored, err)
+		}
 	}
 }
 

@@ -17,9 +17,11 @@ import (
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/extraction"
 	"jobpilot/core/api/internal/models"
+	"jobpilot/core/api/internal/store"
 )
 
 const extractionPostingChanged = "The posting changed since it was read."
+const extractionSettingsChanged = "The model or the prompt changed since the posting was read."
 
 // pendingExtractions lists the postings the configured model has not read yet.
 func (s *Server) pendingExtractions(w http.ResponseWriter, r *http.Request) {
@@ -32,11 +34,18 @@ func (s *Server) pendingExtractions(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "Limit must be an integer between 1 and 200.")
 		return
 	}
+	after := query.Get("after")
+	if after != "" && !store.ValidExtractionCursor(after) {
+		problem(w, 400, "After must be the next value of an earlier page.")
+		return
+	}
 
 	out := struct {
 		Model         string                     `json:"model"`
 		PromptVersion string                     `json:"prompt_version"`
 		Jobs          []models.PendingExtraction `json:"jobs"`
+		// Next is left out when no page follows.
+		Next string `json:"next,omitempty"`
 	}{
 		Model:         s.ExtractionModel,
 		PromptVersion: extraction.PromptVersion,
@@ -47,7 +56,7 @@ func (s *Server) pendingExtractions(w http.ResponseWriter, r *http.Request) {
 		if list == nil {
 			list = s.Store.PendingExtractions
 		}
-		out.Jobs, err = list(r.Context(), s.ExtractionModel, extraction.PromptVersion, limit)
+		out.Jobs, out.Next, err = list(r.Context(), s.ExtractionModel, extraction.PromptVersion, after, limit)
 		if err != nil {
 			internal(w, err)
 			return
@@ -75,7 +84,11 @@ func (s *Server) extractionSummary(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, out)
 }
 
-// saveExtraction verifies a model's answer against the stored posting, never against text the client sends.
+// extractionFailures are the reasons for having no answer that say something about the posting.
+var extractionFailures = []string{"timeout", "cut_off", "bad_response", "status"}
+
+// saveExtraction verifies a model's answer against the stored posting, never against text the client sends,
+// or records that the model gave none.
 func (s *Server) saveExtraction(w http.ResponseWriter, r *http.Request) {
 	if s.ExtractionModel == "" {
 		problem(w, 409, extraction.NotConfigured)
@@ -85,6 +98,10 @@ func (s *Server) saveExtraction(w http.ResponseWriter, r *http.Request) {
 		JobID    string  `json:"job_id"`
 		TextHash string  `json:"text_hash"`
 		Answer   *string `json:"answer"`
+		Failure  *string `json:"failure"`
+		// What the posting was asked with, as the pending list named it: required with a failure.
+		Model         string `json:"model"`
+		PromptVersion string `json:"prompt_version"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	d := json.NewDecoder(r.Body)
@@ -93,8 +110,20 @@ func (s *Server) saveExtraction(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "Invalid extraction request.")
 		return
 	}
-	if in.JobID == "" || in.TextHash == "" || in.Answer == nil {
-		problem(w, 400, "Job ID, text hash and answer are required.")
+	if in.JobID == "" || in.TextHash == "" || (in.Answer == nil) == (in.Failure == nil) {
+		problem(w, 400, "Job ID, text hash and either answer or failure are required.")
+		return
+	}
+	if in.Failure != nil && !slices.Contains(extractionFailures, *in.Failure) {
+		problem(w, 400, "Failure must be one of "+strings.Join(extractionFailures, ", ")+".")
+		return
+	}
+	if in.Failure != nil && (in.Model == "" || in.PromptVersion == "") {
+		problem(w, 400, "A failure needs the model and prompt version it happened with.")
+		return
+	}
+	if in.Model != "" && in.Model != s.ExtractionModel || in.PromptVersion != "" && in.PromptVersion != extraction.PromptVersion {
+		problem(w, 409, extractionSettingsChanged)
 		return
 	}
 
@@ -110,6 +139,20 @@ func (s *Server) saveExtraction(w http.ResponseWriter, r *http.Request) {
 	}
 	if extraction.Hash(title, description) != in.TextHash {
 		problem(w, 409, extractionPostingChanged)
+		return
+	}
+
+	if in.Failure != nil {
+		saved, err := s.Store.SaveExtractionFailure(ctx, in.JobID, s.ExtractionModel, extraction.PromptVersion, in.TextHash, *in.Failure)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if !saved {
+			problem(w, 409, extractionPostingChanged)
+			return
+		}
+		write(w, 200, map[string]string{"status": "failed", "reason": *in.Failure})
 		return
 	}
 
