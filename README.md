@@ -1610,6 +1610,18 @@ make -f Makefile smoke-regression
 docker compose up --build
 ```
 
+### Update a pinned base image
+
+Every `FROM` line names its base image by tag and digest (`image:tag@sha256:...`), so an image is built from the same bytes until the pin changes. Each week `.github/dependabot.yml` opens a pull request with the digests their tags have moved to, usually rebuilds with security fixes. It also proposes newer `alpine` tags. The `golang`, `node` and `postgres` tags are changed by hand, together with what must match them: `go.mod` in both modules, CI's Node version, and the PostgreSQL version in `docker-compose.yml` and CI.
+
+To update a pin by hand, read the digest the tag has now:
+
+```bash
+docker buildx imagetools inspect golang:1.27.5-alpine --format '{{.Manifest.Digest}}'
+```
+
+Put it after the tag in every `FROM` line that names the image, run `sh scripts/base-images-test.sh`, and build the images. This digest covers all platforms; the one in a single platform's `docker images` listing may not.
+
 ### API is healthy but the browser cannot call it
 
 Check that `NEXT_PUBLIC_API_URL` points to a URL reachable by the browser, normally `http://localhost:8080`, and that `FRONTEND_URL` exactly matches the browser origin, normally `http://localhost:3000`.
