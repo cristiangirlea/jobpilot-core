@@ -10,7 +10,7 @@ const answer=(status,body)=>({ok:status<400,status,headers:{get:()=>null},json:a
 // Runs a page with its real components and API client on a small hook runtime,
 // over a fake fetch, until its effects have settled.
 function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
-  const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set();
+  const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
   const hook=make=>{const c=stack.at(-1),k=`${c.key}#${c.n++}`;if(!slots.has(k))slots.set(k,make());return [slots.get(k),k]};
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
   const useMemo=(make,deps)=>{const [s]=hook(()=>({}));if(!("value" in s)||!same(s.deps,deps)){s.value=make();s.deps=deps}return s.value};
@@ -20,9 +20,11 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
     useEffect(run,deps){const [s]=hook(()=>({}));if(!s.ran||!same(s.deps,deps)){s.ran=true;s.deps=deps;effects.push(()=>{s.clean?.();const c=run();s.clean=typeof c==="function"?c:null})}}};
   const location={pathname:"/page",search,hash,href:""},history={replaceState:(_state,_title,to)=>moved.push(to)};
   const kept={jobpilot_token:"session"},element=(type,props,key)=>({type,props,key});
-  const globals={confirm:()=>true,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,addEventListener:(type,run)=>listeners.add({type,run}),
-      removeEventListener:(type,run)=>listeners.forEach(l=>l.type===type&&l.run===run&&listeners.delete(l)),dispatchEvent:event=>fire(event.type)},
-    localStorage:{getItem:k=>kept[k]??null,setItem:(k,v)=>{kept[k]=v},removeItem:k=>{delete kept[k]}},setTimeout:()=>0,clearTimeout(){},
+  let timer=0;
+  const listening={addEventListener:(type,run)=>listeners.add({type,run}),removeEventListener:(type,run)=>listeners.forEach(l=>l.type===type&&l.run===run&&listeners.delete(l))};
+  const page={hidden:false,...listening};
+  const globals={confirm:()=>true,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,...listening,dispatchEvent:event=>fire(event.type)},
+    localStorage:{getItem:k=>kept[k]??null,setItem:(k,v)=>{kept[k]=v},removeItem:k=>{delete kept[k]}},setTimeout:(run,after)=>{timers.set(++timer,{run,after});return timer},clearTimeout:id=>timers.delete(id),document:page,
     fetch:async(url,options={})=>{const request=`${options.method||"GET"} ${url.replace(/^.*\/api/,"")}`;sent.push(request);return respond(request)}};
   const fire=type=>[...listeners].forEach(l=>l.type===type&&l.run());
   const router={push:to=>moved.push(to),replace:to=>moved.push(to)};
@@ -51,7 +53,11 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
   }
   const Page=load(path.join(root,file)).default;
   const render=()=>{effects=[];tree=element(Page,{});return text(tree,"")};
-  return {sent,moved,kept,location,fire,leave:()=>slots.forEach(s=>s?.clean?.()),
+  return {sent,moved,kept,location,fire,timers,
+    show(seen){page.hidden=!seen;fire("visibilitychange")},
+    // Lets that much time pass once: every timer due by then runs.
+    async pass(ms){const due=[...timers].filter(([,t])=>t.after<=ms);for(const [id,t] of due){timers.delete(id);t.run()}await settle();return due.length},
+    leave:()=>slots.forEach(s=>s?.clean?.()),
     async run(){for(let i=0;i<5;i++){render();for(const effect of effects)effect();await settle()}return render()},
     find(match){let hit;(function walk(n){if(hit||!n||typeof n!=="object")return;if(Array.isArray(n))return n.forEach(walk);
       if(match(n))return void(hit=n);walk(n.shown);walk(n.props?.children)})(tree);return hit}};
