@@ -54,7 +54,7 @@ func respondRepair(w http.ResponseWriter, v any, e error) {
 		problem(w, 503, ProfileBusy)
 		return
 	}
-	if errors.Is(e, store.ErrRepairConflict) {
+	if errors.Is(e, store.ErrRepairConflict) || errors.Is(e, store.ErrRepairKept) {
 		problem(w, 409, e.Error())
 		return
 	}
@@ -96,6 +96,14 @@ func (s *Server) getProfileRepair(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listProfileRepairs(w http.ResponseWriter, r *http.Request) {
 	v, e := s.Store.ProfileRepairs(r.Context(), auth.UserID(r.Context()))
 	respondRepair(w, v, e)
+}
+
+func (s *Server) deleteProfileRepair(w http.ResponseWriter, r *http.Request) {
+	if e := s.Store.DeleteProfileRepair(r.Context(), auth.UserID(r.Context()), r.PathValue("id")); e != nil {
+		respondRepair(w, nil, e)
+		return
+	}
+	w.WriteHeader(204)
 }
 
 func (s *Server) decideProfileRepair(w http.ResponseWriter, r *http.Request) {
