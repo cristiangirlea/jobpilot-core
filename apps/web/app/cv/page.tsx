@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import {api,readAnswer,token} from "@/lib/api";
+import {api,changed,readAnswer,token} from "@/lib/api";
 import {CVDocument,CVImportResult} from "@/lib/types";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
@@ -61,7 +61,7 @@ export default function CVPage(){
     try{
       const body=new FormData();body.append("file",chosen);
       const response=await fetch(`${API}/cv`,{method:"POST",body,headers:{Authorization:`Bearer ${token()}`}});
-      const data=await readAnswer(response,"Upload failed");
+      const data=await readAnswer(response,"Upload failed");changed();
       setNotice(`Read ${data.filename}. Review the parse below, then import and approve it.`);
       await load();pick(data);
     }catch(e){setError((e as Error).message)}finally{setBusy(false);if(file.current)file.current.value=""}

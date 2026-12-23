@@ -250,7 +250,7 @@ Every job visible to a user is reached through that user's `job_matches` row. Pr
 | `/register` | Create an account |
 | `/login` | Authenticate |
 | `/dashboard` | Completeness, catalog and application metrics, top recommendations, next actions |
-| `/notifications` | Everything waiting for the user's decision, with a badge in the navigation; history of what was resolved |
+| `/notifications` | Everything waiting for the user's decision, with a badge in the navigation that counts again after every saved change and when the window is returned to; history of what was resolved |
 | `/profile` | Profile overview |
 | `/profile/setup` | Contact, job preferences, seniorities, authorization, compensation, notice |
 | `/profile/experience` | Current and previous employers and work history |
