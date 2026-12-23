@@ -29,6 +29,7 @@ const changes=[
   ["a CV approved","app/cv/page.tsx","POST /cv/c-1/approve",page=>press(page,"Approve for sending"),answer(200,{...cv,approved:true})],
   ["a CV's approval withdrawn","app/cv/page.tsx","POST /cv/c-1/approve",page=>press(page,"Withdraw approval"),answer(200,cv),1,{...cv,approved:true}],
   ["a CV deleted","app/cv/page.tsx","DELETE /cv/c-1",page=>press(page,"Delete"),answer(204)],
+  ["the open CV deleted","app/cv/page.tsx","DELETE /cv/c-1",page=>page.find(n=>n.type==="button"&&n.props.children==="Delete"&&!n.props["aria-label"]).props.onClick(),answer(204)],
   ["a CV uploaded","app/cv/page.tsx","POST /cv",upload,answer(200,{...cv,id:"c-2"}),1],
   ["an application removed","app/outbox/page.tsx","POST /outbox/o-1/cancel",async page=>{
     page.find(n=>n.type==="button"&&n.key==="o-1").props.onClick();await page.run();await press(page,"Remove")},answer(200,{...entry,status:"cancelled"})],
