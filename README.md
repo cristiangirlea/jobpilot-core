@@ -583,7 +583,7 @@ The reuse keys are all deterministic and computed locally:
 - **Role family** from the job title, matched on whole words.
 - **Technology signature** from a closed vocabulary, ranked by how often each technology is mentioned and then sorted, so the stored signature is stable and comparable across postings.
 
-Each answer has a **scope**, chosen when it is saved or approved (web, MCP `save_answer` and `approve_answer`): `global` (every job), `role_family` (jobs of its role family, the default, and what every answer was before scopes), or `job` (one job only). A draft remembers the job it was written for, so approving it can narrow it to that job. Resolution prefers the narrowest scope: this job, then this role family, then an answer filed under the `general` family, then every job. A job-only answer is never offered to another job.
+Each answer has a **scope**, chosen when it is saved or approved (web, MCP `save_answer` and `approve_answer`): `global` (every job), `role_family` (jobs of its role family, the default, and what every answer was before scopes), or `job` (one job only). A draft remembers the job it was written for, so approving it can narrow it to that job. Resolution prefers the narrowest scope: this job, then this role family, then an answer filed under the `general` family, then every job. A job-only answer is never offered to another job. The Answers page names its job, with a link, and says so when that job no longer exists: the answer is then used for no job.
 
 Safety rules:
 

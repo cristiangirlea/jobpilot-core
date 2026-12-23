@@ -18,11 +18,19 @@ var ErrAnswerScopeNeedsJob = errors.New("An answer for one job only needs the jo
 // holds an answer to the same question.
 var ErrAnswerScopeTaken = errors.New("You already have an answer to this question for that scope. Edit or delete that one instead.")
 
-func scanAnswer(row pgx.Row) (models.AnswerEntry, error) {
+// answerJobColumn is the job a job-only answer is for, when it is one of the
+// user's own. A rejected one goes without its slug, which is made from the
+// apply URL that is withheld then.
+const answerJobColumn = `(SELECT jsonb_build_object('id',j.id,'slug',CASE WHEN m.rejected THEN '' ELSE j.slug END,'title',j.title,'company',j.company)
+	FROM jobs j JOIN effective_job_matches m ON m.job_id=j.id AND m.user_id=answer_bank.user_id
+	WHERE j.id=answer_bank.job_id AND answer_bank.scope='job')`
+
+// scanAnswer reads answerColumns, and into more what follows them.
+func scanAnswer(row pgx.Row, more ...any) (models.AnswerEntry, error) {
 	var entry models.AnswerEntry
-	err := row.Scan(&entry.ID, &entry.QuestionKey, &entry.QuestionText, &entry.QuestionNormalized, &entry.Answer,
+	err := row.Scan(append([]any{&entry.ID, &entry.QuestionKey, &entry.QuestionText, &entry.QuestionNormalized, &entry.Answer,
 		&entry.RoleFamily, &entry.Scope, &entry.JobID, &entry.Technologies, &entry.Source, &entry.Approved, &entry.UsageCount,
-		&entry.CreatedAt, &entry.UpdatedAt, &entry.LastUsedAt)
+		&entry.CreatedAt, &entry.UpdatedAt, &entry.LastUsedAt}, more...)...)
 	return entry, err
 }
 
@@ -156,7 +164,7 @@ func (s *Store) TouchAnswer(ctx context.Context, userID, id string) error {
 // ListAnswers returns the user's answer bank. status is "pending", "approved",
 // or anything else for all.
 func (s *Store) ListAnswers(ctx context.Context, userID, status string) ([]models.AnswerEntry, error) {
-	query := `SELECT ` + answerColumns + ` FROM answer_bank WHERE user_id=$1`
+	query := `SELECT ` + answerColumns + `,` + answerJobColumn + ` FROM answer_bank WHERE user_id=$1`
 	switch status {
 	case "pending":
 		query += ` AND NOT approved`
@@ -168,7 +176,17 @@ func (s *Store) ListAnswers(ctx context.Context, userID, status string) ([]model
 		return nil, err
 	}
 	defer rows.Close()
-	return collectAnswers(rows)
+	out := []models.AnswerEntry{}
+	for rows.Next() {
+		var job *models.AnswerJob
+		entry, err := scanAnswer(rows, &job)
+		if err != nil {
+			return nil, err
+		}
+		entry.Job = job
+		out = append(out, entry)
+	}
+	return out, rows.Err()
 }
 
 // UpdateAnswer edits and/or approves one entry. Editing the text is what an

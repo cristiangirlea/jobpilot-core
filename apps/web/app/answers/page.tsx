@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import {useEffect,useState} from "react";
-import {api} from "@/lib/api";
+import {api,jobHref} from "@/lib/api";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {useMe} from "@/components/useMe";
 import {AnswerEntry,AnswerScope,backupDraftLabel} from "@/lib/types";
@@ -15,6 +16,13 @@ const scopeLabel=(item:AnswerEntry,scope:AnswerScope=item.scope)=>
   scope==="global"?"every job"
   :scope==="job"?"this job only"
   :item.role_family&&item.role_family!=="general"?`${item.role_family} roles`:"any role";
+
+// The scope of a stored answer: a job-only one names its job, and without a job_id its job was deleted.
+function Scope({item}:{item:AnswerEntry}){
+  if(item.scope!=="job")return scopeLabel(item);
+  if(item.job)return <>only for <Link className="text-moss underline" href={jobHref(item.job)}>{item.job.title} at {item.job.company}</Link></>;
+  return item.job_id?scopeLabel(item):"for one job that no longer exists, so it is not used";
+}
 
 export default function AnswersPage(){
   const [items,setItems]=useState<AnswerEntry[]>([]);
@@ -90,7 +98,7 @@ function Row({item,onChanged,onError}:{item:AnswerEntry;onChanged:(message:strin
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold">{item.question_text}</p>
         <p className="muted mt-0.5 text-xs">
-          {scopeLabel(item)}
+          <Scope item={item}/>
           {" · "}{sourceLabel[item.source]||item.source}
           {item.usage_count>0&&` · used ${item.usage_count}×`}
           {item.technologies?.length>0&&` · ${item.technologies.slice(0,5).join(", ")}`}
