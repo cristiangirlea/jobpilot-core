@@ -91,15 +91,16 @@ func TestScanJobMatchWithholdsApplyURLForRejectedMatches(t *testing.T) {
 	}
 }
 
-// applicationRow builds the 27 values scanApplication reads, in column order:
-// the joined rejected flag, the employer URL, then when and why the job closed.
+// applicationRow builds the 28 values scanApplication reads, in column order:
+// the joined rejected flag, the employer URL, when and why the job closed, the
+// history, then where the job came from.
 func applicationRow(applyURL string, rejected bool) *fakeRow {
 	return &fakeRow{values: []any{
 		"app-1", "job-1", "ready", "keep me", time.Now(), time.Now(),
 		"job-1", "Senior Backend Engineer", "Fresh Systems GmbH", "fresh systems", "fresh.example",
 		"Bucharest", "remote", 95000.0, 110000.0, "EUR", "full-time", "Software",
 		"Long description.", applyURL, (*time.Time)(nil), time.Now(), rejected,
-		"https://job-boards.greenhouse.io/fresh/jobs/1", (*time.Time)(nil), "", []byte(nil),
+		"https://job-boards.greenhouse.io/fresh/jobs/1", (*time.Time)(nil), "", []byte(nil), "Example Board",
 	}}
 }
 

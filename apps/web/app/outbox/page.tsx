@@ -5,6 +5,7 @@ import {useEffect,useState} from "react";
 import {api} from "@/lib/api";
 import {backupDraftLabel,CVDocument,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
+import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
 import {useMe} from "@/components/useMe";
@@ -30,8 +31,10 @@ export default function OutboxPage(){
   const [busy,setBusy]=useState(false);
   // Whether this server sends approved applications, as its health says.
   const [sending,setSending]=useState(false);
+  // An empty list means nothing queued only once it was read.
+  const [loaded,setLoaded]=useState(false);
 
-  const load=async()=>{try{setItems(await api<OutboxEntry[]>("/outbox"))}catch(e){setError((e as Error).message)}};
+  const load=async()=>{try{setItems(await api<OutboxEntry[]>("/outbox"));setLoaded(true)}catch(e){setError((e as Error).message)}};
   useEffect(()=>{load();api<{sending?:boolean}>("/health").then(h=>setSending(!!h.sending)).catch(()=>{})},[]);
 
   const act=async(entry:OutboxEntry,action:"approve"|"cancel")=>{
@@ -96,7 +99,9 @@ export default function OutboxPage(){
       description="Every application is composed in full and held here. You see exactly what an employer would receive before anything is released."/>
     <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
-    {items.length===0
+    {items.length===0&&!loaded
+      ? !error&&<div className="card">Loading applications…</div>
+      : items.length===0
       ? <Empty title="Nothing queued" body="Open a matched job and choose Prepare application. The CV, cover letter and every form answer are assembled here for you to review."
           action={<Link className="btn-primary" href="/matches">Go to matches</Link>}/>
       : <>
@@ -147,6 +152,7 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{ent
       </div>
     </div>
 
+    <JobPosting key={`job-${entry.id}`} job={entry.job}/>
     <ApplicationHistory history={entry.job?.application_history}/>
 
     {blocked&&<div className="rounded-xl bg-amber-50 px-4 py-3">
