@@ -19,6 +19,9 @@ import (
 
 var ErrRepairConflict = errors.New("Profile or source CV changed, or this decision is no longer available. Reload and create a new proposal.")
 
+// ErrRepairKept refuses deleting a repair that still has a decision to make or a profile to restore.
+var ErrRepairKept = errors.New("Only a rejected or restored repair can be deleted: a pending one waits for your decision, and an applied one is needed to restore your profile.")
+
 // ErrRepairInvalid matches every refusal to build a proposal; the error returned says which.
 var ErrRepairInvalid = errors.New("A repair cannot be proposed from this CV.")
 
@@ -426,6 +429,32 @@ func (s *Store) ProfileRepairs(ctx context.Context, u string) ([]ProfileRepairSu
 	}
 	defer rows.Close()
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[ProfileRepairSummary])
+}
+
+// DeleteProfileRepair removes a rejected or restored repair of the user, and
+// answers ErrRepairKept for any other of theirs. Both statuses are final, so
+// no decision can be under way on what it deletes.
+func (s *Store) DeleteProfileRepair(ctx context.Context, u, id string) error {
+	ctx, tx, cleanup, e := repairTx(ctx, s, u)
+	if e != nil {
+		return e
+	}
+	defer cleanup()
+	tag, e := tx.Exec(ctx, `DELETE FROM profile_repairs WHERE user_id=$1 AND id::text=lower($2) AND status IN ('rejected','restored')`, u, id)
+	if e != nil {
+		return e
+	}
+	if tag.RowsAffected() > 0 {
+		return tx.Commit(ctx)
+	}
+	var kept bool
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM profile_repairs WHERE user_id=$1 AND id::text=lower($2))`, u, id).Scan(&kept); e != nil {
+		return e
+	}
+	if kept {
+		return ErrRepairKept
+	}
+	return pgx.ErrNoRows
 }
 
 // All writes and the decision are committed together. The snapshots are never

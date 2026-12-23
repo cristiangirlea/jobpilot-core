@@ -31,6 +31,7 @@ var sessionOnly = map[string]string{
 	"DELETE /api/tokens/{id}":                 "session",
 	"POST /api/outbox/{id}/approve":           "consent",
 	"POST /api/profile/repairs/{id}/decision": "repair",
+	"DELETE /api/profile/repairs/{id}":        "repair",
 	// Linking a Google identity adds a way into the account.
 	"POST /api/auth/google/link": "session",
 }

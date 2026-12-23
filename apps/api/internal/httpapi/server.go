@@ -221,7 +221,8 @@ import (
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
 // /api/answers names the job (id, slug, title, company) a job-only answer is
-// for.
+// for; and DELETE /api/profile/repairs/{id} (a browser session only)
+// deletes a rejected or restored repair, 409 for any other.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -266,8 +267,8 @@ const ApprovalNeedsSession = "Approve applications in the web app: approving one
 // CVChoiceNeedsSession is the refusal an agent token gets from the CV choice route.
 const CVChoiceNeedsSession = "Choose an application's CV in the web app: which CV an employer gets is your decision, which an agent token cannot make."
 
-// RepairNeedsSession is the refusal an agent token gets from the repair decision route.
-const RepairNeedsSession = "Review profile repairs in the web app: applying, rejecting or restoring one is your decision, which an agent token cannot make."
+// RepairNeedsSession is the refusal an agent token gets from the routes that decide on a repair or delete one.
+const RepairNeedsSession = "Review profile repairs in the web app: applying, rejecting, restoring or deleting one is your decision, which an agent token cannot make."
 
 type Server struct {
 	Store       *store.Store
@@ -382,7 +383,7 @@ func (s *Server) Handler() http.Handler {
 		return auth.Middleware(s.Secret, accounts, auth.RequireSession(ApprovalNeedsSession, h))
 	}
 	// repair: browser logins only. An agent may propose a profile repair, but
-	// applying, rejecting or restoring one is the user's own decision.
+	// applying, rejecting, restoring or deleting one is the user's own decision.
 	repair := func(h http.HandlerFunc) http.Handler {
 		return w(auth.RequireSession(RepairNeedsSession, h).ServeHTTP)
 	}
@@ -416,6 +417,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/profile/repairs", p(s.listProfileRepairs))
 	m.Handle("GET /api/profile/repairs/{id}", p(s.getProfileRepair))
 	m.Handle("POST /api/profile/repairs/{id}/decision", repair(s.decideProfileRepair))
+	m.Handle("DELETE /api/profile/repairs/{id}", repair(s.deleteProfileRepair))
 	m.Handle("GET /api/profile", p(s.getProfile))
 	m.Handle("PUT /api/profile", w(s.putProfile))
 	m.Handle("GET /api/experiences", p(s.listExperiences))
