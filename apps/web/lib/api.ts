@@ -9,12 +9,18 @@ export async function readAnswer(response:Response,failed="Request failed"){
   if(!response.ok||data===unreadable)throw Object.assign(new Error(data?.error||`${failed} (${response.status})`),{code:data?.code,status:data===unreadable?undefined:response.status});
   return data;
 }
+// changed announces a saved change, so the navigation counts again what waits.
+// The client calls it for every request but a read.
+export const CHANGED="jobpilot:changed";
+export function changed(){if(typeof window!=="undefined")window.dispatchEvent(new Event(CHANGED))}
 async function send(path:string,options:RequestInit={}){
   const headers=new Headers(options.headers);headers.set("Content-Type","application/json");const t=token();if(t)headers.set("Authorization",`Bearer ${t}`);
   const response=await fetch(`${API}${path}`,{...options,headers,cache:"no-store"});
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- outside React there is no router, and a full load drops the expired session's state
   if(response.status===401&&typeof window!=="undefined"&&!path.startsWith("/auth/")){localStorage.removeItem("jobpilot_token");window.location.href="/login";throw new Error("Session expired")}
-  return {data:await readAnswer(response),response};
+  const data=await readAnswer(response);
+  if((options.method||"GET")!=="GET")changed();
+  return {data,response};
 }
 // notRescored is true for the API's answer when a change was saved but the
 // matches could not be re-scored: its message then says all there is to say.
