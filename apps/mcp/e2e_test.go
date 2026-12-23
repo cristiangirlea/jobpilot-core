@@ -1549,6 +1549,35 @@ func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (
 	if _, text, isErr = call("get_outbox_entry", map[string]any{"outbox_id": guarded}); isErr || !strings.Contains(text, "CAPTCHA") {
 		t.Fatalf("the agent must see why the entry came back: %s", text)
 	}
+	var items []any
+	for after := ""; ; {
+		out, text, isErr = call("list_pending_decisions", map[string]any{"after": after})
+		if isErr {
+			t.Fatalf("list_pending_decisions: %s", text)
+		}
+		page, _ := out["items"].([]any)
+		items = append(items, page...)
+		if after, _ = out["next"].(string); after == "" {
+			break
+		}
+	}
+	backWithYou := 0
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		detail, _ := m["detail"].(map[string]any)
+		if m["kind"] != "handed_back" || m["subject_id"] != guarded {
+			continue
+		}
+		backWithYou++
+		if !strings.Contains(fmt.Sprint(m["title"]), "Finish the application to Senior Backend Engineer at Fake Guarded Co") ||
+			!strings.Contains(fmt.Sprint(detail["reason"]), "CAPTCHA") || detail["employer_url"] != "https://boards.greenhouse.io/fakeco/jobs/"+fakeCaptchaJob ||
+			!strings.Contains(fmt.Sprint(m["how_to_resolve"]), "update_application_status") {
+			t.Fatalf("the feed should say what to finish, why and where: %v", m)
+		}
+	}
+	if backWithYou != 1 {
+		t.Fatalf("an application that came back should wait in the feed once, got %d in %v", backWithYou, items)
+	}
 	return true
 }
 
