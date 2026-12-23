@@ -297,39 +297,41 @@ func TestToolCallsAreLoggedWithoutArguments(t *testing.T) {
 }
 
 func TestRunDiscoveryReportsProgressOnlyWhenAsked(t *testing.T) {
-	var mu sync.Mutex
-	var notes []string
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "0"}, &mcp.ClientOptions{
-		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
-			mu.Lock()
-			notes = append(notes, req.Params.Message)
-			mu.Unlock()
-		},
-	})
-	cs := sessionWithClient(t, client)
-	ctx := context.Background()
-
-	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "run_discovery", Meta: mcp.Meta{"progressToken": "p1"},
-	}); err != nil {
-		t.Fatal(err)
+	// The tokens of the notifications one call produced.
+	progress := func(meta mcp.Meta) []any {
+		t.Helper()
+		var mu sync.Mutex
+		var tokens []any
+		cs := sessionWithClient(t, mcp.NewClient(&mcp.Implementation{Name: "test-host", Version: "0"}, &mcp.ClientOptions{
+			ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+				mu.Lock()
+				tokens = append(tokens, req.Params.ProgressToken)
+				mu.Unlock()
+			},
+		}))
+		if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "run_discovery", Meta: meta}); err != nil {
+			t.Fatal(err)
+		}
+		// The client may handle a notification after the call returned; closing waits for that.
+		if err := cs.Close(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return tokens
 	}
-	mu.Lock()
-	withToken := len(notes)
-	notes = nil
-	mu.Unlock()
-	if withToken == 0 {
+
+	withToken := progress(mcp.Meta{"progressToken": "p1"})
+	if len(withToken) == 0 {
 		t.Fatal("a progress token should produce at least one notification")
 	}
-
-	if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "run_discovery"}); err != nil {
-		t.Fatal(err)
+	for _, token := range withToken {
+		if token != "p1" {
+			t.Fatalf("a notification should carry the caller's token, got %v", token)
+		}
 	}
-	mu.Lock()
-	withoutToken := len(notes)
-	mu.Unlock()
-	if withoutToken != 0 {
-		t.Fatalf("no token means no notifications, got %d", withoutToken)
+	if withoutToken := progress(nil); len(withoutToken) != 0 {
+		t.Fatalf("no token means no notifications, got %d", len(withoutToken))
 	}
 }
 
