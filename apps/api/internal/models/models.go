@@ -325,6 +325,8 @@ const (
 // "role_family" (jobs of RoleFamily), or "job" (JobID only). For the other
 // scopes JobID is the job a draft was written for, if any.
 type AnswerEntry struct {
+	// Job is the job a job-only answer is for, in the list only: absent when it was deleted or is not one of the user's.
+	Job                *AnswerJob `json:"job,omitempty"`
 	ID                 string     `json:"id,omitempty"`
 	QuestionKey        string     `json:"question_key"`
 	QuestionText       string     `json:"question_text"`
@@ -340,6 +342,14 @@ type AnswerEntry struct {
 	CreatedAt          time.Time  `json:"created_at,omitempty"`
 	UpdatedAt          time.Time  `json:"updated_at,omitempty"`
 	LastUsedAt         *time.Time `json:"last_used_at,omitempty"`
+}
+
+// AnswerJob names a job and is enough to link to its page.
+type AnswerJob struct {
+	ID      string `json:"id"`
+	Slug    string `json:"slug"`
+	Title   string `json:"title"`
+	Company string `json:"company"`
 }
 
 // CVDocument is one stored CV: the original file, what was read out of it, and
