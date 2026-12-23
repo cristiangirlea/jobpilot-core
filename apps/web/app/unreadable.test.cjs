@@ -53,7 +53,7 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
   }
   const Page=load(path.join(root,file)).default;
   const render=()=>{effects=[];tree=element(Page,{});return text(tree,"")};
-  return {sent,moved,kept,
+  return {sent,moved,kept,location,leave:()=>slots.forEach(s=>s?.clean?.()),
     async run(){for(let i=0;i<5;i++){render();for(const effect of effects)effect();await settle()}return render()},
     find(match){let hit;(function walk(n){if(hit||!n||typeof n!=="object")return;if(Array.isArray(n))return n.forEach(walk);
       if(match(n))return void(hit=n);walk(n.shown);walk(n.props?.children)})(tree);return hit}};
@@ -116,6 +116,80 @@ test("a link to a CV is used up, or says the CV is gone, only when the list was 
     const shown=await page.run();
     assert.deepEqual(page.moved,expected===message?[]:["/page"]);
     assert.deepEqual([message,"That CV no longer exists."].filter(x=>shown.includes(x)),[expected]);
+  }
+});
+
+const unlisted="7d3c1a52-9b0e-4c1f-8a64-2f5b9c0d1e3a",asked=`GET /cv/${unlisted}`;
+const linkedCV={...cv,id:unlisted,parsed:{warnings:[],summary:"Read in full."}},listed={...cv,id:"x-9",filename:"listed.md",parsed:{warnings:[],summary:"The one picked."}};
+// linking opens the page from a link to a CV that its list leaves out.
+const linking=(details,id=unlisted)=>mount("app/cv/page.tsx",request=>request==="GET /cv"?answer(200,[listed]):request==="GET /cv/x-9"?answer(200,listed):request.startsWith("GET /cv/")?details():answer(200,admin),{search:`?open=${id}`});
+
+test("a link opens a CV that the list leaves out, read once",async()=>{
+  let reads=0;
+  const page=linking(()=>reads++?answer(503,{error:"Busy."}):answer(200,linkedCV));
+  const shown=await page.run();
+  assert.match(shown,/example\.md/);
+  assert.match(shown,/Read in full\./);
+  assert.match(shown,/Approve for sending/);
+  assert.doesNotMatch(shown,/Busy|Loading/);
+  assert.deepEqual([page.moved,page.sent.filter(r=>r===asked).length],[["/page"],1]);
+  page.find(n=>n.type==="button"&&n.key==="x-9").props.onClick();
+  assert.match(await page.run(),/The one picked\./);
+});
+
+test("a link to a CV that is gone, or to none, says so and is used up",async()=>{
+  for(const [id,reads] of [[unlisted,1],["not-an-id",0],["..",0],[`${unlisted}/file`,0],[`../${unlisted}`,0],[unlisted.replaceAll("-","x"),0]]){
+    const page=linking(()=>answer(404,{error:"Record not found."}),id);
+    assert.match(await page.run(),/That CV no longer exists\./,id);
+    assert.deepEqual([page.moved,page.sent.filter(r=>/^GET \/cv\//.test(r)).length],[["/page"],reads],id);
+  }
+});
+
+test("a link to a CV that could not be asked for says why and is kept for a reload",async()=>{
+  for(const [details,expected] of [[proxyPage(),message],[answer(404),message],[answer(500,{error:"Something went wrong."}),"Something went wrong."]]){
+    const page=linking(()=>details),shown=await page.run();
+    assert.ok(shown.includes(expected),shown);
+    assert.doesNotMatch(shown,/no longer exists/);
+    assert.deepEqual(page.moved,[]);
+  }
+});
+
+test("a linked CV that answers late leaves the one picked since alone",async()=>{
+  for(const late of [answer(200,linkedCV),answer(404,{error:"Record not found."}),answer(500,{error:"Something went wrong."})]){
+    let arrive;const held=new Promise(resolve=>{arrive=()=>resolve(late)});
+    const page=linking(()=>held);
+    await page.run();
+    page.find(n=>n.type==="button"&&n.key==="x-9").props.onClick();
+    await page.run();arrive();await settle();
+    const shown=await page.run();
+    assert.match(shown,/The one picked\./);
+    assert.doesNotMatch(shown,/example\.md|no longer exists|Something went wrong/);
+  }
+});
+
+test("a linked CV that answers after the user left does not use up the next link",async()=>{
+  const another=page=>{page.location.href="/cv?open=x-9";page.location.search="?open=x-9"};
+  for(const pending of ["GET /cv",asked])for(const leave of [page=>page.leave(),another]){
+    let arrive;const held=new Promise(resolve=>{arrive=resolve});
+    const page=mount("app/cv/page.tsx",async request=>{if(request===pending)await held;return answer(200,request==="GET /cv"?[listed]:request===asked?linkedCV:admin)},{search:`?open=${unlisted}`});
+    await page.run();leave(page);arrive();await settle();
+    assert.deepEqual([page.moved,page.sent.includes(asked)],[[],pending===asked]);
+  }
+});
+
+test("a linked CV uploaded again shows its new parse",async()=>{
+  const again={...linkedCV,parsed:{warnings:[],summary:"Read anew."}};
+  for(const between of [true,false]){
+    let stored=linkedCV;
+    const page=mount("app/cv/page.tsx",request=>{
+      if(request==="POST /cv"){stored=again;return answer(200,again)}
+      return answer(200,request==="GET /cv"?[listed]:request===asked?stored:request==="GET /cv/x-9"?listed:admin)},{search:`?open=${unlisted}`});
+    assert.match(await page.run(),/Read in full\./);
+    if(between){page.find(n=>n.type==="button"&&n.key==="x-9").props.onClick();await page.run()}
+    page.find(n=>n.props?.type==="file").props.onChange({target:{files:[new Blob(["text"])]}});await settle();
+    const shown=await page.run();
+    assert.match(shown,/Read anew\./);
+    assert.doesNotMatch(shown,/Read in full\./);
   }
 });
 
