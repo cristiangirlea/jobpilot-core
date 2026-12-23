@@ -78,13 +78,15 @@ type RulesParts struct {
 
 // ExtractionSummary counts current catalog answers and the signed-in account's comparisons.
 type ExtractionSummary struct {
-	Scoring                string             `json:"scoring"`
-	Model                  string             `json:"model"`
-	PromptVersion          string             `json:"prompt_version"`
-	OpenJobs               int                `json:"open_jobs"`
-	CurrentExtractions     int                `json:"current_extractions"`
-	DroppedSeniority       int                `json:"dropped_seniority"`
-	RejectedAnswers        map[string]int     `json:"rejected_answers"`
+	Scoring            string         `json:"scoring"`
+	Model              string         `json:"model"`
+	PromptVersion      string         `json:"prompt_version"`
+	OpenJobs           int            `json:"open_jobs"`
+	CurrentExtractions int            `json:"current_extractions"`
+	DroppedSeniority   int            `json:"dropped_seniority"`
+	RejectedAnswers    map[string]int `json:"rejected_answers"`
+	// FailedPostings counts, by reason, the open jobs the model gave no answer for and is not asked about yet; nil without any.
+	FailedPostings         map[string]int     `json:"failed_postings,omitempty"`
 	SingleLine             ExtractionTexts    `json:"single_line"`
 	MultiLine              ExtractionTexts    `json:"multi_line"`
 	Compared               int                `json:"compared"`

@@ -101,6 +101,13 @@ func saveFixtureAnswer(t *testing.T, ctx context.Context, st *store.Store, answe
 	}
 }
 
+func deleteFixtureAnswer(t *testing.T, ctx context.Context, st *store.Store, jobID string) {
+	t.Helper()
+	if _, err := st.DB.Exec(ctx, `DELETE FROM job_extractions WHERE job_id=$1`, jobID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type shadowMatchSnapshot struct {
 	match  string
 	shadow string
@@ -393,6 +400,7 @@ func TestRescoreShadowAgainstPostgres(t *testing.T) {
 		t.Fatalf("notifications changed: %s, want %s", got, notificationBefore)
 	}
 	answer.Status, answer.Reason, answer.Extraction = "rejected", "not_json", nil
+	deleteFixtureAnswer(t, ctx, st, a.ID)
 	saveFixtureAnswer(t, ctx, st, answer)
 	if err := svc.RescoreShadow(ctx, a.ID); err != nil {
 		t.Fatal(err)

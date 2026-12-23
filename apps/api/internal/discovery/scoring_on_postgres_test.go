@@ -151,6 +151,16 @@ func TestRescoreWithExtractionAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = st.Job(ctx, userID, job.ID)
+	if err != nil || scoredParts(got.Match) != scoredParts(want) {
+		t.Fatalf("after a rejected answer over an accepted one, match = %s, %v, want the extraction's %s", scoredParts(got.Match), err, scoredParts(want))
+	}
+
+	deleteFixtureAnswer(t, ctx, st, job.ID)
+	saveFixtureAnswer(t, ctx, st, answer)
+	if err := svc.RescoreShadow(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.Job(ctx, userID, job.ID)
 	if err != nil || scoredParts(got.Match) != scoredParts(rules) {
 		t.Fatalf("after a rejected answer, match = %s, %v, want the rules' %s", scoredParts(got.Match), err, scoredParts(rules))
 	}

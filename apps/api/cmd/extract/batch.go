@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -43,6 +44,7 @@ type pendingPage struct {
 	Model         string                     `json:"model"`
 	PromptVersion string                     `json:"prompt_version"`
 	Jobs          []models.PendingExtraction `json:"jobs"`
+	Next          string                     `json:"next"`
 }
 
 type lengthStats struct {
@@ -54,6 +56,7 @@ type summary struct {
 	model, promptVersion                            string
 	dryRun, stopped, more                           bool
 	asked, stored, rejected, changed, gone, dropped int
+	recorded                                        int
 	reasons, failures                               map[string]int
 	elapsed, spent                                  time.Duration
 	lengths                                         [4]lengthStats
@@ -67,6 +70,11 @@ type outcome struct {
 	asked                   bool
 }
 
+// failedPosting is one the model gave no answer for, why, and which model and prompt it was.
+type failedPosting struct {
+	id, textHash, reason, model, prompt string
+}
+
 type batch struct {
 	cfg          config
 	api, model   *http.Client
@@ -74,7 +82,11 @@ type batch struct {
 	out          io.Writer
 	mu           sync.Mutex
 	dialFailures int
-	stats        summary
+	// answering says that the model has answered in this run, so that a failure is about its posting.
+	answering  bool
+	unanswered int
+	held       []failedPosting
+	stats      summary
 }
 
 func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
@@ -94,6 +106,10 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 	}
 	start := time.Now()
 	err := b.runPages(runCtx)
+	// Three failures and no answer look like a model server in trouble, and none of them is recorded.
+	if err == nil && b.unanswered < 3 {
+		b.recordFailures(runCtx, b.held)
+	}
 	if ctx.Err() != nil {
 		b.stats.stopped = true
 		err = errStopped
@@ -107,8 +123,9 @@ func run(ctx context.Context, cfg config, out io.Writer) (summary, error) {
 
 func (b *batch) runPages(ctx context.Context) error {
 	seen := make(map[string]bool)
+	after, found := "", false
 	for ctx.Err() == nil && (b.cfg.max == 0 || b.stats.asked < b.cfg.max) {
-		page, err := b.pending(ctx)
+		page, err := b.pending(ctx, after)
 		if err != nil {
 			return err
 		}
@@ -125,7 +142,6 @@ func (b *batch) runPages(ctx context.Context) error {
 			return errors.New("the command and the server use different prompt versions")
 		}
 		var jobs []models.PendingExtraction
-		found := false
 		for _, job := range page.Jobs {
 			if ctx.Err() != nil || (b.cfg.max > 0 && b.stats.asked+len(jobs) >= b.cfg.max) {
 				break
@@ -141,19 +157,27 @@ func (b *batch) runPages(ctx context.Context) error {
 			}
 			jobs = append(jobs, job)
 		}
+		if len(jobs) > 0 {
+			b.workPage(ctx, jobs, page.Model)
+			// A long run shows where it is, and a killed one leaves its last counts.
+			fmt.Fprintf(b.out, "Progress: asked %d, stored %d, rejected %d, failed %d\n", b.stats.asked, b.stats.stored, b.stats.rejected, b.stats.failed())
+		}
+		if page.Next != "" && page.Next != after {
+			after = page.Next
+			continue
+		}
 		if !found {
-			// A full page of postings already asked can hide older ones behind it.
+			// A server that names no next page can hide older postings behind a full one.
 			b.stats.more = len(page.Jobs) >= pageSize
 			return nil
 		}
-		b.workPage(ctx, jobs)
-		// A long run shows where it is, and a killed one leaves its last counts.
-		fmt.Fprintf(b.out, "Progress: asked %d, stored %d, rejected %d, failed %d\n", b.stats.asked, b.stats.stored, b.stats.rejected, b.stats.failed())
+		// Read from the top until nothing new has come in.
+		after, found = "", false
 	}
 	return nil
 }
 
-func (b *batch) workPage(ctx context.Context, jobs []models.PendingExtraction) {
+func (b *batch) workPage(ctx context.Context, jobs []models.PendingExtraction, model string) {
 	var workers sync.WaitGroup
 	queue := make(chan models.PendingExtraction)
 	for range min(b.cfg.concurrency, len(jobs)) {
@@ -162,7 +186,7 @@ func (b *batch) workPage(ctx context.Context, jobs []models.PendingExtraction) {
 				if ctx.Err() != nil {
 					return
 				}
-				b.process(ctx, job)
+				b.process(ctx, job, model)
 			}
 		})
 	}
@@ -178,24 +202,36 @@ send:
 	workers.Wait()
 }
 
-func (b *batch) process(ctx context.Context, job models.PendingExtraction) {
+func (b *batch) process(ctx context.Context, job models.PendingExtraction, model string) {
 	length := postingLength(job)
 	if ctx.Err() != nil {
 		return
 	}
 	start := time.Now()
-	answer, failure, dialFailed := b.ask(ctx, job)
+	answer, failed := b.ask(ctx, job)
 	var result outcome
+	var record []failedPosting
 	b.mu.Lock()
 	if ctx.Err() == nil {
-		result.failure = failure
-		if b.noteDial(dialFailed) {
+		result.failure = failed.kind
+		if b.noteDial(failed.dial) {
 			b.cancel(fmt.Errorf("the model server cannot be reached at %s", publicSetting(b.cfg.modelURL, b.cfg.token)))
+		}
+		if failed.kind == "" || failed.working {
+			b.answering = true
+		} else {
+			b.unanswered++
+		}
+		if failed.lasting && !b.cfg.dryRun {
+			b.held = append(b.held, failedPosting{job.ID, job.TextHash, failed.kind, model, extraction.PromptVersion})
+		}
+		if b.answering {
+			record, b.held = b.held, nil
 		}
 	}
 	b.mu.Unlock()
-	if failure == "" && !b.cfg.dryRun && ctx.Err() == nil {
-		result = b.post(ctx, job, answer)
+	if failed.kind == "" && !b.cfg.dryRun && ctx.Err() == nil {
+		result = b.post(ctx, map[string]string{"job_id": job.ID, "text_hash": job.TextHash, "answer": answer})
 	}
 	result.asked = true
 	result.length = length
@@ -203,6 +239,22 @@ func (b *batch) process(ctx context.Context, job models.PendingExtraction) {
 	b.mu.Lock()
 	b.stats.record(result)
 	b.mu.Unlock()
+	b.recordFailures(ctx, record)
+}
+
+// recordFailures has the server leave these postings out of its list for a while.
+func (b *batch) recordFailures(ctx context.Context, failed []failedPosting) {
+	for _, posting := range failed {
+		if ctx.Err() != nil {
+			return
+		}
+		if b.post(ctx, map[string]string{"job_id": posting.id, "text_hash": posting.textHash, "failure": posting.reason,
+			"model": posting.model, "prompt_version": posting.prompt}).status == "failed" {
+			b.mu.Lock()
+			b.stats.recorded++
+			b.mu.Unlock()
+		}
+	}
 }
 
 // noteDial counts connection failures in a row and reports the third.
@@ -215,9 +267,13 @@ func (b *batch) noteDial(failed bool) bool {
 	return b.dialFailures == 3
 }
 
-func (b *batch) pending(ctx context.Context) (pendingPage, error) {
+func (b *batch) pending(ctx context.Context, after string) (pendingPage, error) {
 	var page pendingPage
-	resp, err := doRequest(ctx, b.api, http.MethodGet, b.cfg.apiURL+pendingPath, b.cfg.token, nil)
+	path := pendingPath
+	if after != "" {
+		path += "&after=" + url.QueryEscape(after)
+	}
+	resp, err := doRequest(ctx, b.api, http.MethodGet, b.cfg.apiURL+path, b.cfg.token, nil)
 	if err != nil {
 		return page, fmt.Errorf("pending list request failed (%s)", transportKind(err))
 	}
@@ -234,7 +290,14 @@ func (b *batch) pending(ctx context.Context) (pendingPage, error) {
 	return page, nil
 }
 
-func (b *batch) ask(ctx context.Context, job models.PendingExtraction) (answer, failure string, dialFailed bool) {
+// failure is why the model gave no answer; its zero value means that it gave one.
+type failure struct {
+	kind string
+	// lasting: asking again would likely fail the same way. working: the model wrote, only too much.
+	dial, lasting, working bool
+}
+
+func (b *batch) ask(ctx context.Context, job models.PendingExtraction) (string, failure) {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -258,20 +321,26 @@ func (b *batch) ask(ctx context.Context, job models.PendingExtraction) (answer, 
 	if err != nil {
 		kind := transportKind(err)
 		var op *net.OpError
-		return "", kind, kind == "transport" && errors.As(err, &op) && op.Op == "dial"
+		return "", failure{kind: kind, dial: kind == "transport" && errors.As(err, &op) && op.Op == "dial", lasting: kind == "timeout"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "status", false
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusInternalServerError:
+			return "", failure{kind: "status", lasting: true}
+		}
+		return "", failure{kind: "status"}
 	}
 	var response struct {
 		Choices []json.RawMessage `json:"choices"`
 	}
 	if err := readJSON(resp, modelLimit, &response); err != nil {
-		return "", responseKind(err), false
+		kind := responseKind(err)
+		return "", failure{kind: kind, lasting: kind != "transport"}
 	}
+	unreadable := failure{kind: "bad_response", lasting: true}
 	if len(response.Choices) == 0 {
-		return "", "bad_response", false
+		return "", unreadable
 	}
 	var choice *struct {
 		FinishReason string `json:"finish_reason"`
@@ -279,22 +348,21 @@ func (b *batch) ask(ctx context.Context, job models.PendingExtraction) (answer, 
 			Content *string `json:"content"`
 		} `json:"message"`
 	}
-	if json.Unmarshal(response.Choices[0], &choice) != nil || choice == nil {
-		return "", "bad_response", false
+	if json.Unmarshal(response.Choices[0], &choice) != nil || choice == nil || choice.FinishReason == "" {
+		return "", unreadable
 	}
 	if choice.FinishReason != "stop" {
-		return "", "cut_off", false
+		return "", failure{kind: "cut_off", lasting: true, working: choice.FinishReason == "length"}
 	}
 	if choice.Message.Content == nil {
-		return "", "bad_response", false
+		return "", unreadable
 	}
-	return *choice.Message.Content, "", false
+	return *choice.Message.Content, failure{}
 }
 
-func (b *batch) post(ctx context.Context, job models.PendingExtraction, answer string) outcome {
-	resp, err := doRequest(ctx, b.api, http.MethodPost, b.cfg.apiURL+postPath, b.cfg.token, map[string]string{
-		"job_id": job.ID, "text_hash": job.TextHash, "answer": answer,
-	})
+// post sends one posting's result: its answer, or its failure.
+func (b *batch) post(ctx context.Context, result map[string]string) outcome {
+	resp, err := doRequest(ctx, b.api, http.MethodPost, b.cfg.apiURL+postPath, b.cfg.token, result)
 	if err != nil {
 		if ctx.Err() != nil {
 			return outcome{}
@@ -336,6 +404,8 @@ func (b *batch) post(ctx context.Context, job models.PendingExtraction, answer s
 		switch saved.Status {
 		case "ok":
 			return outcome{status: "ok", dropped: saved.Dropped}
+		case "failed":
+			return outcome{status: "failed"}
 		case "rejected":
 			if !safeReason.MatchString(saved.Reason) || publicSetting(saved.Reason, b.cfg.token) != saved.Reason {
 				saved.Reason = "other"
@@ -519,6 +589,7 @@ func (s summary) print(out io.Writer) {
 	for _, kind := range []string{"timeout", "status", "cut_off", "bad_response", "transport", "hash", "post_status", "post_transport"} {
 		fmt.Fprintf(out, "  %s: %d\n", kind, s.failures[kind])
 	}
+	fmt.Fprintf(out, "Failures recorded, not asked again for a week: %d\n", s.recorded)
 	fmt.Fprintf(out, "Dropped items: %d\nElapsed seconds: %.3f\nMean seconds per asked posting: %.3f\n", s.dropped, s.elapsed.Seconds(), meanSeconds(s.spent, s.asked))
 	fmt.Fprintf(out, "%-16s %6s %8s %6s %12s\n", "Text characters", "Asked", "Rejected", "Failed", "Mean seconds")
 	for i, label := range []string{"Under 2,000", "2,000-5,999", "6,000-11,999", "12,000 and over"} {

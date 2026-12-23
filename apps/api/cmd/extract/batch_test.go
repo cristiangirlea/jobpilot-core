@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -163,6 +165,7 @@ func TestFailedPostingsAreAskedOnce(t *testing.T) {
 		{"invalid JSON", "bad_response", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, marker) }},
 		{"no choices", "bad_response", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"choices":[]}`) }},
 		{"null choice", "bad_response", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"choices":[null]}`) }},
+		{"empty choice", "bad_response", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"choices":[{}]}`) }},
 		{"null content", "bad_response", func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":null}}]}`)
 		}},
@@ -177,7 +180,7 @@ func TestFailedPostingsAreAskedOnce(t *testing.T) {
 			if tc.handler == nil {
 				job.TextHash = "mismatch"
 			}
-			var calls, pages atomic.Int32
+			var calls, pages, recorded atomic.Int32
 			model := fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if tc.handler == nil {
@@ -189,7 +192,11 @@ func TestFailedPostingsAreAskedOnce(t *testing.T) {
 			api := fakeAPI(t, func(page int) []models.PendingExtraction {
 				pages.Store(int32(page))
 				return []models.PendingExtraction{job, job}
-			}, nil)
+			}, func(w http.ResponseWriter, r *http.Request) {
+				recorded.Add(1)
+				checkFailure(t, r, job, tc.kind)
+				reply(w, map[string]string{"status": "failed", "reason": tc.kind})
+			})
 			cfg := testConfig(api, model)
 			if tc.kind == "timeout" {
 				cfg.timeout = 30 * time.Millisecond
@@ -201,10 +208,251 @@ func TestFailedPostingsAreAskedOnce(t *testing.T) {
 			if tc.kind == "hash" {
 				wantAsked = 0
 			}
-			if err != nil || s.asked != wantAsked || (tc.kind != "timeout" && int(calls.Load()) != wantAsked) || s.failures[tc.kind] != 1 || len(s.failures) != 1 || pages.Load() != 2 {
-				t.Fatalf("unexpected failure results: %+v, %v, pages=%d, model calls=%d", s, err, pages.Load(), calls.Load())
+			if err != nil || s.asked != wantAsked || (tc.kind != "timeout" && int(calls.Load()) != wantAsked) || s.failures[tc.kind] != 1 || len(s.failures) != 1 || pages.Load() != 2 || s.recorded != wantAsked || int(recorded.Load()) != wantAsked {
+				t.Fatalf("unexpected failure results: %+v, %v, pages=%d, model calls=%d, recorded=%d", s, err, pages.Load(), calls.Load(), recorded.Load())
 			}
 		})
+	}
+}
+
+// checkFailure wants the request that records why the model gave no answer, and nothing of what it said.
+func checkFailure(t *testing.T, r *http.Request, job models.PendingExtraction, reason string) {
+	t.Helper()
+	var got map[string]string
+	want := map[string]string{"job_id": job.ID, "text_hash": job.TextHash, "failure": reason,
+		"model": "example-model", "prompt_version": extraction.PromptVersion}
+	if json.NewDecoder(r.Body).Decode(&got) != nil || r.Method != http.MethodPost || r.URL.Path != postPath || !maps.Equal(got, want) {
+		t.Errorf("failure sent as %s %s with other content than wanted", r.Method, r.URL.Path)
+	}
+}
+
+// Which failures are recorded: those of a posting, once the model is known to work.
+func TestOnlyFailuresOfAPostingAreRecorded(t *testing.T) {
+	broken := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { http.Error(w, marker, status) }
+	}
+	answers := func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "stop", "{}") }
+	empty := func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"choices":[{}]}`) }
+	filtered := func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "content_filter", "") }
+	cutOff := func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "length", "") }
+	for _, tc := range []struct {
+		name     string
+		replies  []http.HandlerFunc
+		recorded string
+		dryRun   bool
+	}{
+		{"the only posting", []http.HandlerFunc{broken(500)}, "0", false},
+		{"two", []http.HandlerFunc{broken(500), broken(400)}, "01", false},
+		{"three and no answer", []http.HandlerFunc{broken(500), broken(500), broken(500)}, "", false},
+		{"three, then an answer", []http.HandlerFunc{broken(500), broken(400), broken(413), answers, broken(422)}, "0124", false},
+		{"three, then a long answer", []http.HandlerFunc{broken(500), broken(500), broken(500), cutOff}, "0123", false},
+		{"one among busy answers", []http.HandlerFunc{broken(503), broken(500), broken(503)}, "", false},
+		{"two among busy answers, then one", []http.HandlerFunc{broken(500), broken(503), broken(500), answers}, "02", false},
+		{"three empty choices", []http.HandlerFunc{empty, empty, empty}, "", false},
+		{"two errors and an empty choice", []http.HandlerFunc{broken(500), broken(500), empty}, "", false},
+		{"two errors and an odd ending", []http.HandlerFunc{broken(500), broken(500), filtered}, "", false},
+		{"busy, refused or missing", []http.HandlerFunc{answers, broken(503), broken(429), broken(401), broken(403), broken(404), broken(302)}, "", false},
+		{"a dry run", []http.HandlerFunc{answers, broken(500), cutOff}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var jobs []models.PendingExtraction
+			for i := range tc.replies {
+				jobs = append(jobs, posting(fmt.Sprint(i), "Beschreibung"))
+			}
+			var calls atomic.Int32
+			model := fakeServer(t, func(w http.ResponseWriter, r *http.Request) { tc.replies[calls.Add(1)-1](w, r) })
+			recorded := ""
+			api := fakeAPI(t, func(int) []models.PendingExtraction { return jobs }, func(w http.ResponseWriter, r *http.Request) {
+				var in map[string]string
+				if json.NewDecoder(r.Body).Decode(&in) != nil {
+					t.Error("unreadable request")
+				}
+				if _, failed := in["failure"]; failed {
+					recorded += in["job_id"]
+					reply(w, map[string]string{"status": "failed"})
+					return
+				}
+				reply(w, map[string]string{"status": "ok"})
+			})
+			cfg := testConfig(api, model)
+			cfg.dryRun = tc.dryRun
+			s, out, err := checkedRun(t, context.Background(), cfg)
+			if err != nil || recorded != tc.recorded || s.recorded != len(tc.recorded) || s.asked != len(jobs) {
+				t.Fatalf("recorded %q, want %q: %+v, %v", recorded, tc.recorded, s, err)
+			}
+			if !strings.Contains(out, fmt.Sprintf("Failures recorded, not asked again for a week: %d\n", len(tc.recorded))) {
+				t.Errorf("output does not say how many were recorded:\n%s", out)
+			}
+		})
+	}
+}
+
+// A model server that cannot be reached says nothing about a posting.
+func TestAnUnreachableModelRecordsNothing(t *testing.T) {
+	api := fakeAPI(t, func(int) []models.PendingExtraction { return []models.PendingExtraction{posting("first", "Eins")} }, nil)
+	s, _, err := checkedRun(t, context.Background(), testConfig(api, "http://192.0.2.1:80"))
+	if err != nil || s.failures["transport"] != 1 || s.recorded != 0 {
+		t.Fatalf("unexpected results: %+v, %v", s, err)
+	}
+}
+
+// A failure the server did not take is not counted as recorded, and an older server refuses them all.
+func TestAFailureTheServerRefusesIsNotRecorded(t *testing.T) {
+	model := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "length", "") })
+	for _, status := range []int{400, 404, 409, 500} {
+		api := fakeAPI(t, func(int) []models.PendingExtraction { return []models.PendingExtraction{posting("first", "Eins")} },
+			func(w http.ResponseWriter, _ *http.Request) { http.Error(w, marker, status) })
+		s, _, err := checkedRun(t, context.Background(), testConfig(api, model))
+		if err != nil || s.recorded != 0 || s.failed() != 1 || s.changed != 0 || s.gone != 0 {
+			t.Errorf("status %d: %+v, %v", status, s, err)
+		}
+	}
+}
+
+// pagedAPI serves its pages by cursor, as the API does, and notes the cursors asked for.
+func pagedAPI(t *testing.T, pages map[string]pendingPage, asked *[]string) string {
+	t.Helper()
+	return fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			reply(w, map[string]string{"status": "ok"})
+			return
+		}
+		if r.URL.Query().Get("limit") != "200" {
+			t.Error("unexpected page size")
+		}
+		after := r.URL.Query().Get("after")
+		*asked = append(*asked, after)
+		if len(*asked) > 20 {
+			t.Error("the list is read for ever")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		page := pages[after]
+		page.Model, page.PromptVersion = "example-model", extraction.PromptVersion
+		reply(w, page)
+	})
+}
+
+func TestEveryPageIsRead(t *testing.T) {
+	list := func(ids ...string) (jobs []models.PendingExtraction) {
+		for _, id := range ids {
+			jobs = append(jobs, posting(id, "Beschreibung"))
+		}
+		return jobs
+	}
+	model := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "stop", "{}") })
+	for _, tc := range []struct {
+		name  string
+		pages map[string]pendingPage
+		max   int
+		asked int
+		reads []string
+	}{
+		{"three pages, one more pass", map[string]pendingPage{"": {Jobs: list("a", "b"), Next: "2&x"}, "2&x": {Jobs: list("c", "d"), Next: "3"}, "3": {Jobs: list("e")}}, 0, 5, []string{"", "2&x", "3", "", "2&x", "3"}},
+		{"a page of known ones hides nothing", map[string]pendingPage{"": {Jobs: list("a", "a"), Next: "2"}, "2": {Jobs: list("a"), Next: "3"}, "3": {Jobs: list("b")}}, 0, 2, []string{"", "2", "3", "", "2", "3"}},
+		{"an empty last page", map[string]pendingPage{"": {Jobs: list("a"), Next: "2"}, "2": {}}, 0, 1, []string{"", "2", "", "2"}},
+		{"a limit across pages", map[string]pendingPage{"": {Jobs: list("a", "b"), Next: "2"}, "2": {Jobs: list("c", "d"), Next: "3"}}, 3, 3, []string{"", "2"}},
+		{"a page that names itself", map[string]pendingPage{"": {Jobs: list("a"), Next: "2"}, "2": {Jobs: list("b"), Next: "2"}}, 0, 2, []string{"", "2", "", "2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads []string
+			cfg := testConfig(pagedAPI(t, tc.pages, &reads), model)
+			cfg.max = tc.max
+			s, _, err := checkedRun(t, context.Background(), cfg)
+			if err != nil || s.asked != tc.asked || s.stored != tc.asked || s.more || !slices.Equal(reads, tc.reads) {
+				t.Fatalf("read %q, want %q: %+v, %v", reads, tc.reads, s, err)
+			}
+		})
+	}
+}
+
+// A posting that arrives, closes or is edited while the pages are read.
+func TestTheListChangesDuringARun(t *testing.T) {
+	model := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) { modelReply(w, "stop", "{}") })
+	first := []models.PendingExtraction{posting("a", "Eins"), posting("b", "Zwei")}
+	edited, arrived := posting("a", "Geändert"), posting("d", "Vier")
+	reads, posted := []string{}, []string{}
+	api := fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var in map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			posted = append(posted, in["job_id"])
+			reply(w, map[string]string{"status": "ok"})
+			return
+		}
+		after := r.URL.Query().Get("after")
+		page := pendingPage{Model: "example-model", PromptVersion: extraction.PromptVersion}
+		switch reads = append(reads, after); len(reads) {
+		case 1:
+			page.Jobs, page.Next = first, "2"
+		case 2: // What followed has closed.
+		case 3, 4:
+			page.Jobs = []models.PendingExtraction{arrived, edited}
+		default:
+			t.Error("the list is read for ever")
+		}
+		reply(w, page)
+	})
+	s, _, err := checkedRun(t, context.Background(), testConfig(api, model))
+	if err != nil || s.asked != 3 || !slices.Equal(posted, []string{"a", "b", "d"}) || !slices.Equal(reads, []string{"", "2", "", ""}) {
+		t.Fatalf("asked about %q, read %q: %+v, %v", posted, reads, s, err)
+	}
+}
+
+// Failures still held when a run is stopped, or when the server's prompt changes, are not recorded.
+func TestHeldFailuresOfAnUnfinishedRunAreDropped(t *testing.T) {
+	jobs := []models.PendingExtraction{posting("a", "Eins"), posting("b", "Zwei")}
+	for _, stop := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var calls, pages atomic.Int32
+		model := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 2 && stop {
+				cancel()
+			}
+			http.Error(w, marker, http.StatusInternalServerError)
+		})
+		api := fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("stopped %t: a failure was sent", stop)
+			}
+			page := pendingPage{Model: "example-model", PromptVersion: extraction.PromptVersion, Jobs: jobs, Next: "2"}
+			if pages.Add(1) == 2 {
+				page.PromptVersion = "another"
+			}
+			reply(w, page)
+		})
+		s, _, err := checkedRun(t, ctx, testConfig(api, model))
+		if err == nil || errors.Is(err, errStopped) != stop || s.recorded != 0 {
+			t.Errorf("stopped %t: %+v, %v", stop, s, err)
+		}
+	}
+}
+
+// A held failure is sent with the model its posting was asked with, not with the server's newest.
+func TestAHeldFailureKeepsItsModel(t *testing.T) {
+	model := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, marker, http.StatusInternalServerError)
+	})
+	var pages atomic.Int32
+	sent := map[string]string{}
+	api := fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var in map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			sent[in["job_id"]] = in["model"]
+			http.Error(w, `{"error":"changed"}`, http.StatusConflict)
+			return
+		}
+		page := pendingPage{Model: "first", PromptVersion: extraction.PromptVersion, Jobs: []models.PendingExtraction{posting("a", "Eins")}, Next: "2"}
+		if pages.Add(1) > 1 {
+			page = pendingPage{Model: "second", PromptVersion: extraction.PromptVersion, Jobs: []models.PendingExtraction{posting("b", "Zwei")}}
+		}
+		reply(w, page)
+	})
+	s, _, err := checkedRun(t, context.Background(), testConfig(api, model))
+	if err != nil || s.recorded != 0 || !maps.Equal(sent, map[string]string{"a": "first", "b": "second"}) {
+		t.Fatalf("sent %v: %+v, %v", sent, s, err)
 	}
 }
 
@@ -560,13 +808,17 @@ func TestResponseLimits(t *testing.T) {
 				}
 				modelReply(w, "stop", marker)
 			})
+			var recorded atomic.Int32
 			api := fakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 				if tc.endpoint == "pending" || (tc.endpoint == "post" && r.Method == http.MethodPost) {
 					oversized(w)
 					return
 				}
 				if r.Method != http.MethodGet {
-					t.Error("unexpected API POST")
+					checkFailure(t, r, posting(marker, "Beschreibung"), tc.failure)
+					recorded.Add(1)
+					reply(w, map[string]string{"status": "failed"})
+					return
 				}
 				reply(w, pendingPage{Model: "example-model", PromptVersion: extraction.PromptVersion, Jobs: []models.PendingExtraction{posting(marker, "Beschreibung")}})
 			})
@@ -577,6 +829,9 @@ func TestResponseLimits(t *testing.T) {
 				}
 			} else if err != nil || s.asked != 1 || s.failures[tc.failure] != 1 {
 				t.Fatalf("oversized response outcome: %+v, %v", s, err)
+			}
+			if want := map[string]int{"model": 1}[tc.endpoint]; int(recorded.Load()) != want || s.recorded != want {
+				t.Errorf("recorded %d failures, counted %d, want %d", recorded.Load(), s.recorded, want)
 			}
 		})
 	}

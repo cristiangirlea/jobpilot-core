@@ -148,6 +148,10 @@ func extractionSummary(ctx context.Context, db extractionDB, u, model, promptVer
 				AND x.created_at=(m.shadow_evaluation->>'answered_at')::timestamptz
 		), rejected AS (
 			SELECT reason, count(*) AS count FROM open_jobs WHERE status='rejected' GROUP BY reason
+		), waiting AS (
+			SELECT f.reason, count(*) AS count FROM open_jobs o JOIN jobs j ON j.id=o.job_id
+				JOIN extraction_failures f ON f.job_id=j.id AND f.model=$2 AND f.prompt_version=$3 AND `+failureWaits+`
+			WHERE o.extraction_id IS NULL GROUP BY f.reason
 		), differences AS (
 			SELECT min, max, count(c.extraction_score) AS count
 			FROM ranges LEFT JOIN compared c ON c.extraction_score-c.rules_score BETWEEN min AND max
@@ -176,6 +180,7 @@ func extractionSummary(ctx context.Context, db extractionDB, u, model, promptVer
 			count(*) FILTER (WHERE NOT single_line), count(extraction_id) FILTER (WHERE NOT single_line),
 			count(*) FILTER (WHERE NOT single_line AND status='rejected'),
 			(SELECT COALESCE(jsonb_object_agg(reason, count), '{}'::jsonb) FROM rejected),
+			(SELECT jsonb_object_agg(reason, count) FROM waiting),
 			(SELECT jsonb_agg(differences ORDER BY min) FROM differences),
 			(SELECT jsonb_agg(parts ORDER BY min) FROM parts),
 			(SELECT compared FROM threshold), (SELECT would_reach FROM threshold), (SELECT would_fall FROM threshold)
@@ -183,7 +188,7 @@ func extractionSummary(ctx context.Context, db extractionDB, u, model, promptVer
 		&out.OpenJobs, &out.CurrentExtractions, &out.DroppedSeniority,
 		&out.SingleLine.OpenJobs, &out.SingleLine.Answered, &out.SingleLine.Rejected,
 		&out.MultiLine.OpenJobs, &out.MultiLine.Answered, &out.MultiLine.Rejected,
-		&out.RejectedAnswers, &out.ScoreDifferences, &out.DifferenceParts,
+		&out.RejectedAnswers, &out.FailedPostings, &out.ScoreDifferences, &out.DifferenceParts,
 		&out.Compared, &out.WouldReachMinScore, &out.WouldFallBelowMinScore,
 	)
 	return out, err

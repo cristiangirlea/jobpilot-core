@@ -217,6 +217,12 @@ import (
 //	   sent_cv, the file it was sent with (empty fields: the form took no
 //	   CV), and an application history entry's
 //	   cv carries that file's fingerprint; both outlast the CV itself.
+//	41: a rejected answer sent to POST /api/extractions no longer replaces
+//	   an accepted one for the same text. It also takes a failure, with the
+//	   model and prompt_version it happened with, in place of the answer (409
+//	   when either changed since), and GET /api/extractions/pending leaves
+//	   that posting out for seven days, or until its text, the model or the
+//	   prompt changes. The list takes after, from the next of the page before.
 //
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
@@ -232,7 +238,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 40
+const Contract = 41
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -286,7 +292,7 @@ type Server struct {
 	// rescoreTimeout replaces the one minute a re-score may take, in tests.
 	rescoreTimeout time.Duration
 	// pendingJobs replaces the store's pending list in tests.
-	pendingJobs func(ctx context.Context, model, promptVersion string, limit int) ([]models.PendingExtraction, error)
+	pendingJobs func(ctx context.Context, model, promptVersion, after string, limit int) (jobs []models.PendingExtraction, next string, err error)
 	// extractionShown replaces reading the extraction a match was scored with, in tests.
 	extractionShown func(ctx context.Context, userID, jobID string) (*models.Extraction, error)
 	// extractionCounts replaces the store's summary in tests.
