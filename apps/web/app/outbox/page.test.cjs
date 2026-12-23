@@ -35,8 +35,13 @@ function page(state,respond){
   const find=(tree,match)=>{let hit;(function walk(node){if(hit)return;if(Array.isArray(node))return node.forEach(walk);if(!node||typeof node!=="object")return;if(match(node))return void(hit=node);if(typeof node.type==="function"&&node.type.name!=="")return walk(node.type(node.props));walk(node.props?.children)})(tree);return hit};
   const render=()=>{slot=0;return exports.default()};
   const button=label=>find(render(),n=>n.type==="button"&&n.props.children===label);
+  const text=node=>node===null||node===undefined||typeof node==="boolean"?"":typeof node!=="object"?String(node):Array.isArray(node)?node.map(text).join(" ")
+    :typeof node.type==="function"?text(node.type(node.props)):text(node.props?.children);
   return {
-    click:async label=>{button(label).props.onClick();for(let i=0;i<20;i++)await new Promise(setImmediate)},
+    text:()=>text(render()),button,
+    // As in a browser: only an option that is there can be picked, and only an enabled button pressed.
+    pick:value=>{const select=find(render(),n=>n.type==="select");assert.ok(find(select,n=>n.type==="option"&&n.props.value===value),`no option ${value}`);select.props.onChange({target:{value}})},
+    click:async label=>{const pressed=button(label);assert.ok(pressed&&!pressed.props.disabled,`${label} cannot be pressed`);pressed.props.onClick();for(let i=0;i<20;i++)await new Promise(setImmediate)},
     shows:text=>!!find(render(),n=>n.props?.children===text),
     sent,values};
 }
@@ -87,4 +92,116 @@ test("removing needs no version",async()=>{
   await p.click("Remove");
   assert.equal(p.sent[0].path,"/outbox/o-1/cancel");
   assert.deepEqual({...p.sent[0].body},{});
+});
+
+const cv=(id,extra)=>({id,filename:"cv.pdf",kind:"tailored",approved:true,fingerprint:`${id}-0123456789`,...extra});
+const first=cv("aaaaaaaa",{label:"Backend CV",role_family:"backend"}),second=cv("bbbbbbbb",{label:"Data CV",role_family:"data",approved:false});
+const carrying={...shown,status:"approved",approved_at:"2026-01-01T00:00:00Z",cv_document_id:first.id,cv_decision:"reused",cv:first};
+
+test("the review names the exact CV, and choosing another names the version shown",async()=>{
+  const chosen={...carrying,status:"needs_review",approved_at:undefined,cv_document_id:second.id,cv_decision:"chosen",cv:second,version:4};
+  const p=page({0:[carrying],1:carrying},request=>({status:200,body:request.path==="/cv"?[first,second]:request.method==="POST"?chosen:[chosen]}));
+  assert.match(p.text(),/A tailored CV kept from before · cv\.pdf · version aaaaaaaa/);
+  await p.click("Choose CV");
+  assert.match(p.text(),/Backend CV · version aaaaaaaa · backend · approved/);
+  assert.match(p.text(),/Data CV · version bbbbbbbb · data · not approved/);
+  p.pick(second.id);
+  assert.equal(p.sent.length,1,"looking through the list changes nothing");
+  await p.click("Use this CV");
+  assert.equal(`${p.sent[1].method} ${p.sent[1].path}`,"POST /outbox/o-1/cv");
+  assert.deepEqual({...p.sent[1].body},{cv_document_id:second.id,version:3});
+  assert.match(p.text(),/The CV you chose · cv\.pdf · version bbbbbbbb/);
+  assert.match(p.values[3],/^CV chosen\./);
+});
+
+test("the CV already attached can be confirmed as the choice",async()=>{
+  const p=page({0:[carrying],1:carrying},request=>({status:200,body:request.path==="/cv"?[first,second]:request.method==="POST"?{...carrying,cv_decision:"chosen"}:[carrying]}));
+  await p.click("Choose CV");
+  await p.click("Use this CV");
+  assert.deepEqual({...p.sent[1].body},{cv_document_id:first.id,version:3});
+});
+
+test("a choice refused because the application changed shows it as it is now",async()=>{
+  const refused="This application changed since you opened it, so its CV was not changed. Check it as it is now.";
+  const p=page({0:[carrying],1:carrying},request=>request.method==="POST"?{status:409,body:{error:refused,code:"outbox_changed"}}
+    :{status:200,body:request.path==="/cv"?[first,second]:request.path==="/outbox"?[now]:now});
+  await p.click("Choose CV");p.pick(second.id);await p.click("Use this CV");
+  assert.equal(p.values[2],refused);
+  assert.equal(p.values[1].version,4);
+});
+
+test("an application whose CV is gone offers one, and nothing is sent until one is picked",async()=>{
+  const bare={...shown,status:"needs_review",cv_decision:"reused"};
+  const p=page({0:[bare],1:bare},()=>({status:200,body:[first]}));
+  assert.match(p.text(),/No CV is attached\./);
+  await p.click("Choose CV");
+  assert.equal(p.button("Use this CV").props.disabled,true);
+  p.pick(first.id);
+  assert.equal(p.button("Use this CV").props.disabled,false);
+});
+
+test("a list of CVs that cannot be read says so and keeps the CV",async()=>{
+  const p=page({0:[carrying],1:carrying},()=>({status:500,body:{error:"Internal server error"}}));
+  await p.click("Choose CV");
+  assert.ok(p.button("Choose CV"));
+  assert.equal(p.button("Use this CV"),undefined);
+  assert.ok(Object.values(p.values).includes("Internal server error"));
+});
+
+test("a sent application shows the file it was sent with, also once deleted, and offers no change",()=>{
+  const sent_cv={document_id:first.id,filename:"sent.pdf",fingerprint:"cccccccc11"};
+  for(const [entry,words] of [[{...carrying,status:"sent",sent_cv},/Sent with sent\.pdf · version cccccccc(?! · since)/],[{...shown,status:"sent",sent_cv},/Sent with sent\.pdf · version cccccccc · since deleted/]]){
+    const p=page({0:[entry],1:entry},()=>({status:200,body:[]}));
+    assert.match(p.text(),words);
+    assert.equal(p.button("Choose CV"),undefined);
+  }
+  for(const status of ["sending","failed","cancelled"])
+    assert.equal(page({0:[carrying],1:{...carrying,status}},()=>({status:200,body:[]})).button("Choose CV"),undefined,status);
+});
+
+test("an application sent through a form that took no CV says so and names none",()=>{
+  const entry={...carrying,status:"sent",cv:{...first,alignment:0.4},sent_cv:{document_id:"",filename:"",fingerprint:""}};
+  const shows=page({0:[entry],1:entry},()=>({status:200,body:[]})).text();
+  assert.match(shows,/Sent without a CV: the employer's form did not ask for one\./);
+  assert.doesNotMatch(shows,/cv\.pdf|version|Covers|Preview/);
+});
+
+test("every stored CV can be chosen: the attached one is always there, older ones are a hundred away",async()=>{
+  const many=Array.from({length:100},(_,i)=>cv(`c${i}`,{label:`CV ${i}`})),oldest=cv("oldest00",{label:"The oldest"});
+  const entry={...carrying,status:"ready",cv_document_id:oldest.id,cv:oldest};
+  const p=page({0:[entry],1:entry},request=>({status:200,body:request.path==="/cv"?many:request.path==="/cv?offset=100"?[many[99],oldest]:request.method==="POST"?entry:[entry]}));
+  await p.click("Choose CV");
+  assert.equal(p.text().match(/The oldest · version/g).length,1);
+  assert.equal(p.button("Use this CV").props.disabled,false);
+  await p.click("Show older CVs");
+  assert.equal(p.text().match(/The oldest · version/g).length,1);
+  assert.equal(p.text().match(/CV 99 · version/g).length,1);
+  assert.equal(p.button("Show older CVs"),undefined);
+  await p.click("Use this CV");
+  assert.deepEqual({...p.sent.find(request=>request.method==="POST").body},{cv_document_id:oldest.id,version:3});
+});
+
+test("older CVs that cannot be read leave the list as it is",async()=>{
+  const many=Array.from({length:100},(_,i)=>cv(`c${i}`,{label:`CV ${i}`}));
+  const p=page({0:[carrying],1:carrying},request=>request.path==="/cv"?{status:200,body:many}:{status:500,body:{error:"Internal server error"}});
+  await p.click("Choose CV");await p.click("Show older CVs");
+  assert.match(p.text(),/CV 99 · version/);
+  assert.ok(p.button("Show older CVs"));
+  assert.ok(Object.values(p.values).includes("Internal server error"));
+});
+
+test("coverage is said of the job it was measured on, which the entry does not know",()=>{
+  for(const cv_decision of ["generated","chosen","reused"]){
+    const entry={...carrying,cv_decision,cv:{...first,alignment:0.4}};
+    assert.match(page({0:[entry],1:entry},()=>({status:200,body:[]})).text().replace(/\s+/g," "),/Covers 40 ?% of the technologies of the job it was written for\./,cv_decision);
+  }
+});
+
+test("a CV from further down the list can be chosen",async()=>{
+  const many=Array.from({length:100},(_,i)=>cv(`c${i}`,{label:`CV ${i}`})),older=cv("older000",{label:"An older one"});
+  const p=page({0:[carrying],1:carrying},request=>({status:200,body:request.path==="/cv"?many:request.path==="/cv?offset=100"?[older]:request.method==="POST"?carrying:[carrying]}));
+  await p.click("Choose CV");
+  assert.doesNotMatch(p.text(),/An older one/);
+  await p.click("Show older CVs");p.pick(older.id);await p.click("Use this CV");
+  assert.deepEqual({...p.sent.find(request=>request.method==="POST").body},{cv_document_id:older.id,version:3});
 });

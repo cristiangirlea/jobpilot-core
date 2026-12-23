@@ -111,8 +111,31 @@ type OutboxSummary struct {
 	UpdatedAt   time.Time   `json:"updated_at"`
 }
 
+// OutboxCV is the CV an entry carries, as it is now. Fingerprint, the SHA-256
+// of the file, tells two CVs with the same name apart.
+type OutboxCV struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label,omitempty"`
+	Filename    string   `json:"filename"`
+	Kind        string   `json:"kind"`
+	RoleFamily  string   `json:"role_family,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Approved    bool     `json:"approved"`
+	Alignment   *float64 `json:"alignment,omitempty"`
+	Missing     []string `json:"missing,omitempty"`
+}
+
+// SentCV is the file a sent application carried.
+type SentCV struct {
+	DocumentID  string `json:"document_id"`
+	Filename    string `json:"filename"`
+	Fingerprint string `json:"fingerprint"`
+}
+
 type OutboxDetail struct {
 	OutboxSummary
+	CV                *OutboxCV      `json:"cv,omitempty"`
+	SentCV            *SentCV        `json:"sent_cv,omitempty"`
 	ApplicationID     string         `json:"application_id,omitempty"`
 	CVDocumentID      string         `json:"cv_document_id,omitempty"`
 	CoverLetter       string         `json:"cover_letter"`
@@ -143,6 +166,8 @@ type OutboxEntry struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	Job               *Job           `json:"job,omitempty"`
+	CV                *OutboxCV      `json:"cv,omitempty"`
+	SentCV            *SentCV        `json:"sent_cv,omitempty"`
 }
 
 func summarizeOutbox(x OutboxEntry) OutboxSummary {
@@ -163,7 +188,7 @@ func summarizeOutbox(x OutboxEntry) OutboxSummary {
 func detailOutbox(x OutboxEntry) OutboxDetail {
 	out := OutboxDetail{
 		OutboxSummary: summarizeOutbox(x), ApplicationID: x.ApplicationID,
-		CVDocumentID: x.CVDocumentID, CoverLetter: x.CoverLetter,
+		CVDocumentID: x.CVDocumentID, CV: x.CV, SentCV: x.SentCV, CoverLetter: x.CoverLetter,
 		CoverLetterSource: x.CoverLetterSource, Answers: x.Answers, Error: x.Error,
 	}
 	if out.Answers == nil {

@@ -2,6 +2,8 @@ package sender
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -155,6 +157,8 @@ func (s *Service) submit(ctx context.Context, claim store.OutboxClaim) error {
 		}
 		sub.CV = &File{Name: doc.Filename, ContentType: doc.ContentType, Data: data}
 		cvUpdatedAt = &doc.UpdatedAt
+		sum := sha256.Sum256(data)
+		claim.CV = &models.SentCV{DocumentID: doc.ID, Filename: doc.Filename, Fingerprint: hex.EncodeToString(sum[:])}
 		break
 	}
 	sub.BeforePost = func() error { return s.Store.RecordSubmitAttempt(ctx, claim, cvUpdatedAt) }

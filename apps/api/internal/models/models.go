@@ -159,7 +159,9 @@ type HistoryEntry struct {
 type HistoryCV struct {
 	DocumentID string `json:"document_id,omitempty"`
 	Filename   string `json:"filename,omitempty"`
-	VersionAt  string `json:"version_at,omitempty"`
+	// Fingerprint is the SHA-256 of the file that was sent.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	VersionAt   string `json:"version_at,omitempty"`
 }
 
 type Job struct {
@@ -423,6 +425,16 @@ type OutboxEntry struct {
 	Version           int64          `json:"version"` // raised each time the entry is prepared again
 	Job               *Job           `json:"job,omitempty"`
 	CV                *OutboxCV      `json:"cv,omitempty"`
+	SentCV            *SentCV        `json:"sent_cv,omitempty"` // of a sent entry only
+}
+
+// SentCV is the CV file an application was sent with; its fields are empty when
+// the employer's form took none. It stays as it was when
+// the CV is deleted.
+type SentCV struct {
+	DocumentID  string `json:"document_id"`
+	Filename    string `json:"filename"`
+	Fingerprint string `json:"fingerprint"` // SHA-256 of the file
 }
 
 // OutboxCV is the CV an outbox entry carries, read as it is now rather than as
@@ -430,12 +442,15 @@ type OutboxEntry struct {
 // absent when the CV was deleted. Alignment and Missing come from a tailored
 // CV's parse (parsed.tailored); Alignment is nil for a CV that was not tailored.
 type OutboxCV struct {
-	ID        string   `json:"id"`
-	Filename  string   `json:"filename"`
-	Kind      string   `json:"kind"`
-	Approved  bool     `json:"approved"`
-	Alignment *float64 `json:"alignment,omitempty"`
-	Missing   []string `json:"missing,omitempty"`
+	ID          string   `json:"id"`
+	Label       string   `json:"label,omitempty"`
+	Filename    string   `json:"filename"`
+	Kind        string   `json:"kind"`
+	RoleFamily  string   `json:"role_family,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"` // SHA-256 of the file: a CV's file never changes
+	Approved    bool     `json:"approved"`
+	Alignment   *float64 `json:"alignment,omitempty"`
+	Missing     []string `json:"missing,omitempty"`
 }
 
 // Invite is a single-use sign-up code an admin created. The code itself is

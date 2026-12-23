@@ -205,6 +205,18 @@ import (
 //	39: POST /api/account/verification answers 503 when the email cannot be
 //	   queued, and the earlier link keeps working. It used to answer 202 and
 //	   retire that link.
+//	40: POST /api/outbox/{id}/cv (a browser session only) attaches the CV the
+//	   user chooses, named with the version of the entry they saw (409 with
+//	   code outbox_changed when it changed since), and withdraws an approval
+//	   given with another CV. Preparing the application again keeps a chosen
+//	   CV (cv_decision "chosen"), and says so in a notice when it replaces
+//	   any other. A job whose kind of role is unknown blocks approval until
+//	   the user chooses its CV, for entries prepared before too. GET /api/cv
+//	   takes offset, to read past its first 100. cv also carries label,
+//	   role_family and fingerprint (the file's SHA-256), a sent entry carries
+//	   sent_cv, the file it was sent with (empty fields: the form took no
+//	   CV), and an application history entry's
+//	   cv carries that file's fingerprint; both outlast the CV itself.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -214,7 +226,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 39
+const Contract = 40
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -245,6 +257,9 @@ var errNotRescored = errors.New("matches not re-scored")
 
 // ApprovalNeedsSession is the refusal an agent token gets from the approve route.
 const ApprovalNeedsSession = "Approve applications in the web app: approving one is your consent to send it, which an agent token cannot give."
+
+// CVChoiceNeedsSession is the refusal an agent token gets from the CV choice route.
+const CVChoiceNeedsSession = "Choose an application's CV in the web app: which CV an employer gets is your decision, which an agent token cannot make."
 
 // RepairNeedsSession is the refusal an agent token gets from the repair decision route.
 const RepairNeedsSession = "Review profile repairs in the web app: applying, rejecting or restoring one is your decision, which an agent token cannot make."
@@ -390,6 +405,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/outbox", p(s.listOutbox))
 	m.Handle("GET /api/outbox/{id}", p(s.getOutboxEntry))
 	m.Handle("POST /api/outbox/{id}/approve", consent(s.requireVerified(s.approveOutboxEntry)))
+	m.Handle("POST /api/outbox/{id}/cv", w(auth.RequireSession(CVChoiceNeedsSession, http.HandlerFunc(s.chooseOutboxCV)).ServeHTTP))
 	m.Handle("POST /api/outbox/{id}/cancel", w(s.cancelOutboxEntry))
 	m.Handle("POST /api/profile/repairs", w(s.proposeProfileRepair))
 	m.Handle("GET /api/profile/repairs", p(s.listProfileRepairs))

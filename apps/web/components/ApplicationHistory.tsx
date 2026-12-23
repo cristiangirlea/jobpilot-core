@@ -25,7 +25,7 @@ export function ApplicationHistory({history}:{history?:History}){
    {entry.requisition&&<p>Requisition: {entry.requisition}</p>}
    <p>Source: {entry.source}</p><p>Evidence: {entry.evidence_kind} - {entry.evidence_ref}</p>
    {!entry.in_window&&<p className="muted">Outside the lookback</p>}
-   <p>{entry.cv?.document_id?<>CV used: {entry.cv.filename||`a file no longer stored (document ${entry.cv.document_id})`}{entry.cv.version_at&&` (${entry.cv.version_at.slice(0,10)})`}</>:entry.cv_label?<>CV used: {entry.cv_label}</>:"CV used: Unknown. The previous application still counts."}</p>
+   <p>{entry.cv?.document_id?<>CV used: {entry.cv.filename||`a file no longer stored (document ${entry.cv.document_id})`}{entry.cv.fingerprint&&` · version ${entry.cv.fingerprint.slice(0,8)}`}{entry.cv.version_at&&` (${entry.cv.version_at.slice(0,10)})`}</>:entry.cv_label?<>CV used: {entry.cv_label}</>:"CV used: Unknown. The previous application still counts."}</p>
    {entry.job_id&&<p><Link className="text-moss underline" href={`/jobs/${encodeURIComponent(entry.job_id)}`}>View recorded job</Link></p>}
    {entry.canonical_url&&<p>Canonical URL (reference only): {entry.canonical_url}</p>}
   </article>)}

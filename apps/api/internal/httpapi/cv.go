@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -115,7 +116,15 @@ func (s *Server) uploadCV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCVs(w http.ResponseWriter, r *http.Request) {
-	x, e := s.Store.ListCVs(r.Context(), auth.UserID(r.Context()))
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		var err error
+		if offset, err = strconv.Atoi(raw); err != nil || offset < 0 || offset > 1<<30 {
+			problem(w, 422, "offset must be a whole number, 0 or more.")
+			return
+		}
+	}
+	x, e := s.Store.ListCVsFrom(r.Context(), auth.UserID(r.Context()), offset)
 	respond(w, x, e)
 }
 

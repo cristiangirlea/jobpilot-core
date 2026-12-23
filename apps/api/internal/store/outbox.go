@@ -15,7 +15,7 @@ import (
 	"jobpilot/core/api/internal/models"
 )
 
-const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at,version`
+const outboxColumns = `id,job_id,application_id,status,channel,ats_provider,cv_document_id,cv_decision,cover_letter,cover_letter_source,form,answers,blockers,notices,needs_review,error,created_at,updated_at,approved_at,sent_at,version,sent_cv`
 
 // outboxSelect reads entries with the CV each one carries, in one join. The
 // join is scoped to the entry's user, so a CV id that is not theirs never
@@ -27,7 +27,7 @@ var outboxSelect = `SELECT o.` + strings.ReplaceAll(outboxColumns, ",", ",o.") +
 // from a tailored CV's parse, so the whole document is never read for it. The
 // parse's shape is not enforced by the schema, so its values are read as raw
 // JSON and decoded in Go: a malformed one is left out, never fails the query.
-const outboxCVColumns = `c.id,c.filename,c.kind,c.approved,c.parsed->'tailored'->'alignment',c.parsed->'tailored'->'missing'`
+const outboxCVColumns = `c.id,c.label,c.filename,c.kind,c.role_family,c.fingerprint,c.approved,c.parsed->'tailored'->'alignment',c.parsed->'tailored'->'missing'`
 
 func scanOutbox(row pgx.Row) (models.OutboxEntry, error) {
 	return scanOutboxRow(row, false)
@@ -40,11 +40,11 @@ func scanOutboxWithCV(row pgx.Row) (models.OutboxEntry, error) {
 func scanOutboxRow(row pgx.Row, withCV bool) (models.OutboxEntry, error) {
 	var entry models.OutboxEntry
 	var application, cvDocument *string
-	var form, answers []byte
+	var form, answers, sentCV []byte
 	dest := []any{&entry.ID, &entry.JobID, &application, &entry.Status, &entry.Channel, &entry.ATSProvider,
 		&cvDocument, &entry.CVDecision, &entry.CoverLetter, &entry.CoverLetterSource,
 		&form, &answers, &entry.Blockers, &entry.Notices, &entry.NeedsReview, &entry.Error,
-		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt, &entry.Version}
+		&entry.CreatedAt, &entry.UpdatedAt, &entry.ApprovedAt, &entry.SentAt, &entry.Version, &sentCV}
 	var cv cvSummary
 	if withCV {
 		dest = append(dest, cv.dest()...)
@@ -62,6 +62,9 @@ func scanOutboxRow(row pgx.Row, withCV bool) (models.OutboxEntry, error) {
 	if len(form) > 0 {
 		_ = json.Unmarshal(form, &entry.Form)
 	}
+	if len(sentCV) > 0 && entry.Status == models.OutboxSent {
+		_ = json.Unmarshal(sentCV, &entry.SentCV)
+	}
 	entry.Answers = []models.OutboxAnswer{}
 	if len(answers) > 0 {
 		_ = json.Unmarshal(answers, &entry.Answers)
@@ -72,13 +75,13 @@ func scanOutboxRow(row pgx.Row, withCV bool) (models.OutboxEntry, error) {
 // cvSummary receives outboxCVColumns, every one nullable since the join may
 // find no CV.
 type cvSummary struct {
-	id, filename, kind *string
-	approved           *bool
-	alignment, missing []byte
+	id, label, filename, kind, family, fingerprint *string
+	approved                                       *bool
+	alignment, missing                             []byte
 }
 
 func (c *cvSummary) dest() []any {
-	return []any{&c.id, &c.filename, &c.kind, &c.approved, &c.alignment, &c.missing}
+	return []any{&c.id, &c.label, &c.filename, &c.kind, &c.family, &c.fingerprint, &c.approved, &c.alignment, &c.missing}
 }
 
 // summary is nil when there was no CV to read: deleted, or not the user's.
@@ -87,11 +90,13 @@ func (c *cvSummary) summary() *models.OutboxCV {
 		return nil
 	}
 	cv := &models.OutboxCV{ID: *c.id}
-	if c.filename != nil {
-		cv.Filename = *c.filename
-	}
-	if c.kind != nil {
-		cv.Kind = *c.kind
+	for _, field := range []struct {
+		to   *string
+		from *string
+	}{{&cv.Label, c.label}, {&cv.Filename, c.filename}, {&cv.Kind, c.kind}, {&cv.RoleFamily, c.family}, {&cv.Fingerprint, c.fingerprint}} {
+		if field.from != nil {
+			*field.to = *field.from
+		}
 	}
 	if c.approved != nil {
 		cv.Approved = *c.approved
@@ -124,12 +129,12 @@ var ErrOutboxSent = errors.New("this application has already been sent and canno
 const ApprovalWithdrawnNotice = "You had approved this application. Rebuilding it withdrew that approval, so it needs approving again."
 
 // CVBlocker holds back an entry whose tailored CV awaits the user's approval,
-// and BaseCVBlocker one whose uploaded CV had its approval withdrawn. They are
-// added and cleared as the CV's approval changes, wherever that happens, so
-// approving a CV frees every application carrying it without rebuilding them.
+// and BaseCVBlocker one whose uploaded CV is not approved. They are added and
+// cleared as the CV's approval changes, wherever that happens, so approving a
+// CV frees every application carrying it without rebuilding them.
 const (
 	CVBlocker     = "A tailored CV was prepared for this role and needs your approval before it can be sent."
-	BaseCVBlocker = "Your CV is no longer approved. Approve it again, or prepare this application again to attach another."
+	BaseCVBlocker = "The uploaded CV this application carries is not approved. Approve it, or choose another CV for this application."
 )
 
 // CVWithdrawnNotice explains why an approved entry went back to review when
@@ -139,6 +144,9 @@ const CVWithdrawnNotice = "You had approved this application, but its CV is no l
 // CVDeletedNotice does the same for a CV that is gone: deleting one leaves the
 // entry without any (the column is set to null), which no blocker records.
 const CVDeletedNotice = "This application's CV was deleted. Prepare it again to attach another."
+
+// CVBlockerFor is the blocker of an entry whose CV, of that kind, is not approved.
+func CVBlockerFor(kind string) string { return cvBlocker(kind) }
 
 func cvBlocker(kind string) string {
 	if kind == "base" {
@@ -183,8 +191,17 @@ func syncCVBlocker(ctx context.Context, tx pgx.Tx, userID string, doc models.CVD
 //
 // The read and the write share a transaction, and the read locks the row, so
 // a sender marking the entry sent cannot slip between them and turn a clear
-// conflict back into an unexplained failure.
+// conflict back into an unexplained failure. An entry another preparation
+// stored since a read that found none is read again before it is replaced.
 func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models.OutboxEntry) (models.OutboxEntry, error) {
+	saved, err := s.saveOutboxEntry(ctx, userID, entry)
+	if errors.Is(err, errOutboxAppeared) {
+		saved, err = s.saveOutboxEntry(ctx, userID, entry)
+	}
+	return saved, err
+}
+
+func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models.OutboxEntry) (models.OutboxEntry, error) {
 	form, err := json.Marshal(entry.Form)
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -212,7 +229,12 @@ func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models
 	// letting an approval disappear without a word.
 	var previousStatus string
 	var wasApproved bool
-	err = tx.QueryRow(ctx, `SELECT status, approved_at IS NOT NULL FROM application_outbox WHERE user_id=$1 AND job_id=$2 FOR UPDATE`, userID, entry.JobID).Scan(&previousStatus, &wasApproved)
+	var carried carriedCV
+	err = tx.QueryRow(ctx, `SELECT o.status, o.approved_at IS NOT NULL, o.cv_decision, o.cv_document_id, c.filename, c.fingerprint
+		FROM application_outbox o LEFT JOIN cv_documents c ON c.id=o.cv_document_id AND c.user_id=o.user_id
+		WHERE o.user_id=$1 AND o.job_id=$2 FOR UPDATE OF o`, userID, entry.JobID).
+		Scan(&previousStatus, &wasApproved, &carried.decision, &carried.id, &carried.filename, &carried.fingerprint)
+	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return models.OutboxEntry{}, err
 	}
@@ -221,6 +243,12 @@ func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models
 	}
 	if previousStatus == models.OutboxSending {
 		return models.OutboxEntry{}, ErrOutboxSending
+	}
+	if carried.chosenMeanwhile(entry) {
+		return models.OutboxEntry{}, ErrOutboxCVChosen
+	}
+	if notice := carried.changeNotice(entry.CVDocumentID); notice != "" {
+		entry.Notices = append(entry.Notices, notice)
 	}
 	if wasApproved {
 		entry.Notices = append(entry.Notices, ApprovalWithdrawnNotice)
@@ -243,11 +271,14 @@ func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models
 			cover_letter_source=EXCLUDED.cover_letter_source, form=EXCLUDED.form,
 			answers=EXCLUDED.answers, blockers=EXCLUDED.blockers, notices=EXCLUDED.notices, needs_review=EXCLUDED.needs_review,
 			error='', approved_at=NULL, version=application_outbox.version+1, updated_at=now()
-		WHERE application_outbox.status NOT IN ('sent','sending')
+		WHERE $16 AND application_outbox.status NOT IN ('sent','sending')
 		RETURNING `+outboxColumns,
 		userID, entry.JobID, application, entry.Status, entry.Channel, entry.ATSProvider,
 		cvDocument, entry.CVDecision, entry.CoverLetter, entry.CoverLetterSource,
-		form, answers, entry.Blockers, entry.Notices, entry.NeedsReview))
+		form, answers, entry.Blockers, entry.Notices, entry.NeedsReview, found))
+	if !found && errors.Is(err, pgx.ErrNoRows) {
+		return models.OutboxEntry{}, errOutboxAppeared
+	}
 	if err != nil {
 		return models.OutboxEntry{}, err
 	}

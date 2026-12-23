@@ -106,7 +106,10 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 	entry.CVDocumentID, entry.CVDecision = decision.CV.ID, decision.Decision
 	if !decision.Approved {
-		entry.Blockers = append(entry.Blockers, store.CVBlocker)
+		entry.Blockers = append(entry.Blockers, store.CVBlockerFor(decision.CV.Kind))
+	}
+	if store.RoleUnclear(job.Job.Title, decision.Decision) {
+		entry.Blockers = append(entry.Blockers, store.RoleBlocker)
 	}
 
 	composeCoverLetter(ctx, s.llmFor(ctx), &entry, profile, job)
@@ -185,7 +188,7 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 
 	saved, err := s.Store.SaveOutboxEntry(ctx, uid, entry)
-	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) {
+	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) {
 		problem(w, 409, err.Error())
 		return
 	}
@@ -340,6 +343,34 @@ func (s *Server) approveOutboxEntry(w http.ResponseWriter, r *http.Request) {
 	respondOutbox(w, entry, err)
 }
 
+// chooseOutboxCV attaches the CV the user picked to a prepared application.
+// Only a browser session reaches it: the choice is the user's own.
+func (s *Server) chooseOutboxCV(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CVDocumentID string `json:"cv_document_id"`
+		Version      int64  `json:"version"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(&body) != nil || d.Decode(&struct{}{}) != io.EOF {
+		problem(w, 400, "Expected one JSON object with the CV and the version of the application.")
+		return
+	}
+	if body.CVDocumentID == "" || body.Version < 1 {
+		problem(w, 422, "Name the CV to attach and the version of the application you saw.")
+		return
+	}
+	entry, err := s.Store.ChooseOutboxCV(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), body.CVDocumentID, body.Version)
+	switch {
+	case errors.Is(err, store.ErrOutboxCVStale):
+		write(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": OutboxChangedCode})
+	case errors.Is(err, store.ErrCVNotFound):
+		problem(w, http.StatusNotFound, err.Error())
+	default:
+		respondOutbox(w, entry, err)
+	}
+}
+
 func (s *Server) cancelOutboxEntry(w http.ResponseWriter, r *http.Request) {
 	entry, err := s.Store.CancelOutboxEntry(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
 	respondOutbox(w, entry, err)
@@ -356,14 +387,15 @@ func respondOutbox(w http.ResponseWriter, entry models.OutboxEntry, err error) {
 	respond(w, entry, err)
 }
 
-// keptCV is the tailored CV an application already carries, once the user has
-// approved it. Preparing the application again keeps it: tailoring afresh can
+// keptCV is the CV the user chose for an application, as it is and approved or
+// not, or else the tailored CV it already carries, once the user has approved
+// it. Preparing the application again keeps either: tailoring afresh can
 // produce a different draft (an AI-written summary never repeats exactly), and
 // a new draft would undo the approval the user just gave.
 //
-// It is kept only while it was built from the CV the user uploaded last, so a
-// newer upload still reaches the application. Withdrawing the approval is the
-// way to ask for a fresh one.
+// A tailored CV the user did not choose is kept only while it was built from
+// the CV they uploaded last, so a newer upload still reaches the application.
+// Withdrawing the approval is the way to ask for a fresh one.
 func (s *Server) keptCV(ctx context.Context, uid, jobID string) (cvDecision, bool, error) {
 	previous, err := s.Store.OutboxEntryForJob(ctx, uid, jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -375,6 +407,9 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string) (cvDecision, boo
 	doc, err := s.Store.CV(ctx, uid, previous.CVDocumentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cvDecision{}, false, nil
+	}
+	if err == nil && previous.CVDecision == store.CVDecisionChosen {
+		return cvDecision{Decision: store.CVDecisionChosen, Reason: "Keeping the CV you chose for this application.", CV: doc, Approved: doc.Approved}, true, nil
 	}
 	if err != nil || !doc.Approved || doc.Kind != "tailored" {
 		return cvDecision{}, false, err
