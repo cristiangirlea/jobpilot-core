@@ -105,6 +105,8 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	}
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
+	// A cancelled ctx ends the exchange too, not only the dial.
+	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
 	c, err := smtp.NewClient(conn, s.Host)
 	if err != nil {
 		conn.Close()

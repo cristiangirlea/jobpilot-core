@@ -202,6 +202,9 @@ import (
 //	   and answers 409 with code discovery_changed. A PUT without version
 //	   saves as before. An edit of a source keeps the last crawl's error
 //	   unless it changes the provider, identifier or queries.
+//	39: POST /api/account/verification answers 503 when the email cannot be
+//	   queued, and the earlier link keeps working. It used to answer 202 and
+//	   retire that link.
 //
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
@@ -211,7 +214,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 38
+const Contract = 39
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -288,8 +291,17 @@ type Server struct {
 	// then no account has to verify its address.
 	Mailer mailer.Sender
 
-	limits   *authLimits
-	mailJobs chan mailJob
+	limits *authLimits
+
+	mailJobs   chan mailJob
+	mailCtx    context.Context
+	cancelMail context.CancelFunc
+	mailDone   sync.WaitGroup
+	// mailMu guards the two below, and taking a job together with them.
+	mailMu      sync.Mutex
+	mailBusy    int
+	mailStopped bool
+
 	// Tests wait on background work that outlives its request.
 	background sync.WaitGroup
 }

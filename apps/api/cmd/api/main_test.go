@@ -201,3 +201,24 @@ func TestBinaryIsThePDFWorkerBeforeItReadsConfiguration(t *testing.T) {
 		t.Fatalf("exit %d, text %q, problems %q", code, text, problems)
 	}
 }
+
+// Queued emails get their time even when the requests before them used all of theirs.
+func TestDrainGivesEachStepItsOwnTime(t *testing.T) {
+	var order []string
+	drain(50*time.Millisecond,
+		func(ctx context.Context) error {
+			order = append(order, "requests")
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		func(ctx context.Context) error {
+			if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil {
+				t.Errorf("the second step got a used-up or endless time limit: %v", ctx.Err())
+			}
+			order = append(order, "emails")
+			return nil
+		})
+	if !slices.Equal(order, []string{"requests", "emails"}) {
+		t.Fatalf("the steps ran as %v", order)
+	}
+}

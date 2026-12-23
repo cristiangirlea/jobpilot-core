@@ -96,6 +96,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Open requests, then queued emails, get up to 10 seconds each to finish.
+    stop_grace_period: 30s
     restart: unless-stopped
 
   web:
