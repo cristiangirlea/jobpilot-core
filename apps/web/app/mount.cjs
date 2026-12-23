@@ -9,7 +9,7 @@ const answer=(status,body)=>({ok:status<400,status,headers:{get:()=>null},json:a
 
 // Runs a page with its real components and API client on a small hook runtime,
 // over a fake fetch, until its effects have settled.
-function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
+function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true}={}){
   const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
   const hook=make=>{const c=stack.at(-1),k=`${c.key}#${c.n++}`;if(!slots.has(k))slots.set(k,make());return [slots.get(k),k]};
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
@@ -23,7 +23,7 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"}}={}){
   let timer=0;
   const listening={addEventListener:(type,run)=>listeners.add({type,run}),removeEventListener:(type,run)=>listeners.forEach(l=>l.type===type&&l.run===run&&listeners.delete(l))};
   const page={hidden:false,...listening};
-  const globals={confirm:()=>true,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,...listening,dispatchEvent:event=>fire(event.type)},
+  const globals={confirm,process:{env:{}},Error,Headers,FormData,URLSearchParams,location,history,Event,window:{location,history,...listening,dispatchEvent:event=>fire(event.type)},
     localStorage:{getItem:k=>kept[k]??null,setItem:(k,v)=>{kept[k]=v},removeItem:k=>{delete kept[k]}},setTimeout:(run,after)=>{timers.set(++timer,{run,after});return timer},clearTimeout:id=>timers.delete(id),document:page,
     fetch:async(url,options={})=>{const request=`${options.method||"GET"} ${url.replace(/^.*\/api/,"")}`;sent.push(request);return respond(request)}};
   const fire=type=>[...listeners].forEach(l=>l.type===type&&l.run());

@@ -266,7 +266,7 @@ Every job visible to a user is reached through that user's `job_matches` row. Pr
 | `/matches/[id]` | Detailed match breakdown |
 | `/applications` | Application pipeline |
 | `/applications/[id]` | The job's description to read beside the application, documents, outbound apply action, status, and history |
-| `/cv` | Upload a CV, review the parse, import it, approve it for sending; `/cv?open=<id>` opens one, also when the list leaves it out |
+| `/cv` | Upload a CV, review the parse, import it, approve it for sending, delete any CV from its row; `/cv?open=<id>` opens one, also when the list leaves it out |
 | `/answers` | The answer bank: review, edit and approve reusable answers |
 | `/outbox` | Composed applications with the job's description, their blockers and notices, the choice of CV, and approval |
 | `/settings` | Account and product settings |

@@ -13,6 +13,9 @@ const API=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8080/api";
 
 const documentID=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+// What a CV is called where it could be mistaken for another one.
+const fullName=(item:CVDocument)=>item.label&&item.label!==item.filename?`${item.label} (${item.filename})`:item.filename;
+
 export default function CVPage(){
   const [items,setItems]=useState<CVDocument[]>([]);
   const [open,setOpen]=useState<CVDocument|null>(null);
@@ -22,6 +25,11 @@ export default function CVPage(){
   // The CV a link asked for in full, and whether the user has chosen another since.
   const [linked,setLinked]=useState<CVDocument|null>(null);
   const picked=useRef(false);
+  // The CV being deleted: the state for the page, the ref for a second click before it has rendered.
+  const [deleting,setDeleting]=useState("");
+  const deleteSent=useRef(false);
+  // Deleted here, so an answer sent before that must not open it again.
+  const gone=useRef(new Set<string>());
   const file=useRef<HTMLInputElement>(null);
   const me=useMe();
 
@@ -33,7 +41,7 @@ export default function CVPage(){
   // The parameter is dropped once used, so a reload stays on what the user
   // picked since.
   useEffect(()=>{
-    const link=window.location.href,wanted=new URLSearchParams(window.location.search).get("open");
+    const link=window.location.href,wanted=new URLSearchParams(window.location.search).get("open")?.toLowerCase();
     // The user may leave, or follow another link, while this one is asked for.
     let current=true;
     const left=()=>!current||window.location.href!==link;
@@ -45,7 +53,7 @@ export default function CVPage(){
       catch(e){if((e as {status?:number}).status!==404){problem=(e as Error).message;answered=false}}
       if(left())return;
       if(answered)window.history.replaceState(null,"",window.location.pathname);
-      if(picked.current)return;
+      if(picked.current||gone.current.has(wanted))return;
       if(!found)return setError(problem);
       if(!listed)setLinked(found);
       setOpen(found);
@@ -87,9 +95,14 @@ export default function CVPage(){
   };
 
   const remove=async(item:CVDocument)=>{
-    if(!confirm(`Delete ${item.filename}? This cannot be undone.`))return;
-    try{await api(`/cv/${item.id}`,{method:"DELETE"});setOpen(null);await load()}
-    catch(e){setError((e as Error).message)}
+    if(deleteSent.current||!confirm(`Delete ${fullName(item)}? This cannot be undone.`))return;
+    deleteSent.current=true;setDeleting(item.id);setBusy(true);setError("");setNotice("");
+    try{
+      await api(`/cv/${item.id}`,{method:"DELETE"});gone.current.add(item.id);
+      setNotice(`Deleted ${fullName(item)}.`);
+      setItems(list=>list.filter(kept=>kept.id!==item.id));setOpen(shown=>shown?.id===item.id?null:shown);
+      await load();
+    }catch(e){setError((e as Error).message)}finally{deleteSent.current=false;setDeleting("");setBusy(false)}
   };
 
   return <Shell>
@@ -98,21 +111,22 @@ export default function CVPage(){
         <button className="btn-primary" disabled={busy} onClick={()=>file.current?.click()}>{busy?"Working…":"Upload a CV"}</button></div>}/>
     <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
-    {items.length===0
+    {items.length===0&&!open
       ? <Empty title="No CV yet" body="Upload a PDF, DOCX, Markdown or text CV. It is parsed on this machine, and nothing is written to your profile until you say so."/>
-      : <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
+      : <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
           <div className="space-y-2">
             {items.map(item=>
-              <button key={item.id} onClick={()=>pick(item)}
-                className={`card w-full text-left !py-3 ${open?.id===item.id?"ring-2 ring-moss":""}`}>
-                <div className="flex items-start justify-between gap-2">
+              <div key={item.id} className={`card flex items-start gap-3 !p-0 ${open?.id===item.id?"ring-2 ring-moss":""}`}>
+                <button key={item.id} onClick={()=>pick(item)} className="flex min-w-0 flex-1 items-start justify-between gap-2 rounded-xl py-3 pl-4 text-left">
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold">{item.label||item.filename}</p>
+                    <p className="truncate text-sm font-semibold"><span className="sr-only">Open </span>{item.label||item.filename}</p>
                     <p className="muted mt-0.5 text-xs">{item.kind==="tailored"?"Tailored":"Base"} · {item.format.toUpperCase()} · {Math.round(item.size_bytes/1024)} KB</p>
                   </div>
                   <ApprovalChip approved={item.approved}/>
-                </div>
-              </button>)}
+                </button>
+                <button aria-label={`${deleting===item.id?"Deleting":"Delete"} ${fullName(item)}`} disabled={busy} onClick={()=>remove(item)}
+                  className="my-2 mr-3 shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{deleting===item.id?"Deleting…":"Delete"}</button>
+              </div>)}
           </div>
           {open&&<CVDetail item={open} known={linked} busy={busy} onApprove={approve} onImport={importToProfile} onDelete={remove}/>}
         </div>}
