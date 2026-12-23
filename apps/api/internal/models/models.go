@@ -258,6 +258,10 @@ type DiscoverySettings struct {
 	MaxJobsPerRun   int        `json:"max_jobs_per_run"`
 	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
 	NextRunAt       *time.Time `json:"next_run_at,omitempty"`
+
+	// Version is raised by every save. A save that names a version refuses to
+	// overwrite a newer one; zero skips the check.
+	Version int64 `json:"version,omitempty"`
 }
 
 type DiscoverySource struct {
@@ -271,6 +275,9 @@ type DiscoverySource struct {
 	LastCrawledAt       *time.Time `json:"last_crawled_at,omitempty"`
 	LastError           string     `json:"last_error,omitempty"`
 	CreatedAt           time.Time  `json:"created_at,omitempty"`
+
+	// Version is raised by every edit, not by a crawl; see DiscoverySettings.
+	Version int64 `json:"version,omitempty"`
 }
 
 type DiscoveredJob struct {

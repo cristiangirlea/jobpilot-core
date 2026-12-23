@@ -413,6 +413,9 @@ type DiscoverySource struct {
 	LastCrawledAt       *time.Time `json:"last_crawled_at,omitempty"`
 	LastError           string     `json:"last_error,omitempty"`
 	CreatedAt           time.Time  `json:"created_at,omitempty"`
+
+	// Version (API contract 38): see FilterPreset.
+	Version int64 `json:"version,omitempty"`
 }
 
 // ImportedJob is what import_job returns: the catalog job as a summary plus
@@ -458,6 +461,9 @@ type DiscoverySettings struct {
 	MaxJobsPerRun   int        `json:"max_jobs_per_run"`
 	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
 	NextRunAt       *time.Time `json:"next_run_at,omitempty"`
+
+	// Version (API contract 38): see FilterPreset.
+	Version int64 `json:"version,omitempty"`
 }
 
 type CatalogSummary struct {

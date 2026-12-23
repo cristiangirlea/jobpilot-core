@@ -34,6 +34,12 @@ func (f *fakeAPI) recordAppRequest(w http.ResponseWriter, r *http.Request, send 
 		send(w, 403, `{"error":"This account's agent tokens can only read. Policy fixture W403."}`)
 		return true
 	}
+	if f.app != nil {
+		if status, answer := f.app(r.Method+" "+r.URL.Path, body); status != 0 {
+			send(w, status, answer)
+			return true
+		}
+	}
 	if f.appSource != "" && r.Method == http.MethodGet && r.URL.Path == "/api/discovery/sources" {
 		send(w, 200, "["+f.appSource+"]")
 		return true

@@ -30,7 +30,7 @@ const providerHelp:Record<Provider,{label:string;help:string;placeholder:string}
 };
 
 const newSource=(provider:Provider="remotive", current?:DiscoverySource):DiscoverySource=>{
-  const base={id:current?.id,provider,name:"",identifier:"",search_query:"",excluded_search_query:"",active:current?.active??true};
+  const base={id:current?.id,version:current?.version,provider,name:"",identifier:"",search_query:"",excluded_search_query:"",active:current?.active??true};
   if(provider==="arbeitnow")return {...base,name:"Europe jobs",search_query:"Go, Rust, Backend Engineer"};
   if(provider==="remotive")return {...base,name:"Remote jobs",search_query:current?.search_query||"backend engineer"};
   return {...base,name:"",identifier:""};
@@ -56,6 +56,8 @@ function DiscoveryAdmin(){
   const [running,setRunning]=useState(false);
   const [testing,setTesting]=useState("");
   const [detecting,setDetecting]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const [loaded,setLoaded]=useState(false);
   const help=providerHelp[source.provider];
 
   const load=()=>Promise.all([
@@ -63,23 +65,37 @@ function DiscoveryAdmin(){
     api<DiscoverySource[]>("/discovery/sources"),
     api<DiscoveryRun[]>("/discovery/runs"),
     api<BoardSuggestion[]>("/discovery/suggestions"),
-  ]).then(([a,b,c,d])=>{setSettings(a);setSources(b);setRuns(c);setSuggestions(d)}).catch(e=>setError(e.message));
+  ]).then(([a,b,c,d])=>{setSettings(a);setLoaded(true);setSources(b);setRuns(c);setSuggestions(d)}).catch(e=>setError(e.message));
   useEffect(()=>{load()},[]);
 
+  const loadSettings=()=>api<DiscoverySettings>("/discovery/settings").then(setSettings).catch(e=>setError(e.message));
+  const loadSources=()=>api<DiscoverySource[]>("/discovery/sources").then(setSources).catch(e=>setError(e.message));
+  const listSaved=(saved:DiscoverySource)=>setSources(list=>list.map(item=>item.id===saved.id?saved:item));
+
+  // An edit is refused when what it was made on has changed since: the page
+  // then shows that as it now stands. Its buttons wait for it, so a second
+  // click never names the version the first one replaced.
+  async function edit(change:()=>Promise<unknown>,reload:()=>Promise<unknown>,failed:string){
+    setSaving(true);setError("");setNotice("");
+    try{await change()}
+    catch(e){setError(e instanceof Error?e.message:failed);if((e as {code?:string}).code==="discovery_changed")await reload()}
+    finally{setSaving(false)}
+  }
   async function saveSettings(e:FormEvent){
-    e.preventDefault();setError("");
-    try{setSettings(await api<DiscoverySettings>("/discovery/settings",{method:"PUT",body:JSON.stringify(settings)}));setNotice("Discovery automation saved.")}
-    catch(e){setError(e instanceof Error?e.message:"Unable to save settings")}
+    e.preventDefault();
+    // Until the stored settings are known the form holds defaults, which must not replace them.
+    if(!loaded)return;
+    await edit(async()=>{setSettings(await api<DiscoverySettings>("/discovery/settings",{method:"PUT",body:JSON.stringify(settings)}));setNotice("Discovery automation saved.")},loadSettings,"Unable to save settings");
   }
   async function saveSource(e:FormEvent){
-    e.preventDefault();setError("");setNotice("");
-    try{
+    e.preventDefault();
+    await edit(async()=>{
       const path=source.id?`/discovery/sources/${source.id}`:"/discovery/sources";
       const method=source.id?"PUT":"POST";
       const saved=await api<DiscoverySource>(path,{method,body:JSON.stringify(source)});
       setNotice(source.id?`Updated ${saved.name}.`:`Added ${saved.name}.`);
-      setSource(newSource());load();
-    }catch(e){setError(e instanceof Error?e.message:"Unable to save source")}
+      setSource(newSource());listSaved(saved);await load();
+    },loadSources,"Unable to save source");
   }
   async function testSource(candidate:DiscoverySource=source){
     const key=candidate.id||"draft";setTesting(key);setError("");setNotice("");
@@ -90,9 +106,8 @@ function DiscoveryAdmin(){
     finally{setTesting("")}
   }
   async function toggleSource(item:DiscoverySource){
-    if(!item.id)return;setError("");setNotice("");
-    try{await api<DiscoverySource>(`/discovery/sources/${item.id}`,{method:"PUT",body:JSON.stringify({...item,active:!item.active})});load()}
-    catch(e){setError(e instanceof Error?e.message:"Unable to update source")}
+    if(!item.id)return;
+    await edit(async()=>{listSaved(await api<DiscoverySource>(`/discovery/sources/${item.id}`,{method:"PUT",body:JSON.stringify({...item,active:!item.active})}));await load()},loadSources,"Unable to update source");
   }
   async function removeSource(id?:string){
     if(!id)return;setError("");setNotice("");
@@ -128,7 +143,7 @@ function DiscoveryAdmin(){
       <div className="space-y-6">
         <form className="card" onSubmit={saveSettings}>
           <h2 className="font-semibold">Automation</h2><p className="muted mb-5 mt-1">Runs at most every six hours to keep public-feed usage polite and lightweight.</p>
-          <div className="space-y-4"><label className="!flex items-center gap-2 !normal-case !tracking-normal"><input className="!w-auto" type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/> Run automatically</label><Field label="Interval (minutes)"><input type="number" min="360" step="60" value={settings.interval_minutes} onChange={e=>setSettings({...settings,interval_minutes:+e.target.value})}/></Field><Field label="Maximum jobs per run"><input type="number" min="1" max="500" value={settings.max_jobs_per_run} onChange={e=>setSettings({...settings,max_jobs_per_run:+e.target.value})}/></Field><label className="!flex items-center gap-2 !normal-case !tracking-normal"><input className="!w-auto" type="checkbox" checked={settings.auto_prepare} onChange={e=>setSettings({...settings,auto_prepare:e.target.checked})}/> Auto-prepare strong matches</label><Field label="Auto-prepare score"><input type="number" min="0" max="100" value={settings.min_score} onChange={e=>setSettings({...settings,min_score:+e.target.value})}/></Field><button className="btn w-full">Save automation</button></div>
+          <div className="space-y-4"><label className="!flex items-center gap-2 !normal-case !tracking-normal"><input className="!w-auto" type="checkbox" checked={settings.enabled} onChange={e=>setSettings({...settings,enabled:e.target.checked})}/> Run automatically</label><Field label="Interval (minutes)"><input type="number" min="360" step="60" value={settings.interval_minutes} onChange={e=>setSettings({...settings,interval_minutes:+e.target.value})}/></Field><Field label="Maximum jobs per run"><input type="number" min="1" max="500" value={settings.max_jobs_per_run} onChange={e=>setSettings({...settings,max_jobs_per_run:+e.target.value})}/></Field><label className="!flex items-center gap-2 !normal-case !tracking-normal"><input className="!w-auto" type="checkbox" checked={settings.auto_prepare} onChange={e=>setSettings({...settings,auto_prepare:e.target.checked})}/> Auto-prepare strong matches</label><Field label="Auto-prepare score"><input type="number" min="0" max="100" value={settings.min_score} onChange={e=>setSettings({...settings,min_score:+e.target.value})}/></Field><button className="btn w-full" disabled={saving||!loaded}>Save automation</button></div>
           {settings.next_run_at&&<p className="mt-4 text-xs text-ink/50">Next scheduled run: {new Date(settings.next_run_at).toLocaleString()}</p>}
         </form>
         <section className="card">
@@ -156,9 +171,9 @@ function DiscoveryAdmin(){
             </>}
             <label className="!flex items-center gap-2 !normal-case !tracking-normal"><input className="!w-auto" type="checkbox" checked={source.active} onChange={e=>setSource({...source,active:e.target.checked})}/> Active source</label>
           </div>
-          <div className="mt-4 flex flex-wrap gap-2"><button className="btn">{source.id?"Save source":"Add source"}</button><button type="button" className="btn-secondary" disabled={testing==="draft"} onClick={()=>testSource(source)}>{testing==="draft"?"Testing…":"Test draft"}</button></div>
+          <div className="mt-4 flex flex-wrap gap-2"><button className="btn" disabled={saving}>{source.id?"Save source":"Add source"}</button><button type="button" className="btn-secondary" disabled={testing==="draft"} onClick={()=>testSource(source)}>{testing==="draft"?"Testing…":"Test draft"}</button></div>
         </form>
-        <div className="mt-4 space-y-2">{sources.map(item=><article className={`card !p-4 ${item.active?"":"opacity-70"}`} key={item.id}><div className="flex items-start justify-between gap-4"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{item.name}</p><span className="rounded-full bg-sage px-2 py-1 text-[10px] font-bold uppercase text-moss">{item.provider}</span><span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase ${item.active?"bg-emerald-50 text-emerald-700":"bg-slate-100 text-slate-500"}`}>{item.active?"active":"paused"}</span></div><p className="muted mt-1 truncate">{sourceLabel(item)}{item.last_crawled_at?` · checked ${new Date(item.last_crawled_at).toLocaleString()}`:""}</p>{item.excluded_search_query&&<p className="mt-1 text-xs font-semibold text-red-600">NOT: {item.excluded_search_query}</p>}{item.last_error&&<p className="mt-1 text-xs text-red-600">{item.last_error}</p>}</div><div className="flex shrink-0 flex-wrap justify-end gap-2"><button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={()=>toggleSource(item)}>{item.active?"Pause":"Resume"}</button><button className="btn-secondary !px-3 !py-1.5 text-xs" disabled={testing===item.id} onClick={()=>testSource(item)}>{testing===item.id?"Testing…":"Test"}</button><button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={()=>setSource(item)}>Edit</button><button className="text-xs font-semibold text-red-600" onClick={()=>removeSource(item.id)}>Remove</button></div></div></article>)}</div>
+        <div className="mt-4 space-y-2">{sources.map(item=><article className={`card !p-4 ${item.active?"":"opacity-70"}`} key={item.id}><div className="flex items-start justify-between gap-4"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{item.name}</p><span className="rounded-full bg-sage px-2 py-1 text-[10px] font-bold uppercase text-moss">{item.provider}</span><span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase ${item.active?"bg-emerald-50 text-emerald-700":"bg-slate-100 text-slate-500"}`}>{item.active?"active":"paused"}</span></div><p className="muted mt-1 truncate">{sourceLabel(item)}{item.last_crawled_at?` · checked ${new Date(item.last_crawled_at).toLocaleString()}`:""}</p>{item.excluded_search_query&&<p className="mt-1 text-xs font-semibold text-red-600">NOT: {item.excluded_search_query}</p>}{item.last_error&&<p className="mt-1 text-xs text-red-600">{item.last_error}</p>}</div><div className="flex shrink-0 flex-wrap justify-end gap-2"><button className="btn-secondary !px-3 !py-1.5 text-xs" disabled={saving} onClick={()=>toggleSource(item)}>{item.active?"Pause":"Resume"}</button><button className="btn-secondary !px-3 !py-1.5 text-xs" disabled={testing===item.id} onClick={()=>testSource(item)}>{testing===item.id?"Testing…":"Test"}</button><button className="btn-secondary !px-3 !py-1.5 text-xs" disabled={saving} onClick={()=>setSource(item)}>Edit</button><button className="text-xs font-semibold text-red-600" onClick={()=>removeSource(item.id)}>Remove</button></div></div></article>)}</div>
       </div>
     </div>
     <section className="mt-7"><div className="mb-3 flex items-end justify-between"><div><h2 className="text-lg font-semibold">Recent runs</h2><p className="muted">Catalog jobs are shared; rejection and scoring are private to each user.</p></div><Link className="text-sm font-semibold text-moss" href="/matches">Review matches →</Link></div>{runs.length?<div className="overflow-hidden rounded-2xl border border-black/5 bg-white"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-paper text-xs uppercase tracking-wider text-ink/50"><tr><th className="p-3">Started</th><th className="p-3">Status</th><th className="p-3">Seen</th><th className="p-3">New</th><th className="p-3">New rejected</th><th className="p-3">Prepared</th><th className="p-3">Known</th></tr></thead><tbody>{runs.map(item=><tr className="border-t border-black/5" key={item.id}><td className="p-3">{new Date(item.started_at).toLocaleString()}</td><td className="p-3 font-semibold">{item.status}</td><td className="p-3">{item.jobs_seen}</td><td className="p-3">{item.jobs_added}</td><td className="p-3">{item.jobs_rejected}</td><td className="p-3">{item.applications_prepared}</td><td className="p-3">{item.duplicates_skipped}</td></tr>)}</tbody></table></div></div>:<div className="card muted">No discovery runs yet.</div>}</section>

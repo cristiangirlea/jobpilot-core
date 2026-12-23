@@ -3,6 +3,7 @@ package jobpilot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -34,6 +35,26 @@ type updateSourceInput struct {
 type sourceUpdateResult struct {
 	DiscoverySource
 	Note string `json:"note,omitempty"`
+}
+
+// discoveryChangedCode is the API's code for an edit refused because the
+// settings or the source changed after the version it named.
+const discoveryChangedCode = "discovery_changed"
+
+// saveDiscovery runs try, which reads, applies the changes and saves, again
+// when another save landed in between, filterSaveAttempts times in all.
+func saveDiscovery[T any](what string, try func() (T, error)) (T, error) {
+	for attempt := 1; ; attempt++ {
+		out, err := try()
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != discoveryChangedCode {
+			return out, err
+		}
+		if attempt == filterSaveAttempts {
+			var none T
+			return none, fmt.Errorf("%s kept changing while this call saved, so none of its changes were saved; read them again and retry", what)
+		}
+	}
 }
 
 func addAppTools(s *mcp.Server, c *Client) {
@@ -77,26 +98,28 @@ func addAppTools(s *mcp.Server, c *Client) {
 			(in.MaxJobsPerRun != nil && (*in.MaxJobsPerRun < 1 || *in.MaxJobsPerRun > 500)) {
 			return nil, DiscoverySettings{}, errors.New("interval_minutes must be at least 360; min_score 0-100; max_jobs_per_run 1-500")
 		}
-		base, err := c.DiscoverySettings(ctx)
-		if err != nil {
-			return nil, DiscoverySettings{}, toolError(err)
-		}
-		if in.Enabled != nil {
-			base.Enabled = *in.Enabled
-		}
-		if in.IntervalMinutes != nil {
-			base.IntervalMinutes = *in.IntervalMinutes
-		}
-		if in.AutoPrepare != nil {
-			base.AutoPrepare = *in.AutoPrepare
-		}
-		if in.MinScore != nil {
-			base.MinScore = *in.MinScore
-		}
-		if in.MaxJobsPerRun != nil {
-			base.MaxJobsPerRun = *in.MaxJobsPerRun
-		}
-		out, err := c.SaveDiscoverySettings(ctx, base)
+		out, err := saveDiscovery("the discovery settings", func() (DiscoverySettings, error) {
+			base, err := c.DiscoverySettings(ctx)
+			if err != nil {
+				return DiscoverySettings{}, err
+			}
+			if in.Enabled != nil {
+				base.Enabled = *in.Enabled
+			}
+			if in.IntervalMinutes != nil {
+				base.IntervalMinutes = *in.IntervalMinutes
+			}
+			if in.AutoPrepare != nil {
+				base.AutoPrepare = *in.AutoPrepare
+			}
+			if in.MinScore != nil {
+				base.MinScore = *in.MinScore
+			}
+			if in.MaxJobsPerRun != nil {
+				base.MaxJobsPerRun = *in.MaxJobsPerRun
+			}
+			return c.SaveDiscoverySettings(ctx, base)
+		})
 		return nil, out, toolError(err)
 	})
 	addTool(s, &mcp.Tool{
@@ -111,39 +134,43 @@ func addAppTools(s *mcp.Server, c *Client) {
 		if in.Name != nil && strings.TrimSpace(*in.Name) == "" {
 			return nil, sourceUpdateResult{}, errors.New("name cannot be empty")
 		}
-		sources, err := c.DiscoverySources(ctx)
-		if err != nil {
-			return nil, sourceUpdateResult{}, toolError(err)
-		}
-		for _, base := range sources {
-			if base.ID != id {
-				continue
-			}
-			if in.Active != nil {
-				base.Active = *in.Active
-			}
-			if in.Name != nil {
-				base.Name = *in.Name
-			}
-			if in.SearchQuery != nil {
-				base.SearchQuery = *in.SearchQuery
-			}
-			if in.ExcludedSearchQuery != nil {
-				base.ExcludedSearchQuery = *in.ExcludedSearchQuery
-			}
-			normalized, err := normalizeSource(sourceInput{Provider: base.Provider, Name: base.Name,
-				Identifier: base.Identifier, SearchQuery: base.SearchQuery, ExcludedSearchQuery: base.ExcludedSearchQuery, Active: &base.Active})
+		out, err := saveDiscovery("the source", func() (sourceUpdateResult, error) {
+			sources, err := c.DiscoverySources(ctx)
 			if err != nil {
-				return nil, sourceUpdateResult{}, err
+				return sourceUpdateResult{}, err
 			}
-			out, err := c.UpdateDiscoverySource(ctx, id, normalized)
-			result := sourceUpdateResult{DiscoverySource: out}
-			if err == nil && normalized.Provider == "remotive" && in.ExcludedSearchQuery != nil && strings.TrimSpace(*in.ExcludedSearchQuery) != "" {
-				result.Note = "excluded_search_query does not apply to remotive and was cleared."
+			for _, base := range sources {
+				if base.ID != id {
+					continue
+				}
+				if in.Active != nil {
+					base.Active = *in.Active
+				}
+				if in.Name != nil {
+					base.Name = *in.Name
+				}
+				if in.SearchQuery != nil {
+					base.SearchQuery = *in.SearchQuery
+				}
+				if in.ExcludedSearchQuery != nil {
+					base.ExcludedSearchQuery = *in.ExcludedSearchQuery
+				}
+				normalized, err := normalizeSource(sourceInput{Provider: base.Provider, Name: base.Name,
+					Identifier: base.Identifier, SearchQuery: base.SearchQuery, ExcludedSearchQuery: base.ExcludedSearchQuery, Active: &base.Active})
+				if err != nil {
+					return sourceUpdateResult{}, err
+				}
+				normalized.Version = base.Version
+				out, err := c.UpdateDiscoverySource(ctx, id, normalized)
+				result := sourceUpdateResult{DiscoverySource: out}
+				if err == nil && normalized.Provider == "remotive" && in.ExcludedSearchQuery != nil && strings.TrimSpace(*in.ExcludedSearchQuery) != "" {
+					result.Note = "excluded_search_query does not apply to remotive and was cleared."
+				}
+				return result, err
 			}
-			return nil, result, toolError(err)
-		}
-		return nil, sourceUpdateResult{}, &APIError{Status: http.StatusNotFound, Message: "Source not found. Call list_discovery_sources for ids."}
+			return sourceUpdateResult{}, &APIError{Status: http.StatusNotFound, Message: "Source not found. Call list_discovery_sources for ids."}
+		})
+		return nil, out, toolError(err)
 	})
 	addTool(s, &mcp.Tool{
 		Name: "find_jobs_for_profile", Title: "Find jobs for my profile",

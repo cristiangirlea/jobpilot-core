@@ -359,7 +359,7 @@ Hard rejection occurs for an excluded title, excluded technology, incompatible l
 
 Unknown job metadata usually produces a warning rather than a false rejection. A remote role with a permitted remote policy but ambiguous geographic eligibility also warns rather than rejecting only from text mismatch.
 
-Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. An account has at most one active preset, which the database enforces, and the re-score after a save scores with the filter as it stands when the re-score runs, so a save that lands meanwhile is never undone by an earlier one's re-score (the lock that orders re-scores is per process, and the API runs as one). The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
+Saving or deleting a filter preset re-evaluates existing jobs. Each preset carries a `version` that every change raises, including being turned off when another preset becomes active; a save that names an older version than the stored one changes nothing and is refused with `409` and code `filter_changed`, so two saves started from the same preset (two tabs, or the web app and an agent) cannot silently undo each other. The web app then lists the presets again and keeps the unsaved edits in the form; `set_filters` reads the preset again and reapplies its own changes, three tries in all. A save without a version, as older clients send, saves as before. The discovery settings and each discovery source work the same way, with code `discovery_changed`, `set_discovery_settings` and `update_discovery_source`; a crawl or a scheduled run raises no version. An account has at most one active preset, which the database enforces, and the re-score after a save scores with the filter as it stands when the re-score runs, so a save that lands meanwhile is never undone by an earlier one's re-score (the lock that orders re-scores is per process, and the API runs as one). The frontend represents include/OR rules as positive chips and exclude/NOT rules as negative chips.
 
 ## Job discovery
 
@@ -931,9 +931,9 @@ With `ADMIN_EMAILS` set, these and `/api/ai/status` are for admins (signed in or
 | `POST` | `/api/jobs/find` | Score the catalog's open jobs the caller has no match for yet against their profile and filters; fetches nothing; once per account in 30 seconds, 429 with `Retry-After` inside that window (contract 26) |
 | `GET` | `/api/catalog/summary` | When jobs last arrived, how many in 24 hours and 7 days, open jobs, and the caller's open matches |
 | `GET` | `/api/me` | Whether the caller is an admin, whether roles are on, the caller's agent token policy, `email`, `email_verified`, and whether this server requires verification |
-| `GET`, `PUT` | `/api/discovery/settings` | Read or save scheduler and auto-prepare settings |
+| `GET`, `PUT` | `/api/discovery/settings` | Read or save scheduler and auto-prepare settings; a save naming another `version` than the stored one is refused with `409` `discovery_changed` (contract 38) |
 | `GET`, `POST` | `/api/discovery/sources` | List or create sources |
-| `PUT`, `DELETE` | `/api/discovery/sources/{id}` | Edit, pause/resume, or remove a source |
+| `PUT`, `DELETE` | `/api/discovery/sources/{id}` | Edit, pause/resume, or remove a source; an edit naming another `version` than the stored one is refused with `409` `discovery_changed` (contract 38), and one that leaves the provider, identifier and queries alone keeps the last crawl's error |
 | `POST` | `/api/discovery/validate` | Test a provider configuration and return sample jobs |
 | `GET` | `/api/discovery/suggestions` | Curated starter employer boards |
 | `POST` | `/api/discovery/detect` | Extract a source identifier from a supported careers URL |
@@ -1253,6 +1253,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `035_filter_preset_version.sql` | Adds `filter_presets.version` (default 1), raised by every change to a preset, so a save from an older version can be refused. |
 | `036_one_active_filter_preset.sql` | Allows one active filter preset per account: an account left with several keeps its newest (on a tie, the lowest id), and a unique index refuses a second. |
 | `037_outbox_version.sql` | Adds `application_outbox.version` (default 1), raised each time an application is prepared again, so an approval given for an older version can be refused. |
+| `038_discovery_versions.sql` | Adds `discovery_settings.version` and `discovery_sources.version` (default 1), raised by every edit, so an edit from an older version can be refused. |
 
 Core entities:
 
