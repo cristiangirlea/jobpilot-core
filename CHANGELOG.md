@@ -8,6 +8,18 @@ deployed commit.
 
 ## [Unreleased]
 
+- Email: stopping the API gives queued emails up to 10 seconds to go out, then cancels what is left and logs how many never started; when the server cannot queue a new verification email it says so (503) and the link sent earlier keeps working; give the API container 30 seconds to stop, as `docker-compose.yml` now does (#164)
+- Web: the badge that counts what waits for you follows every saved change on the page and coming back to the window; it no longer waits for the next page (#163)
+- Settings: on a server that turned agent tokens off, members still see the tokens they made before and can revoke them (#162)
+- Accounts: two first sign-ins with the same Google account at the same moment both succeed (#161)
+- Notifications: the entry for a CV that waits for approval opens that CV, also when the CV page's list of 100 leaves it out; update the web app and apply migration 039 (#160)
+- Discovery: an edit of the discovery settings or a source made from an older copy is refused and the page shows what is stored now, while the MCP server makes its own change again on the latest copy; pausing or renaming a source keeps the error of its last crawl; the database needs migration 038, and the API, the web app and the MCP server are updated together; a save that names no version works as before (#159)
+- MCP: every tool that needs a route the API does not have yet says to update the API (#158)
+- Settings: the connector line shown with a new agent token is a template with the parts to fill in marked, without the token and without a Copy button, and it registers the connector for every folder; `scripts/agent-token.ps1` without `-Write` makes a read-only token again (#157)
+- Web: an answer that cannot be read, such as a proxy's own page, shows as an error; it used to crash a page, read as "no jobs" or complete a sign-in without a session; opening a CV and removing a project say when they fail too (#156)
+- Answers: a stored fact, such as your email address, fills only a field labelled for it or a question asking for your own value; a question in any language that only shares words with it waits for you unless the answer bank finds an approved match that fits; an application carrying a profile or similar answer this rule no longer allows has to be prepared again (#153)
+- Answers: a work authorization or sponsorship question is answered from the profile only when it asks that alone, names no place and any choices offered are plain Yes or No; the others, citizenship, and questions about a place that do not clearly ask where you live wait for you, unless your approved answer to the same text fits; an application that carries an answer this no longer allows has to be prepared again (#154)
+- CV: a headline with a comma ("VP Engineering, Payments") is no longer read as the location; the place on the contact line or on a line of its own is (#152)
 - CV: a phone number, a place, an email, a link or a labelled handle written between the name and the headline is no longer read as the current title; the headline below it is, and when no short headline follows, the CV has no title and its summary stays the summary (#147)
 - Answers: when an approved answer does not fit a form's options (a saved "Maybe" against a Yes/No question), the draft written for that form is kept for that job only; the approved answer keeps its wording and approval, and applications that carry it stay approved (#145)
 - Link check: a posting is closed on the same evidence in the background check and when an application is prepared: 404, 410, Greenhouse sending it back to its board with an error, or Personio sending its career site to Personio's home page; a redirect to any other site closes nothing (#142)
