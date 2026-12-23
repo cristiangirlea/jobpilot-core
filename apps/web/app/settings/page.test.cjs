@@ -7,11 +7,11 @@ const {renderToStaticMarkup}=require("react-dom/server");
 
 // Page files may export only what Next allows, so the test exports the
 // helpers it needs from its own copy of the source.
-function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={},modules={}}={}){
+function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={},modules={},confirm}={}){
   const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Tokens,Safety,SafetyBoundaries,healthSending,GenerationMode,GenerationModeCard};";
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
-  vm.runInNewContext(code,{exports,process,URLSearchParams,window:{location:{origin:"http://localhost",search:""}},require(name){
+  vm.runInNewContext(code,{exports,process,URLSearchParams,confirm,window:{location:{origin:"http://localhost",search:""}},require(name){
     if(name in modules)return modules[name];
     if(name==="react")return react;
     if(name==="@/lib/api")return {api:()=>Promise.reject(new Error("no api")),...lib};
@@ -66,9 +66,9 @@ test("only a boolean sending flag from health is believed",async()=>{
 
 // mount runs a hook component the way React would for this test: state kept
 // in slots across renders, effects run once after the first render.
-function mount(component,lib,modules,props){
+function mount(component,lib,modules,props,confirm){
   const slots=[],effects=[];let slot=0,mounted=false;
-  const exports=page({lib,modules,react:{
+  const exports=page({lib,modules,confirm,react:{
     useState(initial){const i=slot++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=v}]},
     useEffect(effect){if(!mounted)effects.push(effect)},
   }});
@@ -154,6 +154,78 @@ test("a new token is shown once to copy, with a connector template no shell runs
   assert.match(text,/JOBPILOT_TOKEN_FILE/);
   view.render();view.click("Done");
   assert.ok(!view.render().includes(token));
+});
+
+const ui=new Proxy({ErrorMessage:({message})=>message,Field:({label,children})=>[label,children]},{get:(known,name)=>known[name]||(()=>null)});
+const old={id:"t-1",name:"Old laptop",token_prefix:"abcd",scopes:["read"]};
+// The token section of a member while the policy is off, over a list that shrinks as tokens are revoked.
+async function tokensOff(list,{agree=true,revoke=()=>{}}={}){
+  const sent=[],asked=[];
+  const view=mount("Tokens",{api:async(path,options)=>{
+    sent.push(`${options?.method||"GET"} ${path}`);
+    if(options){revoke();list=list.filter(t=>path!==`/tokens/${t.id}`);return null}
+    if(list instanceof Error)throw list;
+    return list;
+  }},{"@/components/UI":ui},{policy:"off"},question=>{asked.push(question);return agree});
+  assert.equal(view.first,"","nothing shows before the list is read");
+  await settle();
+  return {...view,sent,asked};
+}
+
+test("with agent tokens turned off a member still sees and revokes the ones made before",async()=>{
+  const view=await tokensOff([old,{...old,id:"t-2",name:"Old script"},{...old,id:"t-3",name:"Gone",revoked_at:"2026-01-02T00:00:00Z"}]);
+  let html=view.render();
+  assert.match(html,/turned off for your account on this server/);
+  for(const shown of [/Old laptop/,/Old script/,/jpat_abcd/])assert.match(html,shown);
+  for(const absent of [/Gone/,/Create token/,/<input/,/<select/,/A token can be revoked at any time/])assert.doesNotMatch(html,absent);
+  view.click("Revoke");await settle();html=view.render();
+  assert.match(view.asked[0],/Revoke "Old laptop"\? It stays unusable even if agent tokens are turned on again/);
+  assert.doesNotMatch(html,/Old laptop/);
+  assert.match(html,/Old script/);
+  view.click("Revoke");await settle();
+  assert.equal(view.render(),"","the section goes with the last token");
+  assert.deepEqual(view.sent,["GET /tokens","DELETE /tokens/t-1","GET /tokens","DELETE /tokens/t-2","GET /tokens"]);
+});
+
+test("with agent tokens turned off and none left to revoke the section is hidden",async()=>{
+  for(const list of [[],[{...old,revoked_at:"2026-01-02T00:00:00Z"}]])assert.equal((await tokensOff(list)).render(),"");
+});
+
+test("with agent tokens turned off a list that failed, or a token not revoked, is not hidden",async()=>{
+  const unread=(await tokensOff(new Error("Unexpected server response"))).render();
+  assert.match(unread,/Unexpected server response/);
+  assert.doesNotMatch(unread,/Create token|No active tokens/);
+  const refused=await tokensOff([old],{revoke:()=>{throw new Error("Token not found.")}});
+  refused.render();refused.click("Revoke");await settle();
+  assert.match(refused.render(),/Token not found\..*Old laptop/s);
+  const kept=await tokensOff([old],{agree:false});
+  kept.render();kept.click("Revoke");await settle();
+  assert.match(kept.render(),/Old laptop/);
+  assert.deepEqual(kept.sent,["GET /tokens"]);
+});
+
+test("while agent tokens are allowed the form stays, with and without tokens",async()=>{
+  for(const [policy,access] of [["read",false],["write",true]])for(const list of [[],[old]]){
+    const view=mount("Tokens",{api:async()=>list},{"@/components/UI":ui},{policy});await settle();
+    const html=view.render();
+    assert.match(html,/Create token/);
+    assert.equal(html.includes("Read and write"),access,policy);
+    assert.equal(html.includes("No active tokens."),!list.length);
+    assert.equal(html.includes("Old laptop"),!!list.length);
+    assert.doesNotMatch(html,/turned off/);
+  }
+});
+
+test("Settings shows the token section to every account whose rights are known",()=>{
+  const wide={admin:false,roles:true,email:"member@example.test",email_verified:true,verification_required:false};
+  const sections=me=>{
+    const found=[];
+    const tree=page({modules:{"@/components/useMe":{useMe:()=>me}}}).default();
+    (function walk(n){if(Array.isArray(n))return n.forEach(walk);if(!n?.props)return;if(n.type?.name==="Tokens")found.push(n.props.policy);walk(n.props.children)})(tree);
+    return found;
+  };
+  for(const policy of ["off","read","write"])assert.deepEqual(sections({...wide,agent_tokens:policy}),[policy]);
+  assert.deepEqual(sections(null),[]);
 });
 
 function memberDrafts(){
