@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import {useEffect,useState} from "react";
-import {api} from "@/lib/api";
+import {api,token} from "@/lib/api";
 import {backupDraftLabel,CVDocument,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {JobPosting} from "@/components/JobPosting";
@@ -23,28 +23,71 @@ const sourceLabel:Record<string,string>={
   cv:"CV attached",cover_letter:"letter attached",declaration:"you declare this",upload:"you upload this",personal:"only you choose this",
 };
 
+const refreshEvery=5000;
+// Whether the sender takes, sends or hands back such an application without the
+// user. A server that has not said whether it sends may do so.
+const moving=(status:string,sending?:boolean)=>status==="sending"||(status==="approved"&&sending!==false);
+
 export default function OutboxPage(){
   const [items,setItems]=useState<OutboxEntry[]>([]);
   const [open,setOpen]=useState<OutboxEntry|null>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
-  // Whether this server sends approved applications, as its health says.
-  const [sending,setSending]=useState(false);
+  // Whether this server sends approved applications, as its health says; undefined until it has.
+  const [sending,setSending]=useState<boolean>();
   // An empty list means nothing queued only once it was read.
   const [loaded,setLoaded]=useState(false);
+  const [session]=useState(()=>token());
+  // The application the notice calls approved, if it does.
+  const [about,setAbout]=useState("");
+  const say=(text:string,id="")=>{setNotice(text);setAbout(id)};
 
-  const load=async()=>{try{setItems(await api<OutboxEntry[]>("/outbox"));setLoaded(true)}catch(e){setError((e as Error).message)}};
+  // null when the list could not be read.
+  const load=async()=>{try{const list=await api<OutboxEntry[]>("/outbox");setItems(list);setLoaded(true);return list}catch(e){setError((e as Error).message);return null}};
   useEffect(()=>{load();api<{sending?:boolean}>("/health").then(h=>setSending(!!h.sending)).catch(()=>{})},[]);
+
+  // While one is moving the list is read again, only as long as the page is seen
+  // and no other tab has signed in as someone else.
+  const inFlight=items.some(item=>moving(item.status,sending))||(!!open&&moving(open.status,sending));
+  useEffect(()=>{
+    if(!inFlight||busy)return;
+    let live=true,asking=false,timer:ReturnType<typeof setTimeout>|undefined;
+    const wait=()=>{clearTimeout(timer);if(!document.hidden)timer=setTimeout(look,refreshEvery)};
+    const look=async()=>{
+      if(asking||token()!==session)return;
+      clearTimeout(timer);asking=true;
+      const list=await api<OutboxEntry[]>("/outbox").catch(()=>null);
+      asking=false;
+      // An action started meanwhile knows better, and reads the list itself.
+      if(!live||token()!==session)return;
+      if(!list)return wait();
+      // One still in review keeps what the user is reading: approving it names that
+      // version. One that was moving and left the list can no longer be followed.
+      setOpen(shown=>shown&&moving(shown.status,sending)?list.find(item=>item.id===shown.id)??null:shown);
+      // The new list starts the next wait.
+      setItems(list);
+    };
+    const seen=()=>{if(document.hidden)clearTimeout(timer);else look()};
+    wait();
+    document.addEventListener("visibilitychange",seen);
+    return()=>{live=false;clearTimeout(timer);document.removeEventListener("visibilitychange",seen)};
+  },[items,inFlight,busy,sending,session]);
 
   const act=async(entry:OutboxEntry,action:"approve"|"cancel")=>{
     setBusy(true);setError("");setNotice("");
+    // The user may have opened another one meanwhile.
+    const show=(now:OutboxEntry)=>setOpen(shown=>shown?.id===now.id?now:shown);
     try{
       const updated=await api<OutboxEntry>(`/outbox/${entry.id}/${action}`,{method:"POST",body:JSON.stringify(action==="approve"?{version:entry.version}:{})});
-      setOpen(updated);await load();
-      setNotice(action==="approve"
-        ?(sending?"Approved. It goes to the employer's form in a few minutes; Remove it before then to stop it.":"Approved. This server does not send applications, so nothing has been sent.")
-        :"Removed from the queue.");
+      show(updated);
+      // So it is followed even if the list cannot be read now.
+      setItems(list=>list.map(item=>item.id===updated.id?updated:item));
+      const now=(await load())?.find(item=>item.id===updated.id);
+      // The sender may have been faster.
+      if(now)show(now);
+      if(action==="approve")say(sending?"Approved. It goes to the employer's form in a few minutes; Remove it before then to stop it.":"Approved. This server does not send applications, so nothing has been sent.",updated.id);
+      else say("Removed from the queue.");
     }catch(e){
       setError((e as Error).message);
       // Prepared again since it was opened: show what an approval would cover now.
@@ -61,7 +104,7 @@ export default function OutboxPage(){
     setBusy(true);setError("");setNotice("");
     try{
       await api(`/cv/${entry.cv_document_id}/approve`,{method:"POST",body:JSON.stringify({approved:true})});
-      setNotice("CV approved. Applications carrying it no longer wait on it.");
+      say("CV approved. Applications carrying it no longer wait on it.");
       setOpen(await api<OutboxEntry>(`/outbox/${entry.id}`));await load();
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
@@ -71,7 +114,7 @@ export default function OutboxPage(){
     try{
       const updated=await api<OutboxEntry>(`/outbox/${entry.id}/cv`,{method:"POST",body:JSON.stringify({cv_document_id:id,version:entry.version})});
       setOpen(updated);await load();
-      setNotice("CV chosen. This application keeps it until you choose another.");
+      say("CV chosen. This application keeps it until you choose another.");
     }catch(e){
       setError((e as Error).message);
       if((e as {code?:string}).code==="outbox_changed"){
@@ -87,17 +130,20 @@ export default function OutboxPage(){
     setBusy(true);setError("");setNotice("");
     try{
       await api(`/applications/${entry.application_id}`,{method:"PATCH",body:JSON.stringify({status:"applied"})});
-      setNotice("Recorded as applied.");
+      say("Recorded as applied.");
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
 
   const waiting=items.filter(item=>item.status==="needs_review").length;
   const me=useMe();
+  // It is over once that application moves on or can no longer be followed.
+  const spoken=about?items.find(item=>item.id===about)??(open?.id===about?open:null):null;
+  const told=about&&spoken?.status!=="approved"?"":notice;
 
   return <Shell>
     <Header eyebrow="Applications" title="Outbox"
       description="Every application is composed in full and held here. You see exactly what an employer would receive before anything is released."/>
-    <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
+    <ErrorMessage message={error}/><Notice message={told}/><MemberDraftsNote me={me}/>
 
     {items.length===0&&!loaded
       ? !error&&<div className="card">Loading applications…</div>
@@ -124,7 +170,7 @@ export default function OutboxPage(){
                   {item.blockers.length>0&&` · ${item.blockers.length} to fix`}</p>
               </button>)}
           </div>
-          {open&&<Detail entry={open} busy={busy} sending={sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
+          {open&&<Detail entry={open} busy={busy} sending={!!sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
         </div>
       </>}
   </Shell>;
