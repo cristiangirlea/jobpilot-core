@@ -10,15 +10,29 @@ import (
 )
 
 // Notification kinds that triggers on their own tables keep current
-// (migrations/020_notifications.sql). Other kinds are opened and resolved by
+// (migrations 020 and 041). Other kinds are opened and resolved by
 // their own code through OpenNotification and ResolveNotification.
 const (
-	NotificationAnswer = "answer" // an answer bank entry waiting for approval
-	NotificationCV     = "cv"     // an uploaded or tailored CV waiting for approval
-	NotificationOutbox = "outbox" // a composed application to review or approve
+	NotificationAnswer     = "answer"      // an answer bank entry waiting for approval
+	NotificationCV         = "cv"          // an uploaded or tailored CV waiting for approval
+	NotificationOutbox     = "outbox"      // a composed application to review or approve
+	NotificationHandedBack = "handed_back" // an application to finish on the employer's site
 )
 
 const notificationColumns = `id,kind,subject_id,title,detail,created_at,updated_at,resolved_at`
+
+// feedShows leaves out an open hand-back while there is nothing to finish: the
+// posting is closed, the match rejected, or the application made after all.
+const feedShows = `(n.kind<>'handed_back' OR n.resolved_at IS NOT NULL OR EXISTS (
+	SELECT 1 FROM application_outbox o WHERE o.user_id=n.user_id AND o.id::text=n.subject_id AND handed_back_waits(o)))`
+
+// feedDetail is a notification's detail as the feed shows it: an open hand-back
+// also names the employer's page and the application, if there is one. The page
+// is looked up on every read, so a rejected job's link is never shown.
+const feedDetail = `n.detail||COALESCE((SELECT jsonb_strip_nulls(jsonb_build_object('employer_url',COALESCE(NULLIF(j.employer_url,''),j.apply_url),
+		'application_id',(SELECT a.id FROM applications a WHERE a.user_id=o.user_id AND a.job_id=o.job_id)))
+	FROM application_outbox o JOIN jobs j ON j.id=o.job_id
+	WHERE n.kind='handed_back' AND n.resolved_at IS NULL AND o.user_id=n.user_id AND o.id::text=n.subject_id AND handed_back_waits(o)),'{}'::jsonb)`
 
 // execer is a pool or a transaction, so a change and its notification can
 // commit together.
@@ -61,10 +75,10 @@ func (s *Store) Notifications(ctx context.Context, userID, state, after string, 
 		limit = 50
 	}
 	feed := models.NotificationFeed{Items: []models.Notification{}}
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE user_id=$1 AND resolved_at IS NULL`, userID).Scan(&feed.Open); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM notifications n WHERE user_id=$1 AND resolved_at IS NULL AND `+feedShows, userID).Scan(&feed.Open); err != nil {
 		return models.NotificationFeed{}, err
 	}
-	query := `SELECT ` + notificationColumns + ` FROM notifications WHERE user_id=$1`
+	query := `SELECT id,kind,subject_id,title,` + feedDetail + `,created_at,updated_at,resolved_at FROM notifications n WHERE user_id=$1 AND ` + feedShows
 	order, cmp := ` ORDER BY created_at, id`, `>`
 	if state == "all" {
 		order, cmp = ` ORDER BY created_at DESC, id DESC`, `<`

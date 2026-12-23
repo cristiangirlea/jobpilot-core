@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // notificationRoutes adds the notification feed to the fake API: three open
@@ -84,5 +85,27 @@ func TestListPendingDecisions(t *testing.T) {
 	got = structured[PendingDecisions](t, res)
 	if len(got.Items) != 5 || got.Items[4].ResolvedAt == nil || !strings.HasPrefix(got.Items[4].HowToResolve, "Nothing") {
 		t.Fatalf("include_resolved should add the resolved item, marked as needing nothing: %+v", got.Items)
+	}
+}
+
+// An application handed back is finished by the user, not by a tool.
+func TestHowToResolveAnApplicationHandedBack(t *testing.T) {
+	n := Notification{Kind: "handed_back", SubjectID: "ob-7", Detail: map[string]any{"href": "/outbox", "application_id": "ap-7"}}
+	got := howToResolve(n)
+	for _, phrase := range []string{"detail.reason", "exact words", "detail.employer_url", "themselves", "Once the user says they have applied", "update_application_status", "detail.application_id", "compose_application", "cancel_outbox_entry with outbox_id ob-7"} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("should mention %q, got %q", phrase, got)
+		}
+	}
+	if strings.Contains(got, "create_application") {
+		t.Errorf("it has an application already, got %q", got)
+	}
+	n.Detail = map[string]any{"href": "/outbox", "job_id": "job-7"}
+	if got := howToResolve(n); !strings.Contains(got, "create_application with detail.job_id") || strings.Contains(got, "detail.application_id") {
+		t.Errorf("without an application one is created first, got %q", got)
+	}
+	resolved := time.Now()
+	if n.ResolvedAt = &resolved; howToResolve(n) != "Nothing: this item is resolved." {
+		t.Errorf("a resolved one asks for nothing, got %q", howToResolve(n))
 	}
 }

@@ -218,6 +218,9 @@ import (
 //	   CV), and an application history entry's
 //	   cv carries that file's fingerprint; both outlast the CV itself.
 //
+// Additions at contract 40: the notification feed also carries the kind
+// handed_back, an application the sender gave back to the user.
+//
 // Additions at contract 13: reading the notification feed opens due quiet
 // reminders; POST /api/applications/{id}/follow-up (403 for an unverified
 // account where verification is required) saves a draft, and POST

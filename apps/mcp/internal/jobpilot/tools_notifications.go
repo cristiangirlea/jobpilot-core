@@ -12,7 +12,7 @@ import (
 )
 
 // Notification is one thing that waits, or waited, for the user, as the API
-// returns it. Kind is open: answer, cv, outbox and quiet_application today.
+// returns it. Kind is open: answer, cv, outbox, handed_back and quiet_application today.
 type Notification struct {
 	ID         string         `json:"id"`
 	Kind       string         `json:"kind"`
@@ -75,6 +75,12 @@ func howToResolve(n Notification) string {
 		return "Call get_cv with cv_id " + n.SubjectID + " and show the user what it says. Call approve_cv only when the user approves it."
 	case "outbox":
 		return "Call get_outbox_entry with outbox_id " + n.SubjectID + " and show the user every blocker and needs_review item in the exact words returned. Approving and sending happen only in the web app, on the Outbox page; cancel_outbox_entry withdraws it if the user asks."
+	case "handed_back":
+		record := "call update_application_status with detail.application_id and status applied"
+		if id, _ := n.Detail["application_id"].(string); id == "" {
+			record = "call create_application with detail.job_id, then update_application_status with that application's id and status applied"
+		}
+		return "Show the user detail.reason in the exact words returned and give them detail.employer_url: they finish this application there themselves. Once the user says they have applied, " + record + ". compose_application with detail.job_id prepares it again, and cancel_outbox_entry with outbox_id " + n.SubjectID + " withdraws it, if the user asks."
 	}
 	if href, _ := n.Detail["href"].(string); href != "" {
 		return fmt.Sprintf("Show the user the title and detail; they resolve it in the web app at %s.", href)
@@ -86,7 +92,7 @@ func addNotificationTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name:  "list_pending_decisions",
 		Title: "List what waits for the user",
-		Description: "Return everything waiting for the user's decision, oldest first: unapproved answers and CVs, and composed applications to review or approve. " +
+		Description: "Return everything waiting for the user, oldest first: unapproved answers and CVs, and applications to review, approve or finish. " +
 			"Each item has a kind, a title, detail, and how_to_resolve, which says what you may do about it. Ask the user about one item at a time, show unapproved text and blockers in the exact words returned, and never approve anything without the user's explicit word. " +
 			"Items resolve on their own once the underlying thing is approved, cancelled or deleted. When next is set, more items follow: call again with after set to it.",
 		Annotations: readOnly("List what waits for the user"),
