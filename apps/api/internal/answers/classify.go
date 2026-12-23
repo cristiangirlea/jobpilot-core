@@ -347,12 +347,15 @@ var roleFamilies = []struct {
 	{"design", []string{"designer", "ux", "ui designer"}},
 }
 
+// RoleGeneral is the role family of a title no family's terms match.
+const RoleGeneral = "general"
+
 // RoleFamily buckets a job title so an answer written for one backend role can
-// be reused for the next one. Returns "general" when nothing matches.
+// be reused for the next one. Returns RoleGeneral when nothing matches.
 func RoleFamily(title string) string {
 	v := strings.ToLower(strings.TrimSpace(title))
 	if v == "" {
-		return "general"
+		return RoleGeneral
 	}
 	// Word boundaries are required, not optional: plain substring matching reads
 	// "Contractor" as "cto" and files a backend engineer under management.
@@ -364,7 +367,7 @@ func RoleFamily(title string) string {
 			}
 		}
 	}
-	return "general"
+	return RoleGeneral
 }
 
 // TechnologySignature extracts a sorted, de-duplicated technology list from job

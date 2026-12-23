@@ -140,6 +140,13 @@ func main() {
 	// Scheduled discovery runs only for admins (#128): it is theirs to automate.
 	discoveryService.MayDiscover = api.IsAdmin
 	go discoveryService.Start(ctx)
+	// Before anything is sent: an application prepared by an older version waits for the CV choice this one asks for.
+	if blocked, err := dataStore.BlockUnclearRoles(ctx, ""); err != nil {
+		slog.Error("holding back applications whose kind of role is unknown failed", "error", err)
+		os.Exit(1)
+	} else if blocked > 0 {
+		slog.Info("applications whose kind of role is unknown wait for a CV choice", "count", blocked)
+	}
 	if cfg.OutboxSending {
 		outboxSender := sender.New(dataStore, sender.NewGreenhouse(cfg.ATSGreenhouseURL), cfg.OutboxSendDelay)
 		outboxSender.VerifiedOnly = mails.Enabled()

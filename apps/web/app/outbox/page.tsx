@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {api} from "@/lib/api";
-import {backupDraftLabel,OutboxEntry} from "@/lib/types";
+import {backupDraftLabel,CVDocument,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
@@ -63,6 +63,20 @@ export default function OutboxPage(){
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
 
+  const chooseCV=async(entry:OutboxEntry,id:string)=>{
+    setBusy(true);setError("");setNotice("");
+    try{
+      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/cv`,{method:"POST",body:JSON.stringify({cv_document_id:id,version:entry.version})});
+      setOpen(updated);await load();
+      setNotice("CV chosen. This application keeps it until you choose another.");
+    }catch(e){
+      setError((e as Error).message);
+      if((e as {code?:string}).code==="outbox_changed"){
+        await api<OutboxEntry>(`/outbox/${entry.id}`).then(setOpen).catch(()=>setOpen(null));await load();
+      }
+    }finally{setBusy(false)}
+  };
+
   // A handed-back application was not sent: the user applies on the
   // employer's form and records it here.
   const appliedByHand=async(entry:OutboxEntry)=>{
@@ -105,14 +119,14 @@ export default function OutboxPage(){
                   {item.blockers.length>0&&` · ${item.blockers.length} to fix`}</p>
               </button>)}
           </div>
-          {open&&<Detail entry={open} busy={busy} sending={sending} onAct={act} onApproveCV={approveCV} onApplied={appliedByHand}/>}
+          {open&&<Detail entry={open} busy={busy} sending={sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
         </div>
       </>}
   </Shell>;
 }
 
-function Detail({entry,busy,sending,onAct,onApproveCV,onApplied}:{entry:OutboxEntry;busy:boolean;sending:boolean;
-  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onApplied:(entry:OutboxEntry)=>void}){
+function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{entry:OutboxEntry;busy:boolean;sending:boolean;
+  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string)=>void;onApplied:(entry:OutboxEntry)=>void}){
   const blocked=entry.blockers.length>0;
   // Sent, cancelled and in-flight entries take no action; a failed one is
   // prepared again from its job.
@@ -168,7 +182,7 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onApplied}:{entry:OutboxEn
       </div>
     </div>}
 
-    {entry.cv_document_id&&<CVCard entry={entry} busy={busy} done={done} onApprove={onApproveCV}/>}
+    <CVCard key={entry.id} entry={entry} busy={busy} done={done} onApprove={onApproveCV} onChoose={onChooseCV}/>
 
     <div>
       <div className="flex items-baseline justify-between">
@@ -207,28 +221,65 @@ const decisionLabel:Record<string,string>={
   base:"Your uploaded CV, sent as it is",
   reused:"A tailored CV kept from before",
   generated:"Tailored for this role",
+  chosen:"The CV you chose",
 };
 
-// CVCard names the CV this application carries and how well it covers the
-// job, with a way to read it in full and, when it is still a draft, approve it.
-// The entry carries the CV's summary as it is now, so nothing more is fetched.
-function CVCard({entry,busy,done,onApprove}:{entry:OutboxEntry;busy:boolean;done:boolean;onApprove:(entry:OutboxEntry)=>void}){
+const version=(fingerprint?:string)=>fingerprint?` · version ${fingerprint.slice(0,8)}`:"";
+type CVChoice=Pick<CVDocument,"id"|"label"|"filename"|"fingerprint"|"role_family"|"approved">;
+const cvName=(cv:CVChoice)=>`${cv.label||cv.filename}${version(cv.fingerprint)} · ${cv.role_family&&cv.role_family!=="general"?`${cv.role_family} · `:""}${cv.approved?"approved":"not approved"}`;
+
+// CVCard names the exact CV this application carries, or was sent with, and
+// how well it covers the job, with a way to read it, approve a draft, or
+// choose another. The entry carries the CV's summary as it is now, so only the
+// list to choose from is fetched.
+function CVCard({entry,busy,done,onApprove,onChoose}:{entry:OutboxEntry;busy:boolean;done:boolean;
+  onApprove:(entry:OutboxEntry)=>void;onChoose:(entry:OutboxEntry,id:string)=>void}){
+  const [cvs,setCVs]=useState<CVDocument[]|null>(null);
+  const [more,setMore]=useState(false);
+  const [picked,setPicked]=useState(entry.cv_document_id||"");
+  const [error,setError]=useState("");
   const cv=entry.cv;
+  const sent=entry.sent_cv;
+  const without=!!sent&&!sent.document_id;
   const missing=cv?.missing??[];
+  const fixed=done||entry.status==="failed";
+  // The list comes in hundreds, so the attached CV may not be in the first.
+  const read=(have:CVDocument[])=>{setError("");api<CVDocument[]>(`/cv${have.length?`?offset=${have.length}`:""}`)
+    .then(next=>{setMore(next.length===100);setCVs([...have,...next.filter(item=>!have.some(known=>known.id===item.id))])}).catch(e=>setError((e as Error).message))};
+  const change=()=>{setPicked(entry.cv_document_id||"");read([])};
+  const choices:CVChoice[]=cvs&&cv&&!cvs.some(item=>item.id===cv.id)?[cv,...cvs]:cvs||[];
+  if(fixed&&!entry.cv_document_id&&!sent)return null;
   return <div className="rounded-xl border border-black/10 px-4 py-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
         <h3 className="font-semibold">CV</h3>
-        <p className="muted text-sm">{decisionLabel[entry.cv_decision||""]||"Attached CV"}{cv&&` · ${cv.filename}`}</p>
+        {sent
+          ?<p className="muted text-sm">{!without?`Sent with ${sent.filename}${version(sent.fingerprint)}${cv?"":" · since deleted"}`:"Sent without a CV: the employer's form did not ask for one."}</p>
+          :<p className="muted text-sm">{cv?`${decisionLabel[entry.cv_decision||""]||"Attached CV"} · ${cv.filename}${version(cv.fingerprint)}`:"No CV is attached."}</p>}
+        {!sent&&cv?.label&&<p className="muted text-xs">{cv.label}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {cv&&<ApprovalChip approved={cv.approved}/>}
-        <Link className="btn-secondary !py-2" href={`/cv?open=${entry.cv_document_id}`}>Preview</Link>
+        {cv&&!without&&<ApprovalChip approved={cv.approved}/>}
+        {entry.cv_document_id&&!without&&<Link className="btn-secondary !py-2" href={`/cv?open=${entry.cv_document_id}`}>Preview</Link>}
         {cv&&!cv.approved&&!done&&<button className="btn-primary !py-2" disabled={busy} onClick={()=>onApprove(entry)}>Approve CV</button>}
+        {!fixed&&!cvs&&<button className="btn-secondary !py-2" disabled={busy} onClick={change}>Choose CV</button>}
       </div>
     </div>
-    {cv?.alignment!==undefined&&<p className="muted mt-2 text-xs">
-      Covers {Math.round(cv.alignment*100)}% of the job's technologies.
+    <ErrorMessage message={error}/>
+    {!fixed&&cvs&&<div className="mt-3 flex flex-wrap items-end gap-2">
+      <label className="min-w-0 flex-1 text-sm">
+        <span className="font-medium">CV for this application</span>
+        <select className="mt-1" disabled={busy} value={picked} onChange={e=>setPicked(e.target.value)}>
+          {!choices.some(item=>item.id===picked)&&<option value={picked} disabled>Choose a CV</option>}
+          {choices.map(item=><option key={item.id} value={item.id}>{cvName(item)}</option>)}
+        </select>
+      </label>
+      <button className="btn-primary !py-2" disabled={busy||!choices.some(item=>item.id===picked)} onClick={()=>{setCVs(null);onChoose(entry,picked)}}>Use this CV</button>
+      {more&&<button className="btn-secondary !py-2" disabled={busy} onClick={()=>read(cvs)}>Show older CVs</button>}
+      <p className="muted w-full text-xs">It stays with this application until you choose another. Replacing the CV withdraws an approval you gave.</p>
+    </div>}
+    {cv?.alignment!==undefined&&!without&&<p className="muted mt-2 text-xs">
+      Covers {Math.round(cv.alignment*100)}% of the technologies of the job it was written for.
       {missing.length>0&&` Not on your CV, so not added: ${missing.join(", ")}.`}</p>}
   </div>;
 }

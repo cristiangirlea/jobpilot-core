@@ -11,15 +11,19 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -493,7 +497,7 @@ func TestEndToEnd(t *testing.T) {
 	// be approved. Serving the form here reaches the approval path, and the
 	// rule that rebuilding an approved entry withdraws the approval out loud.
 	atsPort := os.Getenv("JOBPILOT_E2E_ATS_PORT")
-	sent := false // whether the API sent the approved application
+	sent, chosenCV, chosenFile := false, "", "" // whether the API sent the approved application, and the CV chosen for it with its SHA-256
 	if atsPort == "" {
 		t.Log("JOBPILOT_E2E_ATS_PORT not set; skipping the employer-form section, which CI runs")
 	} else {
@@ -595,6 +599,31 @@ func TestEndToEnd(t *testing.T) {
 		if _, text, isErr = call("get_outbox_entry", map[string]any{"outbox_id": ghOutbox}); isErr || !strings.Contains(text, "withdrew that approval") {
 			t.Fatalf("the notice must still be readable afterwards: %s", text)
 		}
+		// The user uploads and chooses another CV in the web app. A rebuild asked
+		// for through MCP keeps that choice, and both show it, up to the file
+		// that is sent.
+		otherCV := r.uploadCV("another.txt", "MCP Candidate\n"+email+"\n\nSummary\nBackend engineer, seven years.\n\nSkills\nGo, PostgreSQL\n")
+		if _, text, isErr = call("approve_cv", map[string]any{"cv_id": otherCV}); isErr {
+			t.Fatalf("approve_cv (chosen): %s", text)
+		}
+		var shown, picked struct {
+			Version      int64  `json:"version"`
+			CVDocumentID string `json:"cv_document_id"`
+			CVDecision   string `json:"cv_decision"`
+			CV           struct {
+				Fingerprint string `json:"fingerprint"`
+			} `json:"cv"`
+		}
+		r.call("GET", "/api/outbox/"+ghOutbox, nil, &shown)
+		r.call("POST", "/api/outbox/"+ghOutbox+"/cv", map[string]any{"cv_document_id": otherCV, "version": shown.Version}, &picked)
+		if picked.CVDecision != "chosen" || picked.CVDocumentID != otherCV || picked.CV.Fingerprint == "" || picked.CV.Fingerprint == shown.CV.Fingerprint {
+			t.Fatalf("the other CV should be recorded as the user's choice, got %+v after %+v", picked, shown)
+		}
+		chosenCV, chosenFile = otherCV, picked.CV.Fingerprint
+		sameOutboxCV(t, r, call, ghOutbox, "cv", "id", "filename", "fingerprint", "kind", "approved")
+		if out, text, isErr = call("compose_application", map[string]any{"job_id": ghJobID}); isErr || out["cv_decision"] != "chosen" || out["cv_document_id"] != otherCV {
+			t.Fatalf("a rebuild must keep the CV the user chose: %s", text)
+		}
 		// The notice belongs to the transition: a rebuild of an entry that
 		// was not approved has nothing to withdraw.
 		if _, text, isErr = call("compose_application", map[string]any{"job_id": ghJobID}); isErr || strings.Contains(text, "withdrew that approval") {
@@ -605,8 +634,9 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("a rebuilt entry should be approvable again, got %+v", approval)
 		}
 
+		sameOutboxCV(t, r, call, ghOutbox, "cv", "id", "filename", "fingerprint", "kind", "approved")
 		composeOtherBoards(t, call, fake, atsPort, email)
-		sent = sendThroughForms(t, r, call, fake, ghOutbox)
+		sent = sendThroughForms(t, r, call, fake, ghOutbox, chosenCV, chosenFile)
 	}
 
 	// The employer-form section imports five more jobs when it runs: the
@@ -1362,12 +1392,68 @@ func composeOtherBoards(t *testing.T, call func(string, map[string]any) (map[str
 	}
 }
 
+// uploadCV stores a CV as the web app does and returns its id.
+func (r *rest) uploadCV(filename, text string) string {
+	r.t.Helper()
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	part, err := writer.CreateFormFile("file", filename)
+	if err == nil {
+		_, err = part.Write([]byte(text))
+	}
+	if err == nil {
+		err = writer.Close()
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(r.ctx, "POST", r.base+"/api/cv", &form)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	res, err := r.http.Do(req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var stored struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&stored); err != nil || stored.ID == "" {
+		r.t.Fatalf("the upload should store a CV: %d %v", res.StatusCode, err)
+	}
+	return stored.ID
+}
+
+// sameOutboxCV checks that MCP names the CV of an entry exactly as the API
+// does for the web app, with these fields filled.
+func sameOutboxCV(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool), id, field string, filled ...string) {
+	t.Helper()
+	var web map[string]any
+	r.call("GET", "/api/outbox/"+id, nil, &web)
+	agent, text, isErr := call("get_outbox_entry", map[string]any{"outbox_id": id})
+	if isErr {
+		t.Fatalf("get_outbox_entry: %s", text)
+	}
+	cv, _ := web[field].(map[string]any)
+	for _, key := range filled {
+		if cv[key] == nil || cv[key] == "" {
+			t.Fatalf("the API's %s should carry %s: %v", field, key, cv)
+		}
+	}
+	if !reflect.DeepEqual(web[field], agent[field]) || web["cv_decision"] != agent["cv_decision"] || web["cv_document_id"] != agent["cv_document_id"] {
+		t.Fatalf("the web app and MCP must name the same CV: %v and %v", web[field], agent[field])
+	}
+}
+
 // sendThroughForms follows the approved Greenhouse entry to the employer's
 // form, where the API sends it when sending is on (CI turns it on with a
 // short delay): it arrives once, with the profile's answers and the CV. A
 // second job, whose form page loads a CAPTCHA, is approved and comes back
 // unsent. It reports whether sending ran.
-func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool), fake *fakeATS, ghOutbox string) bool {
+func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (map[string]any, string, bool), fake *fakeATS, ghOutbox, chosenCV, chosenFile string) bool {
 	t.Helper()
 	var health struct {
 		Sending bool `json:"sending"`
@@ -1401,6 +1487,18 @@ func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (
 	if e := settled(ghOutbox); e.Status != "sent" || e.SentAt == "" {
 		t.Fatalf("the approved entry should have been sent, got %+v", e)
 	}
+	sameOutboxCV(t, r, call, ghOutbox, "sent_cv", "document_id", "filename", "fingerprint")
+	var went struct {
+		CVDocumentID string `json:"cv_document_id"`
+		CVDecision   string `json:"cv_decision"`
+		SentCV       struct {
+			DocumentID  string `json:"document_id"`
+			Fingerprint string `json:"fingerprint"`
+		} `json:"sent_cv"`
+	}
+	if r.call("GET", "/api/outbox/"+ghOutbox, nil, &went); went.CVDecision != "chosen" || went.CVDocumentID != chosenCV || went.SentCV.DocumentID != chosenCV || went.SentCV.Fingerprint != chosenFile {
+		t.Fatalf("the chosen CV should be the one on record, got %+v", went)
+	}
 	posts := fake.submissions("/fakeco/jobs/12345/applications")
 	if len(posts) != 1 {
 		t.Fatalf("the application should reach the employer's form exactly once, got %d", len(posts))
@@ -1408,6 +1506,9 @@ func sendThroughForms(t *testing.T, r *rest, call func(string, map[string]any) (
 	post := posts[0]
 	if post["first_name"] == "" || post["email"] == "" || post["phone"] == "" || post["source"] != "board" || !strings.HasPrefix(post["resume"], "file ") {
 		t.Fatalf("the post should carry the answers, the page's hidden value and the CV, got %v", post)
+	}
+	if post["resume sha256"] != chosenFile {
+		t.Fatalf("the employer should get the very file the user chose, %s, got %s", chosenFile, post["resume sha256"])
 	}
 
 	out, text, isErr := call("import_job", map[string]any{
@@ -1541,6 +1642,12 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 		}
 		for name, files := range r.MultipartForm.File {
 			submission[name] = "file " + files[0].Filename
+			if file, err := files[0].Open(); err == nil {
+				sum := sha256.New()
+				_, _ = io.Copy(sum, file)
+				_ = file.Close()
+				submission[name+" sha256"] = hex.EncodeToString(sum.Sum(nil))
+			}
 		}
 		fake.submit(r.URL.Path, submission)
 		w.Header().Set("Content-Type", "text/html")

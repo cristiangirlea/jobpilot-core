@@ -268,7 +268,7 @@ Every job visible to a user is reached through that user's `job_matches` row. Pr
 | `/applications/[id]` | Documents, outbound apply action, status, and history |
 | `/cv` | Upload a CV, review the parse, import it, approve it for sending; `/cv?open=<id>` opens one, also when the list leaves it out |
 | `/answers` | The answer bank: review, edit and approve reusable answers |
-| `/outbox` | Composed applications, their blockers and notices, and approval |
+| `/outbox` | Composed applications, their blockers and notices, the choice of CV, and approval |
 | `/settings` | Account and product settings |
 
 Authentication tokens are stored in browser `localStorage`. The API client sends them as bearer tokens; a `401` clears the token and redirects to login.
@@ -722,9 +722,11 @@ A background check revisits the links of jobs somebody still matches, at most on
 
 An Arbeitnow posting links to Arbeitnow's own page, whose `<posting>/apply` redirects to the employer's application page. The check reads that redirect once, without following it, and stores the target as `employer_url` when it is an http or https page off the aggregator. Composing reads the form there, so a posting Arbeitnow found on Greenhouse is answered like any Greenhouse job, and the job page's apply button opens the employer's page directly. The redirect still answers after a posting closes, so it never decides liveness itself; once the employer's page is known, the check visits both, and either one removing the posting closes the job. Remotive has no such redirect and keeps its own link.
 
+Which CV goes out is shown and stays put. An entry names its CV by file: `cv` carries the id, label, filename, role family and `fingerprint`, the file's SHA-256, whose first eight characters the page shows as the version. A stored CV's file never changes; a new file is a new CV. `POST /api/outbox/{id}/cv` attaches the CV the user chooses, from a browser session only, and `cv_decision` is then `chosen`: preparing the application again keeps that CV, approved or not, until the user chooses another or deletes it. Choosing another CV withdraws an approval of the application. Without a choice, preparing again picks as described under tailoring, keeps an approved tailored CV built from the latest upload, and leaves a notice naming the earlier CV whenever the pick is another one. When the job's title fits no known kind of role, the application is blocked until the user chooses its CV, whichever one was picked or written for it; at start-up the API puts the same blocker on unsent applications prepared before contract 40. Once sent, `sent_cv` (document id, filename, fingerprint) records the file the employer got, and the application history shows it, also after the CV is deleted. The three are empty when the employer's form took no CV, and `sent_cv` is absent for an application sent before contract 40.
+
 An entry records two separate things:
 
-- **Blockers** stop approval: an unapproved tailored CV, a required question with no answer, a missing profile email. Approval is refused while any stands, and that check lives in the store rather than the handler, because it is a safety rule rather than a UI concern.
+- **Blockers** stop approval: a CV that is not approved, a job whose kind of role JobPilot cannot tell until its CV is chosen, a required question with no answer, a missing profile email. Approval is refused while any stands, and that check lives in the store rather than the handler, because it is a safety rule rather than a UI concern.
 
 Approval is the user's consent to send exactly what the entry says, so it is checked again at that moment, not taken from compose time: only an entry waiting for approval (`ready`, or `needs_review` with its blockers cleared) can be approved, and one already approved stays as it is; its CV must still exist and be approved; every required answer a model or the template drafted must have been reviewed (an AI draft approved in the answer bank with the wording the entry carries, and not narrowed to another job or kind of role; template wording never counts, so the user saves their own answer and prepares the entry again); every answer reused from the bank (`bank`, `bank_similar`), required or not, must still come from an approved bank answer the resolver could still reuse for this job (not narrowed to another job or to another kind of role), giving the wording the entry carries (for a select, the option it was fitted to); every answer filled in from the profile, required or not, must be to a question still read as asking for that fact, going by its label, and an answer reused by kind (`bank_similar`) must not be to a question the whole-label rule has left without its key (an application prepared before contract 37 may carry either, and is prepared again); and the posting must still be open. The entry stays locked from the checks to the approval. Only a signed-in browser session can approve: the route refuses agent tokens, whatever their scopes, because the consent cannot come from an agent.
 - **Notices** inform without blocking: voluntary demographic questions left blank, or a cover letter that fell back to the template. Treating these as blockers would make an application permanently unapprovable, since there is nothing for the user to fix.
@@ -986,16 +988,17 @@ go run ./cmd/extract --dry-run
 | `DELETE` | `/api/answers/{id}` | Remove an answer |
 | `POST` | `/api/jobs/{id}/answers` | Resolve application questions for one job |
 | `POST` | `/api/cv` | Upload a CV (multipart, field `file`, optional `label`); sent as `file_unless_approved` instead, the file of an approved CV is refused with `409` `cv_approved` and keeps its approval (contract 32) |
-| `GET` | `/api/cv` | List stored CVs |
+| `GET` | `/api/cv` | List stored CVs, approved ones first, at most 100; `?offset=` reads on from there |
 | `GET` | `/api/cv/{id}` | CV detail, extracted text, and parse |
 | `GET` | `/api/cv/{id}/file` | Download the original bytes |
 | `POST` | `/api/cv/{id}/approve` | Approve or unapprove a CV for sending |
 | `POST` | `/api/cv/{id}/import` | Copy reviewed CV data into the profile |
 | `POST` | `/api/jobs/{id}/cv` | Decide which CV this job should carry: base, reused, or newly tailored |
 | `POST` | `/api/jobs/{id}/compose` | Compose a full application and queue it for approval; 409 for a closed posting |
-| `GET` | `/api/outbox` | The approval queue; `?status=` filters. Each entry carries `cv`, a summary of its CV as it is now (id, filename, kind, approval, and a tailored CV's `alignment` and `missing`), absent once the CV is deleted |
+| `GET` | `/api/outbox` | The approval queue; `?status=` filters. Each entry carries `cv`, a summary of its CV as it is now (id, label, filename, kind, role family, `fingerprint`, approval, and a tailored CV's `alignment` and `missing`), absent once the CV is deleted; a sent entry carries `sent_cv`, the file it was sent with |
 | `GET` | `/api/outbox/{id}` | One composed application in full |
 | `POST` | `/api/outbox/{id}/approve` | Release an application for sending, naming the `version` it was shown at (422 without one); a browser session only (403 for agent tokens, and for an unverified address while the server sends email), and 409 with the reason while anything holds it back, or with code `outbox_changed` when it was prepared again since (contract 29) |
+| `POST` | `/api/outbox/{id}/cv` | Choose the application's CV: `cv_document_id` and the `version` it was shown at; a browser session only. Withdraws an approval given with another CV. 409 with code `outbox_changed` when the application changed since, and 409 once it is being sent, sent, failed or cancelled |
 | `POST` | `/api/outbox/{id}/cancel` | Drop an application from the queue |
 | `GET` | `/api/discovery/suggestions` | Curated employer boards worth following |
 | `POST` | `/api/discovery/detect` | Read a board token out of a pasted careers URL |
@@ -1132,7 +1135,7 @@ Apply engine:
 | `get_ai_status` | read | Whether an AI provider is configured at all |
 | `list_answers` | read | The answer bank; pending answers are drafts awaiting approval |
 | `list_cvs`, `get_cv` | read | CVs and their extracted text, parse warnings, and tailored PDF text-layer blockers and keyword findings; no ATS pass percentage |
-| `list_outbox`, `get_outbox_entry` | read | Composed applications, their blockers and every answer's provenance |
+| `list_outbox`, `get_outbox_entry` | read | Composed applications, their blockers and every answer's provenance; `get_outbox_entry` names the exact CV, and the one a sent application went out with, as the web app does |
 | `prepare_interview` | read | Interview-stage prep from the stored posting and available sent documents; STAR and gap prompts for the user to fill with real examples |
 | `detect_board` | read | Work out the provider and identifier behind a careers URL |
 | `list_board_suggestions` | read | Curated employer boards known to work as sources |
@@ -1150,6 +1153,7 @@ List tools return summaries without the job description so a page of matches sta
 **Deliberately absent, and worth keeping absent:**
 
 - `approve_outbox_entry`. Approving a composed application is consent to send it, and the product's boundary is that the user releases their own applications. Approving an answer or a CV is different: the agent can show the exact text it is asking about, so the user approves something they have read. Approval is what lets the sender send an application, so the gate belongs with the user, and the REST route enforces it too: it refuses agent tokens.
+- `POST /api/outbox/{id}/cv`. Which CV an employer gets is the user's decision; `get_outbox_entry` shows it, and the route refuses agent tokens.
 - `POST /api/jobs/{id}/outbound`, because an agent must not fire attribution clicks.
 - Any other upload, send or delete tool. `upload_cv` is the one exception, chosen by the owner on 2026-10-16: it puts a CV into the user's own JobPilot, where it waits unapproved like a web upload, and sends nothing to an employer. Because the server holds the user's token on their machine, it is off unless `JOBPILOT_CV_DIR` names a folder, and it reads only a `.pdf` or `.docx` within the API's 12 MB limit from inside that folder. The file is opened through Go's `os.Root`, which refuses `..`, symbolic links and Windows junctions that lead out of the folder as it opens, so nothing can be swapped in between a check and the read; a link inside the folder must be relative, since `os.Root` refuses every absolute one. Anything but a regular file (a named pipe, a device) is refused before it is opened, and the file's first bytes must match its extension. A prompt-injected agent can therefore send at most a PDF or DOCX that is in that folder, never an arbitrary file it can name. The host's own file tools are outside this server's reach, so the folder should be one the agent is not also allowed to write to.
 - Registration, deletes, and profile edits. `propose_profile_repair` only creates a proposal; applying, rejecting and restoring one stay in the web app, and the REST route refuses agent tokens.
@@ -1255,6 +1259,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `037_outbox_version.sql` | Adds `application_outbox.version` (default 1), raised each time an application is prepared again, so an approval given for an older version can be refused. |
 | `038_discovery_versions.sql` | Adds `discovery_settings.version` and `discovery_sources.version` (default 1), raised by every edit, so an edit from an older version can be refused. |
 | `039_cv_notification_link.sql` | A waiting CV's notification links to that CV (`/cv?open=<id>`), the ones already open too |
+| `040_sent_cv_file.sql` | Adds `application_outbox.sent_cv`, the file a sent application carried, and shows it in the application history |
 
 Core entities:
 

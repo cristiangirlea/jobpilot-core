@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -35,6 +36,8 @@ type OutboxClaim struct {
 	UserID  string
 	Entry   models.OutboxEntry
 	Refused string
+	// CV is the file about to be posted, for the record; nil without one.
+	CV *models.SentCV
 }
 
 // ClaimOutboxEntry takes the oldest entry approved at least delay ago and
@@ -186,8 +189,17 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 	} else if refusal != "" {
 		return refusal
 	}
-	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, updated_at=now()
-		WHERE user_id=$1 AND id=$2`, claim.UserID, entry.ID, cvUpdatedAt); err != nil {
+	// Empty when the form took no CV, which is not the same as not recorded.
+	record := models.SentCV{}
+	if claim.CV != nil {
+		record = *claim.CV
+	}
+	sentCV, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, sent_cv=$4, updated_at=now()
+		WHERE user_id=$1 AND id=$2`, claim.UserID, entry.ID, cvUpdatedAt, sentCV); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

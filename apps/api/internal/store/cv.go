@@ -119,8 +119,15 @@ func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument
 	return saved, tx.Commit(ctx)
 }
 
+// ListCVs lists the user's CVs, approved ones first and then by age, at most
+// 100 of them.
 func (s *Store) ListCVs(ctx context.Context, userID string) ([]models.CVDocument, error) {
-	rows, err := s.DB.Query(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 ORDER BY approved DESC, created_at DESC LIMIT 100`, userID)
+	return s.ListCVsFrom(ctx, userID, 0)
+}
+
+// ListCVsFrom is ListCVs after the first offset CVs.
+func (s *Store) ListCVsFrom(ctx context.Context, userID string, offset int) ([]models.CVDocument, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 ORDER BY approved DESC, created_at DESC, id LIMIT 100 OFFSET $2`, userID, offset)
 	if err != nil {
 		return nil, err
 	}

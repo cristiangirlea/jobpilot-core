@@ -51,6 +51,8 @@ test("CV shows the recorded file and date, historical label, or exact unknown se
  const recorded=mount({...history,entries:[{...entry,cv:{document_id:"cv-1",filename:"resume.pdf",version_at:"2026-07-03T10:20:00Z"},cv_label:"ignored label"}]});
  assert.match(recorded,/CV used: resume.pdf \(2026-07-03\)/);
  assert.doesNotMatch(recorded,/ignored label|Unknown/);
+ const sent=mount({...history,entries:[{...entry,cv:{document_id:"cv-1",filename:"resume.pdf",fingerprint:"0123abcdef",version_at:"2026-07-03T10:20:00Z"}}]});
+ assert.match(sent,/CV used: resume.pdf · version 0123abcd \(2026-07-03\)/);
  const deleted=mount({...history,entries:[{...entry,cv:{document_id:"cv-1"}}]});
  assert.match(deleted,/CV used: a file no longer stored \(document cv-1\)<\/p>/);
  assert.ok(mount({...history,entries:[{...entry,cv:{}}]}).includes(unknown));

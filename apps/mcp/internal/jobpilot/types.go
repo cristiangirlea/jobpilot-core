@@ -37,9 +37,10 @@ type HistoryEntry struct {
 }
 
 type HistoryCV struct {
-	DocumentID string `json:"document_id"`
-	Filename   string `json:"filename"`
-	VersionAt  string `json:"version_at"`
+	DocumentID  string `json:"document_id"`
+	Filename    string `json:"filename"`
+	VersionAt   string `json:"version_at"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 type Job struct {

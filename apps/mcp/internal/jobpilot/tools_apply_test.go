@@ -515,3 +515,33 @@ func TestBoardTools(t *testing.T) {
 		t.Fatalf("unexpected AI status: %s", text)
 	}
 }
+
+// An agent reads the same CV, by file, that the web app shows.
+func TestOutboxDetailNamesTheExactCV(t *testing.T) {
+	const cv = `{"id":"cv-2","label":"Backend Engineer - Example","filename":"cv.pdf","kind":"tailored","role_family":"backend","fingerprint":"0123abcd","approved":true,"alignment":0.5,"missing":["Kafka"]}`
+	const sent = `{"document_id":"cv-2","filename":"cv.pdf","fingerprint":"0123abcd"}`
+	var entry OutboxEntry
+	if err := json.Unmarshal([]byte(`{"id":"ob-1","status":"sent","cv_document_id":"cv-2","cv_decision":"chosen","cv":`+cv+`,"sent_cv":`+sent+`}`), &entry); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(detailOutbox(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["cv"]) != cv || string(got["sent_cv"]) != sent || string(got["cv_decision"]) != `"chosen"` {
+		t.Fatalf("the CV must come through as the API names it: %s", raw)
+	}
+	// Sent through a form that took no CV: said, not left out.
+	raw, _ = json.Marshal(detailOutbox(OutboxEntry{ID: "ob-3", SentCV: &SentCV{}}))
+	if !strings.Contains(string(raw), `"sent_cv":{"document_id":"","filename":"","fingerprint":""}`) {
+		t.Fatalf("an application sent without a CV must say so: %s", raw)
+	}
+	raw, _ = json.Marshal(detailOutbox(OutboxEntry{ID: "ob-2"}))
+	if strings.Contains(string(raw), `"cv":`) || strings.Contains(string(raw), "sent_cv") {
+		t.Fatalf("an entry without a CV names none: %s", raw)
+	}
+}
