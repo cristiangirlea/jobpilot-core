@@ -8,6 +8,13 @@ deployed commit.
 
 ## [Unreleased]
 
+- Profile repairs: a rejected or restored repair, which keeps a copy of the profile and of the CV's facts, can be deleted from its page; update the API and the web app together (#173)
+- CV: each CV in the list has its own Delete, and the page fits a phone's screen (#172)
+- Answers: an answer kept for one of your jobs names the job and links to it, or says that the job no longer exists; update the API and the web app together (#171)
+- Notifications: an application the sender hands back to you appears as a notification with the reason and a link to the employer's form, while the posting is open and no rule rejects it; it goes when you record the application as made; the database needs migration 041, and the API and the web app are updated together (#170)
+- Outbox: an approved application's status follows its sending without a reload (#169)
+- Outbox: the job description opens next to the application, in the outbox and on an application's page (#168)
+- Outbox: an application shows the exact CV file it carries and lets you choose another, which takes back an approval; a job whose kind of role is unknown waits for that choice, applications prepared before included; an application sent with a CV from now on keeps the name and fingerprint of that file, also after the CV is deleted; the database needs migration 040, and the API and the web app are updated together (#166)
 - Email: stopping the API gives queued emails up to 10 seconds to go out, then cancels what is left and logs how many never started; when the server cannot queue a new verification email it says so (503) and the link sent earlier keeps working; give the API container 30 seconds to stop, as `docker-compose.yml` now does (#164)
 - Web: the badge that counts what waits for you follows every saved change on the page and coming back to the window; it no longer waits for the next page (#163)
 - Settings: on a server that turned agent tokens off, members still see the tokens they made before and can revoke them (#162)
