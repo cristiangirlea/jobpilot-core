@@ -82,6 +82,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Base images are pinned
+        run: sh scripts/base-images-test.sh
       - name: Build the API image
         run: docker build apps/api
       - name: Build the API image with the AI CLIs

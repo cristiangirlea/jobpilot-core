@@ -39,7 +39,8 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...   # nothing reachable; `ma
 ```
 
 Both modules name the same Go release in `go.mod` (1.27.5), which CI installs; `apps/api/Dockerfile`
-builds on `golang:1.27.5-alpine` (the golang images run only their own release). Move them together.
+builds on `golang:1.27.5-alpine` (the golang images run only their own release). Move them together. Every `FROM` names
+`image:tag@sha256:...` (`sh scripts/base-images-test.sh`, in CI's images job); README says how to update one.
 
 then `npm ci && npm run lint && npm run typecheck && npm test` in `apps/web` (the lint is ESLint
 with `apps/web/eslint.config.mjs`, and a warning fails it); `docker build` of `apps/api`, `apps/web`

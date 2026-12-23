@@ -23,8 +23,8 @@ step's result in one line; on a failure, show the error text and fix it before r
    `MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD":/src -w /src/apps/<module> golang:<go.mod version, e.g. 1.27.5> go test -race ./...`,
    or run `go test ./...` and say in the report that `-race` was skipped.
 2. Web: `cd apps/web && npm ci && npm run lint && npm run typecheck && npm test`.
-3. Images, only when a Dockerfile, `go.mod`, `package*.json` or `migrations/` changed:
-   `docker build apps/api`, `docker build --build-arg NEXT_PUBLIC_API_URL=http://localhost:8080/api apps/web`,
+3. `sh scripts/base-images-test.sh` when a Dockerfile or `.github/dependabot.yml` changed. Images,
+   only when a Dockerfile, `go.mod`, `package*.json` or `migrations/` changed: `docker build apps/api`, `docker build --build-arg NEXT_PUBLIC_API_URL=http://localhost:8080/api apps/web`,
    `docker build migrations`, and the API's `ai` target with both CLIs as CI does:
    `docker build -q --target ai -t jobpilot-api-ai:ci apps/api` then
    `docker run --rm --entrypoint claude jobpilot-api-ai:ci --version` and the same with `codex`.

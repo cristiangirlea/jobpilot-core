@@ -1,0 +1,25 @@
+# Keeps the Dockerfiles' digests current. A digest moves with its tag's rebuilds, so these are the
+# base images' security fixes; scripts/base-images-test.sh checks that every Dockerfile is listed.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - /apps/api
+      - /apps/web
+      - /migrations
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: Build
+    # These tags move by hand, with go.mod, CI's Node version and Compose's PostgreSQL. Their
+    # digests are still updated.
+    ignore:
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+    groups:
+      base-image-digests:
+        patterns: [golang, node, postgres]
