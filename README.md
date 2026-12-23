@@ -951,9 +951,9 @@ The routes are restricted to admins when `ADMIN_EMAILS` is set. An admin can run
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/extractions/pending` | List open discovered postings that need an answer for the configured model and prompt version. `limit` defaults to 50 and accepts 1 through 200. |
-| `GET` | `/api/extractions/summary` | Admin only. Counts open jobs with a current extraction, rejected answers by reason, answers whose seniority was dropped, and open jobs by single-line or other descriptions. For the signed-in account, it counts matches by score difference (extraction minus rules) and how many would reach or fall below its minimum score. `difference_parts` splits each range of differences into the parts of the score: the summed difference of the skill part, of the seniority part and of the rest, the summed number of matched profile skills on each side, and how many matches have a matched skill under the rules and none under the extraction. A match is split from the rules' skill part, seniority part and number of matched skills kept in its comparison; a comparison stored before those were kept is counted and not split until the match is scored again. It returns no posting text, no skill names and no data from another account. |
-| `POST` | `/api/extractions` | Verify and store an answer using `job_id`, `text_hash`, and the model's raw `answer` as a JSON string. Requires write scope and returns 409 if the posting changed. |
+| `GET` | `/api/extractions/pending` | List open discovered postings that need an answer for the configured model and prompt version. `limit` defaults to 50 and accepts 1 through 200; a full page names `next`, which `after` takes for the page that follows. A posting the model gave no answer for is left out for seven days, or until its text, the model or the prompt version changes. |
+| `GET` | `/api/extractions/summary` | Admin only. Counts open jobs with a current extraction, rejected answers by reason, answers whose seniority was dropped, and open jobs by single-line or other descriptions. For the signed-in account, it counts matches by score difference (extraction minus rules) and how many would reach or fall below its minimum score. `difference_parts` splits each range of differences into the parts of the score: the summed difference of the skill part, of the seniority part and of the rest, the summed number of matched profile skills on each side, and how many matches have a matched skill under the rules and none under the extraction. A match is split from the rules' skill part, seniority part and number of matched skills kept in its comparison; a comparison stored before those were kept is counted and not split until the match is scored again. `failed_postings`, left out when there are none, counts by reason the open jobs without an answer that are not asked about yet. It returns no posting text, no skill names and no data from another account. |
+| `POST` | `/api/extractions` | Verify and store an answer using `job_id`, `text_hash`, and either the model's raw `answer` as a JSON string or, when there was none, `failure` (`timeout`, `cut_off`, `bad_response` or `status`) with the `model` and `prompt_version` the list named. A rejected answer never replaces an accepted one for the same text. Requires write scope and returns 409 if the posting, or a named model or prompt version, changed (contract 41). |
 
 #### Run the extraction batch
 
@@ -975,9 +975,10 @@ go run ./cmd/extract --dry-run
 - `--model-url` defaults to `http://127.0.0.1:8081` and accepts HTTP with `localhost` or a loopback IP literal. Both origins allow an optional port and trailing slash. Use origins without credentials, paths, queries, or fragments.
 - `--concurrency` defaults to 4 and accepts 1 through 8. `--timeout` defaults to `2m` and accepts `10s` through `15m` per model request.
 - `--max` caps how many postings the command asks the model about. The default `0` means no cap.
-- `--dry-run` asks the model without posting answers. Postings asked about in a dry run and postings that keep failing can be asked about again on the next run.
+- `--dry-run` asks the model without posting anything, so the next run asks about the same postings again.
+- A posting the model gives no answer for (it ran out of time, was cut off, could not be read or was refused) is recorded and not asked about again for seven days, unless its text, the model or the prompt changes. Raising `--timeout` does not bring it back sooner. When the model server itself looks to be in trouble, which is three requests without an answer and none with one in the run, or cannot be reached, nothing is recorded.
 - `--summary` prints only the extraction summary counts, and per range of score differences the mean of each part of the difference. It cannot be combined with `--dry-run` or a positive `--max`.
-- A run reads the newest 200 pending postings at a time, asks each posting once, and ends when a page holds nothing it has not asked yet. It prints counts and timings only, never posting text.
+- A run reads the pending postings 200 at a time, newest first, asks each posting once, and starts again from the newest until nothing new has come in. It prints counts and timings only, never posting text.
 
 ### AI, answer bank, and CV endpoints
 
@@ -1263,6 +1264,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `039_cv_notification_link.sql` | A waiting CV's notification links to that CV (`/cv?open=<id>`), the ones already open too |
 | `040_sent_cv_file.sql` | Adds `application_outbox.sent_cv`, the file a sent application carried, and shows it in the application history |
 | `041_handed_back_notification.sql` | Opens a notification for an application the sender handed back |
+| `042_extraction_failures.sql` | Records the postings the extraction model gave no answer for |
 
 Core entities:
 

@@ -82,6 +82,17 @@ Minimum score 75: 30 would reach it, 22 would fall below it
 	}
 }
 
+func TestSummaryPrintsFailedPostings(t *testing.T) {
+	api := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"score_differences":[{}],"rejected_answers":{"quote":2},"failed_postings":{"timeout":3,"cut_off":1,"`+marker+`":4}}`)
+	})
+	code, stdout, stderr := summaryCommand(t, api)
+	const want = "Rejected answers: 2 (quote 2)\nNo answer in the last week, not asked again yet: 8 (cut_off 1, other 4, timeout 3)\n"
+	if code != 0 || stderr != "" || !strings.Contains(stdout, want) || strings.Contains(stdout, marker) {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
 func TestSummaryPrintsWhereTheDifferenceComesFrom(t *testing.T) {
 	api := fakeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{
@@ -192,6 +203,7 @@ func TestSummaryErrors(t *testing.T) {
 		{"too many ranges", http.StatusOK, `{"score_differences":[` + strings.Repeat("{},", 20) + `{}]}`, badResponse},
 		{"negative range count", http.StatusOK, `{"score_differences":[{"min":0,"max":0,"count":-1}]}`, badResponse},
 		{"negative reason count", http.StatusOK, `{"score_differences":[{}],"rejected_answers":{"quote":-1}}`, badResponse},
+		{"negative failure count", http.StatusOK, `{"score_differences":[{}],"failed_postings":{"timeout":-1}}`, badResponse},
 		{"negative description count", http.StatusOK, `{"score_differences":[{}],"single_line":{"answered":-1}}`, badResponse},
 		{"negative total", http.StatusOK, `{"score_differences":[{}],"compared":-1}`, badResponse},
 		{"an empty list of parts", http.StatusOK, `{"score_differences":[{}],"difference_parts":[]}`, badResponse},

@@ -52,6 +52,7 @@ type extractionSummary struct {
 	CurrentExtractions     int               `json:"current_extractions"`
 	DroppedSeniority       int               `json:"dropped_seniority"`
 	RejectedAnswers        map[string]int    `json:"rejected_answers"`
+	FailedPostings         map[string]int    `json:"failed_postings"`
 	SingleLine             descriptionCounts `json:"single_line"`
 	MultiLine              descriptionCounts `json:"multi_line"`
 	Compared               int               `json:"compared"`
@@ -156,26 +157,10 @@ func (s extractionSummary) write(out io.Writer, token string) error {
 	if !ok {
 		return errors.New("summary response failed (bad_response)")
 	}
-	reasons := make(map[string]int)
-	total := 0
-	for reason, count := range s.RejectedAnswers {
-		if count < 0 || count > math.MaxInt-total {
-			return errors.New("summary response failed (bad_response)")
-		}
-		if !safeReason.MatchString(reason) || publicSetting(reason, token) != reason {
-			reason = "other"
-		}
-		reasons[reason] += count
-		total += count
-	}
-	keys := make([]string, 0, len(reasons))
-	for reason := range reasons {
-		keys = append(keys, reason)
-	}
-	sort.Strings(keys)
-	var breakdown []string
-	for _, reason := range keys {
-		breakdown = append(breakdown, fmt.Sprintf("%s %d", reason, reasons[reason]))
+	rejected, ok := countReasons(s.RejectedAnswers, token)
+	failed, fine := countReasons(s.FailedPostings, token)
+	if !ok || !fine {
+		return errors.New("summary response failed (bad_response)")
 	}
 
 	if s.Scoring != "off" && s.Scoring != "shadow" && s.Scoring != "on" {
@@ -185,11 +170,10 @@ func (s extractionSummary) write(out io.Writer, token string) error {
 	fmt.Fprintf(&lines, "Scoring: %s\n", s.Scoring)
 	fmt.Fprintf(&lines, "Model: %s, prompt %s\n", summarySetting(s.Model, token), summarySetting(s.PromptVersion, token))
 	fmt.Fprintf(&lines, "Open jobs: %d; with a current extraction: %d; seniority dropped: %d\n", s.OpenJobs, s.CurrentExtractions, s.DroppedSeniority)
-	fmt.Fprintf(&lines, "Rejected answers: %d", total)
-	if len(breakdown) > 0 {
-		fmt.Fprintf(&lines, " (%s)", strings.Join(breakdown, ", "))
+	fmt.Fprintf(&lines, "Rejected answers: %s\n", rejected)
+	if len(s.FailedPostings) > 0 {
+		fmt.Fprintf(&lines, "No answer in the last week, not asked again yet: %s\n", failed)
 	}
-	fmt.Fprintln(&lines)
 	fmt.Fprintf(&lines, "Descriptions on one line: %d open, %d answered, %d rejected\n", s.SingleLine.OpenJobs, s.SingleLine.Answered, s.SingleLine.Rejected)
 	fmt.Fprintf(&lines, "Other descriptions: %d open, %d answered, %d rejected\n", s.MultiLine.OpenJobs, s.MultiLine.Answered, s.MultiLine.Rejected)
 	fmt.Fprintf(&lines, "This account: %d matches compared\n", s.Compared)
@@ -223,6 +207,35 @@ func (s extractionSummary) write(out io.Writer, token string) error {
 		return errors.New("cannot write extraction summary")
 	}
 	return nil
+}
+
+// countReasons is the total with its parts, such as "3 (quote 2, not_json 1)"; false when a count is impossible.
+func countReasons(counts map[string]int, token string) (string, bool) {
+	reasons := make(map[string]int)
+	total := 0
+	for reason, count := range counts {
+		if count < 0 || count > math.MaxInt-total {
+			return "", false
+		}
+		if !safeReason.MatchString(reason) || publicSetting(reason, token) != reason {
+			reason = "other"
+		}
+		reasons[reason] += count
+		total += count
+	}
+	if len(reasons) == 0 {
+		return fmt.Sprint(total), true
+	}
+	keys := make([]string, 0, len(reasons))
+	for reason := range reasons {
+		keys = append(keys, reason)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, reason := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", reason, reasons[reason]))
+	}
+	return fmt.Sprintf("%d (%s)", total, strings.Join(parts, ", ")), true
 }
 
 func summarySetting(value, token string) string {
