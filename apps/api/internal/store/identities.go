@@ -25,7 +25,18 @@ var (
 // identity not linked yet creates an account only when allowSignup is true and
 // no account has its email. An account created here has an empty password
 // hash, which no password matches, so it signs in only through the provider.
+//
+// Another first sign-in of the same identity may create the account meanwhile,
+// so a taken address or identity is looked at once more, by the identity first.
 func (s *Store) SignInWithIdentity(ctx context.Context, provider, subject, email string, allowSignup bool) (models.User, error) {
+	u, err := s.signInWithIdentity(ctx, provider, subject, email, allowSignup)
+	if isUniqueViolation(err) || errors.Is(err, ErrLinkRequired) {
+		u, err = s.signInWithIdentity(ctx, provider, subject, email, allowSignup)
+	}
+	return u, err
+}
+
+func (s *Store) signInWithIdentity(ctx context.Context, provider, subject, email string, allowSignup bool) (models.User, error) {
 	var u models.User
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
