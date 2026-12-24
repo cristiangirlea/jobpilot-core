@@ -408,6 +408,9 @@ type OutboxAnswer struct {
 	NeedsReview bool     `json:"needs_review"`
 	EntryID     string   `json:"entry_id,omitempty"`
 	Options     []string `json:"options,omitempty"`
+	// Selections are the options a multi-select answer chooses, one by one:
+	// an option's text may hold a comma, so Answer is never split again.
+	Selections []string `json:"selections,omitempty"`
 }
 
 // OutboxEntry is one application composed in full and held for approval.

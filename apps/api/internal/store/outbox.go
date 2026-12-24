@@ -554,6 +554,9 @@ func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal,
 // would still fill from the profile, going by its label alone, and one reused
 // by kind a question that has not lost its kind.
 func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer, subject func() (answers.Subject, error)) (OutboxRefusal, error) {
+	if unlisted(answer) {
+		return unlistedRefusal(answer.Label), nil
+	}
 	own, about := answers.OwnAnswerOnly(answer.Label, answer.Options), "work authorization, sponsorship or citizenship"
 	if !own && answers.EmployerQuestion(answer.Label) {
 		own, about = true, "your current employer"
@@ -588,7 +591,7 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		if err != nil {
 			return "", err
 		}
-		if !answers.ProfileGives(answer.Label, answer.Options, answer.Type, answer.Answer, stored) {
+		if !answers.ProfileGives(answer.Label, answer.Options, answer.Type, answer.Answer, stored, answer.Selections...) {
 			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in from your profile, which no longer gives this answer to this question. Prepare this application again.", answer.Label)), nil
 		}
 	}
@@ -630,7 +633,12 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		if refusal, err := reachRefusal(ctx, tx, jobID, banked, answers.SourceBank, answer.Label); err != nil || refusal != "" {
 			return refusal, err
 		}
-		if strings.TrimSpace(banked.Answer) != strings.TrimSpace(answer.Answer) {
+		fitted, selected := banked.Answer, []string(nil)
+		// One prepared before the list existed holds the draft's own text.
+		if len(answer.Selections) > 0 {
+			fitted, selected, _ = answers.Fit(answer.Label, banked.Answer, answer.Options, answer.Type)
+		}
+		if !sameSent(fitted, selected, answer) {
 			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
 		}
 	}
@@ -644,6 +652,8 @@ func refusalNotice(answer models.OutboxAnswer, refusal OutboxRefusal) string {
 		return ProfileAnswerNotice
 	case similarReadingRefusal(answer.Label):
 		return SimilarAnswerNotice
+	case unlistedRefusal(answer.Label):
+		return SelectionsNotice
 	}
 	return AnswerWithdrawnNotice
 }
@@ -654,6 +664,18 @@ func profileReadingRefusal(label string) OutboxRefusal {
 
 func similarReadingRefusal(label string) OutboxRefusal {
 	return OutboxRefusal(fmt.Sprintf("The answer to %q was reused from a similar question, but the question may ask for something else. Prepare this application again.", label))
+}
+
+// unlisted reports a multi-select answer kept only as text, as entries
+// prepared before contract 43 hold it: which options it means cannot be told
+// for certain, and one the form lacked may have been left out of it. The
+// current employer's name is one option, however it is kept.
+func unlisted(answer models.OutboxAnswer) bool {
+	return answer.Type == ats.TypeMultiSelect && len(answer.Selections) == 0 && models.SendsFormValue(answer) && !answers.NamesEmployer(answer.Label)
+}
+
+func unlistedRefusal(label string) OutboxRefusal {
+	return OutboxRefusal(fmt.Sprintf("The answer to %q was prepared before the options it selects were kept one by one. Prepare this application again.", label))
 }
 
 // lostKind reports an answer reused by kind for a question whose key a whole
@@ -680,8 +702,12 @@ func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	if refusal, err := reachRefusal(ctx, tx, jobID, banked, answer.Source, answer.Label); err != nil || refusal != "" {
 		return refusal, err
 	}
-	fitted, ok := answers.Fit(banked.Answer, answer.Options, answer.Type)
-	if !ok || !sameSent(fitted, answer.Answer, answer.Type) {
+	fitted, selected, ok := answers.Fit(answer.Label, banked.Answer, answer.Options, answer.Type)
+	lessSaid := OutboxRefusal(fmt.Sprintf("Your saved answer to %q says less than the option it was given on this form. Prepare this application again.", answer.Label))
+	if answers.NamesEmployer(answer.Label) && answers.SameAnswer(answer.Answer, banked.Answer) && !answers.FitsEmployer(fitted, banked.Answer, answer.Options) {
+		return lessSaid, nil
+	}
+	if !ok || !sameSent(fitted, selected, answer) {
 		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
 	}
 	if (exact || answers.EmployerQuestion(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
@@ -689,7 +715,7 @@ func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	}
 	if exact && !answers.SameAnswer(fitted, banked.Answer) ||
 		answers.NamesEmployer(answer.Label) && !answers.FitsEmployer(fitted, banked.Answer, answer.Options) {
-		return OutboxRefusal(fmt.Sprintf("Your saved answer to %q says less than the option it was given on this form. Prepare this application again.", answer.Label)), nil
+		return lessSaid, nil
 	}
 	return "", nil
 }
@@ -735,21 +761,18 @@ func reachRefusal(ctx context.Context, tx pgx.Tx, jobID string, banked models.An
 	return OutboxRefusal(fmt.Sprintf("The saved answer to %q is no longer one the answer bank offers for this job. Check its scope in the answer bank, then prepare this application again.", label)), nil
 }
 
-// sameSent says whether two answers to a question of this kind send the same
-// thing: the same text, or for a multiselect the same options in any order.
-func sameSent(a, b, kind string) bool {
-	if kind != "multiselect" {
-		return strings.TrimSpace(a) == strings.TrimSpace(b)
-	}
-	chosen := func(answer string) []string {
-		options := strings.Split(answer, ",")
-		for i := range options {
-			options[i] = strings.TrimSpace(options[i])
+// sameSent says whether the bank answer, fitted as text and selected, sends
+// what answer carries: the same text, or on a multi-select the same options in
+// any order, compared as the lists the resolver kept. A name is one option,
+// which may write it another way.
+func sameSent(text string, selected []string, answer models.OutboxAnswer) bool {
+	if len(answer.Selections) > 0 || answer.Type == ats.TypeMultiSelect && selected != nil {
+		if answers.NamesEmployer(answer.Label) {
+			return answers.SameOption(text, answer.Answer)
 		}
-		slices.Sort(options)
-		return options
+		return answers.SameSelections(selected, answer.Selections)
 	}
-	return slices.Equal(chosen(a), chosen(b))
+	return strings.TrimSpace(text) == strings.TrimSpace(answer.Answer)
 }
 
 // AnswerWithdrawnNotice explains why an approved entry went back to review
@@ -764,6 +787,10 @@ const ProfileAnswerNotice = "You had approved this application, but an answer fi
 // SimilarAnswerNotice does the same for an answer reused by kind for a
 // question that is no longer read as one of that kind.
 const SimilarAnswerNotice = "You had approved this application, but an answer reused from a similar question may not be what its question asks for, so the application needs preparing again."
+
+// SelectionsNotice does the same for an answer to a "select all that apply"
+// question that does not list its options.
+const SelectionsNotice = "You had approved this application, but it was prepared before the options of a \"select all that apply\" answer were kept one by one, so the application needs preparing again."
 
 // syncAnswerApproval carries a change to one bank answer into the approved
 // entries that carry it, those taken for sending but not posted yet included,

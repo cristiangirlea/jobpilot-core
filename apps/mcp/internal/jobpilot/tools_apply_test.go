@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 		f.mu.Lock()
 		f.resolves = append(f.resolves, body)
 		f.mu.Unlock()
-		send(w, 200, `{"ai_enabled":false,"provider":"none","needs_review":1,"resolutions":[{"question":"Tell us about yourself","question_key":"about_you","answer":"I build backends.","source":"bank","approved":true,"needs_review":false,"entry_id":"a-1","reused":true},{"question":"Why this role?","question_key":"why_role","answer":"Template text.","source":"template","approved":false,"needs_review":true,"entry_id":"a-2","reused":false}]}`)
+		send(w, 200, `{"ai_enabled":false,"provider":"none","needs_review":1,"resolutions":[{"question":"Tell us about yourself","question_key":"about_you","answer":"I build backends.","source":"bank","approved":true,"needs_review":false,"entry_id":"a-1","reused":true,"selections":["Backend, services","Data"]},{"question":"Why this role?","question_key":"why_role","answer":"Template text.","source":"template","approved":false,"needs_review":true,"entry_id":"a-2","reused":false}]}`)
 	})
 	m.HandleFunc("GET /api/cv", func(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256(approvedPDF)
@@ -162,7 +163,7 @@ func boolJSON(b bool) string {
 
 // outboxEntry carries a blocker and an unanswered declaration, which is the
 // shape that matters: an entry the user still has to act on.
-const outboxEntry = `{"id":"ob-1","job_id":"job-a","application_id":"app-1","status":"needs_review","channel":"ats_form","ats_provider":"greenhouse","cv_document_id":"cv-2","cv_decision":"generated","cover_letter":"Dear Fresh Systems","cover_letter_source":"template","form":{"provider":"greenhouse","fields":[{"name":"first_name"}],"cv_preview":{"reason":"The base CV leans frontend","alignment":0.72}},"answers":[{"field":"first_name","label":"First name","type":"text","required":true,"answer":"Octavian","source":"profile","needs_review":false},{"field":"consent","label":"I certify the above is true","type":"text","required":true,"answer":"","source":"declaration","needs_review":true}],"blockers":["You have to make this declaration yourself on the employer's form: \"I certify the above is true\""],"notices":["The cover letter used the deterministic template"],"needs_review":1,"created_at":"2026-09-20T00:00:00Z","updated_at":"2026-09-20T00:00:00Z","job":{"id":"job-a","title":"Senior Backend Engineer","company":"Fresh Systems GmbH","location":"Bucharest, Romania","remote_type":"remote","description":"Long description A about Go and PostgreSQL.","apply_url":"https://example.test/apply-a","created_at":"2026-09-11T00:00:00Z"}}`
+const outboxEntry = `{"id":"ob-1","job_id":"job-a","application_id":"app-1","status":"needs_review","channel":"ats_form","ats_provider":"greenhouse","cv_document_id":"cv-2","cv_decision":"generated","cover_letter":"Dear Fresh Systems","cover_letter_source":"template","form":{"provider":"greenhouse","fields":[{"name":"first_name"}],"cv_preview":{"reason":"The base CV leans frontend","alignment":0.72}},"answers":[{"field":"first_name","label":"First name","type":"text","required":true,"answer":"Octavian","source":"profile","needs_review":false,"selections":["Backend, services","Data"]},{"field":"consent","label":"I certify the above is true","type":"text","required":true,"answer":"","source":"declaration","needs_review":true}],"blockers":["You have to make this declaration yourself on the employer's form: \"I certify the above is true\""],"notices":["The cover letter used the deterministic template"],"needs_review":1,"created_at":"2026-09-20T00:00:00Z","updated_at":"2026-09-20T00:00:00Z","job":{"id":"job-a","title":"Senior Backend Engineer","company":"Fresh Systems GmbH","location":"Bucharest, Romania","remote_type":"remote","description":"Long description A about Go and PostgreSQL.","apply_url":"https://example.test/apply-a","created_at":"2026-09-11T00:00:00Z"}}`
 
 func TestApplyToolCatalog(t *testing.T) {
 	cs, _ := session(t)
@@ -253,6 +254,9 @@ func TestResolveScreeningAnswers(t *testing.T) {
 	}
 	if got.Resolutions[0].Source != "bank" || !got.Resolutions[1].NeedsReview {
 		t.Fatalf("provenance must survive: %+v", got.Resolutions)
+	}
+	if !slices.Equal(got.Resolutions[0].Selections, []string{"Backend, services", "Data"}) {
+		t.Fatalf("the options an answer selects must survive one by one: %+v", got.Resolutions[0])
 	}
 }
 
@@ -459,6 +463,9 @@ func TestOutboxTools(t *testing.T) {
 	}
 	if got.CoverLetter == "" || len(got.Answers) != 2 {
 		t.Fatalf("the detail must include the letter and every answer: %s", text)
+	}
+	if !slices.Equal(got.Answers[0].Selections, []string{"Backend, services", "Data"}) {
+		t.Fatalf("the options an answer selects must survive one by one: %+v", got.Answers[0])
 	}
 	if got.CVPreview == nil || got.CVPreview["reason"] == nil {
 		t.Fatalf("the CV decision preview should survive: %s", text)

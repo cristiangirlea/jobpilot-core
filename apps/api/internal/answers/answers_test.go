@@ -995,19 +995,18 @@ func TestMultiSelectResolvesEveryMatchingValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolution.Source != SourceProfile || resolution.Answer != "English, Romanian" {
+	if resolution.Source != SourceProfile || resolution.Answer != "English, Romanian" || !slices.Equal(resolution.Selections, []string{"English", "Romanian"}) {
 		t.Fatalf("got %+v, want both stored languages from the profile", resolution)
 	}
 }
 
 // A partial guess on a multi-select is still a wrong answer.
 func TestMultiSelectRefusesWhenNothingMatches(t *testing.T) {
-	if _, ok := MatchAll("Klingon, Dothraki", []string{"English", "French"}); ok {
+	if _, ok := selectionsIn("Klingon, Dothraki", []string{"English", "French"}); ok {
 		t.Error("no overlap must not resolve")
 	}
-	matched, ok := MatchAll("English, Klingon", []string{"English", "French"})
-	if !ok || len(matched) != 1 || matched[0] != "English" {
-		t.Errorf("expected only the value that could be placed, got %v", matched)
+	if matched, ok := selectionsIn("English, Klingon", []string{"English", "French"}); ok {
+		t.Errorf("a selection the form lacks must not be left out, got %v", matched)
 	}
 }
 

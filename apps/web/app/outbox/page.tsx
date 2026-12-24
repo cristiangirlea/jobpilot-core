@@ -254,7 +254,8 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{ent
           <div key={answer.field} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-2">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium">{answer.label}{answer.required&&<span className="text-red-600"> *</span>}</p>
-              <p className={`text-sm ${answer.answer?"":"italic text-amber-700"}`}>{answer.answer||"no answer yet"}</p>
+              {answer.selections?.length?<ul className="list-disc pl-5 text-sm">{answer.selections.map(option=><li key={option}>{option}</li>)}</ul>
+                :<p className={`text-sm ${answer.answer?"":"italic text-amber-700"}`}>{answer.answer||"no answer yet"}</p>}
             </div>
             <span className={`shrink-0 rounded-lg px-2 py-0.5 text-[10px] font-semibold ${answer.needs_review?"bg-amber-50 text-amber-700":"bg-black/5 text-ink/50"}`}>
               {sourceLabel[answer.source]||answer.source}</span>

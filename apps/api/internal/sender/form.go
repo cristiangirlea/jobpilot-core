@@ -10,8 +10,8 @@ package sender
 
 import (
 	"io"
+	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -40,9 +40,14 @@ type input struct {
 	options  []option
 }
 
-// option is one choice: the value it posts, its text, and that text again as
-// shown, blank when a browser would show another.
-type option struct{ value, label, shown string }
+// option is one choice: the value it is sent with, its text, what a browser
+// shows and posts for it, and whether a browser would offer it. One it would
+// not is never chosen, but an answer that names it as well as another is still
+// ambiguous.
+type option struct {
+	value, label, shown, posts string
+	offered                    bool
+}
 
 // webForm is a <form> as the page publishes it.
 type webForm struct {
@@ -130,7 +135,7 @@ func (f *webForm) add(n *html.Node) {
 		if !hasAttr(n, "value") {
 			value = "on"
 		}
-		existing.options = append(existing.options, option{value: value, label: value, shown: value})
+		existing.options = append(existing.options, option{value: value, label: value, shown: value, posts: value, offered: true})
 	case kindSelect:
 		existing.multiple = hasAttr(n, "multiple")
 		existing.options = append(existing.options, selectOptions(n)...)
@@ -139,37 +144,46 @@ func (f *webForm) add(n *html.Node) {
 
 func selectOptions(n *html.Node) []option {
 	var out []option
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.DataAtom == atom.Option {
-			label := strings.Join(strings.Fields(text(n)), " ")
-			value := label
-			if hasAttr(n, "value") {
-				value = attr(n, "value")
-			}
+	var walk func(n *html.Node, offered bool)
+	walk = func(n *html.Node, offered bool) {
+		if n.DataAtom == atom.Option {
 			if !hasAttr(n, "disabled") {
-				shown := label
-				if instead := attr(n, "label"); strings.TrimSpace(instead) != "" && !resolver.SameAnswer(instead, label) {
-					shown = ""
-				}
-				out = append(out, option{value: value, label: label, shown: shown})
+				out = append(out, readOption(n, offered))
 			}
 			return
 		}
-		for child := n.FirstChild; child != nil; child = child.NextSibling {
-			walk(child)
+		offered = offered && !(n.DataAtom == atom.Optgroup && hasAttr(n, "disabled"))
+		for child := range n.ChildNodes() {
+			walk(child, offered)
 		}
 	}
-	walk(n)
+	walk(n, true)
 	return out
 }
+
+func readOption(n *html.Node, offered bool) option {
+	label, visible := strings.Join(strings.Fields(text(n)), " "), visibleText(n)
+	// With no value a browser posts the text, spaces of other kinds kept.
+	value, posts := label, strings.Join(strings.FieldsFunc(visible, asciiSpace), " ")
+	if hasAttr(n, "value") {
+		value = attr(n, "value")
+		posts = value
+	}
+	shown := attr(n, "label")
+	if shown == "" {
+		shown = visible
+	}
+	return option{value: value, label: label, shown: shown, posts: posts, offered: offered}
+}
+
+func asciiSpace(r rune) bool { return strings.ContainsRune(" \t\n\f\r", r) }
 
 // choose finds the option an answer names, by its label or its value. An
 // answer that names options with different values (one by its label, another
 // by its value, or two by the same label) is ambiguous and chooses nothing.
 func (i *input) choose(answer string) (string, bool) {
 	answer = strings.TrimSpace(answer)
-	chosen, found := "", false
+	chosen, found, offered := "", false, false
 	for _, candidate := range i.options {
 		if !strings.EqualFold(candidate.label, answer) && !strings.EqualFold(candidate.value, answer) {
 			continue
@@ -178,112 +192,83 @@ func (i *input) choose(answer string) (string, bool) {
 			return "", false
 		}
 		chosen, found = candidate.value, true
+		offered = offered || candidate.offered
 	}
-	return chosen, found
+	return chosen, offered
 }
 
-// chooseNamed is choose for a name: only an option shown as that very name is
-// one, whatever it posts, and no other may post the same.
+// chooseNamed is choose for a name: only an option with that very text, shown
+// as nothing else, is one, whatever it posts, and no other may post the same.
 func (i *input) chooseNamed(name string) ([]string, bool) {
 	value, ok := i.choose(name)
 	for _, candidate := range i.options {
-		if candidate.value == value && !resolver.SameAnswer(candidate.shown, name) {
+		another := strings.TrimSpace(candidate.shown) != "" && !resolver.SameAnswer(candidate.shown, name)
+		if candidate.value == value && (another || !resolver.SameAnswer(candidate.label, name)) {
 			return nil, false
 		}
 	}
 	return []string{value}, ok
 }
 
-// selectionSeparator is what the answer resolver joins a multi-select
-// answer's selections with (answers.fitToQuestion). A bare comma is never a
-// separator: it is part of a label.
-const selectionSeparator = ", "
-
-// readingBudget bounds the search for readings of a multi-select answer. Every
-// candidate selection tried costs one step; an answer that needs more is
-// handed back, since the request has no deadline that would stop it.
-const readingBudget = 10000
-
-// chooseAll finds the options an answer selects. The answer resolver stores a
-// multi-select answer as one string with its selections joined by ", ", and an
-// option's label may hold ", " too, so a multi-select answer is read as whole
-// options separated by ", ", in every way it can be. Exactly one reading is
-// used; none, more than one that would send different values, or a search
-// longer than readingBudget hands the entry back. Blank parts (", English",
-// "English, , Romanian", "English, ") are ignored, a selection named twice is
-// sent once, and more than one selection fits only a control that sends
-// several values.
-func (i *input) chooseAll(answer string, multi bool) ([]string, bool) {
-	if !multi {
-		value, ok := i.choose(answer)
-		return []string{value}, ok
-	}
-	// No option matches a part longer than its longest label or value, so
-	// a part stops growing there.
-	longest := 0
+// sharesValue reports whether options with another text, or shown as another,
+// all post value. An employer's values are told apart to the letter.
+func (i *input) sharesValue(value string) bool {
+	var first option
+	found := false
 	for _, candidate := range i.options {
-		longest = max(longest, utf8.RuneCountInString(candidate.label), utf8.RuneCountInString(candidate.value))
+		if candidate.posts != value {
+			continue
+		}
+		if found && !(resolver.SameOption(first.label, candidate.label) && resolver.SameOption(first.shown, candidate.shown)) {
+			return true
+		}
+		first, found = candidate, true
 	}
-	var readings [][]string
-	seen := map[string]bool{}
-	dead := map[int]bool{} // offsets from which no reading reaches the end
-	steps := 0
-	// read tries every option, or blank part, that starts at start and ends
-	// at a separator or the end of the answer. It reports whether any reading
-	// reached the end, and stops once two different readings are known or
-	// the budget is spent.
-	var read func(start int, values []string) bool
-	read = func(start int, values []string) bool {
-		if dead[start] {
-			return false
-		}
-		found := false
-		for end := start; end <= len(answer); end++ {
-			if end < len(answer) && !strings.HasPrefix(answer[end:], selectionSeparator) {
-				continue
-			}
-			part := strings.TrimSpace(answer[start:end])
-			if utf8.RuneCountInString(part) > longest {
-				break
-			}
-			if steps++; steps > readingBudget {
-				return true
-			}
-			next := values
-			if part != "" {
-				value, ok := i.choose(part)
-				if !ok {
-					continue
-				}
-				next = append(values[:len(values):len(values)], value)
-			}
-			if end == len(answer) {
-				found = true
-				distinct := unique(next)
-				if key := strings.Join(distinct, "\x00"); !seen[key] {
-					seen[key] = true
-					readings = append(readings, distinct)
-				}
-			} else if read(end+len(selectionSeparator), next) {
-				found = true
-			}
-			if len(readings) > 1 || steps > readingBudget {
-				return true
-			}
-		}
-		if !found {
-			dead[start] = true
-		}
-		return found
+	return false
+}
+
+// shows finds the option whose text is a selection of a multi-select answer.
+// It finds none when a browser would show or post another text for it, or when
+// another option goes by that text too, as its text, what is shown for it or
+// its value, or posts the same value.
+func (i *input) shows(selection string) (string, bool) {
+	if strings.TrimSpace(selection) == "" {
+		return "", false
 	}
-	read(0, nil)
-	if steps > readingBudget || len(readings) != 1 || len(readings[0]) == 0 {
+	chosen, found := "", false
+	for _, candidate := range i.options {
+		if candidate.offered && resolver.SameOption(candidate.label, selection) && resolver.SameOption(candidate.shown, selection) {
+			chosen, found = candidate.value, true
+		}
+	}
+	for _, candidate := range i.options {
+		for _, name := range []string{candidate.label, candidate.shown, candidate.value} {
+			if resolver.SameOption(name, selection) && (candidate.value != chosen || candidate.posts != chosen) {
+				return "", false
+			}
+		}
+	}
+	return chosen, found && !i.sharesValue(chosen)
+}
+
+// chooseEach finds the option each selection of a multi-select answer names,
+// by the text the user was shown. One the form does not show hands the answer
+// back, a value named twice is sent once, and more than one needs a control
+// that sends several.
+func (i *input) chooseEach(selections []string) ([]string, bool) {
+	var values []string
+	for _, selection := range selections {
+		value, ok := i.shows(selection)
+		if !ok {
+			return nil, false
+		}
+		values = append(values, value)
+	}
+	values = unique(values)
+	if len(values) == 0 || len(values) > 1 && !i.multiple && i.kind != kindCheckbox {
 		return nil, false
 	}
-	if len(readings[0]) > 1 && !i.multiple && i.kind != kindCheckbox {
-		return nil, false
-	}
-	return readings[0], true
+	return values, true
 }
 
 // unique keeps the first of each value, in order: a browser sends a selection
@@ -318,10 +303,19 @@ func hasAttr(n *html.Node, key string) bool {
 	return false
 }
 
-func text(n *html.Node) string {
+func text(n *html.Node) string { return textWithout(n) }
+
+// visibleText is the text a browser takes from an option: a script or a
+// template in it is no part of that.
+func visibleText(n *html.Node) string { return textWithout(n, atom.Script, atom.Template) }
+
+func textWithout(n *html.Node, skipped ...atom.Atom) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && slices.Contains(skipped, n.DataAtom) {
+			return
+		}
 		if n.Type == html.TextNode {
 			b.WriteString(n.Data)
 		}

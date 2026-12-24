@@ -254,15 +254,18 @@ func fill(form webForm, sub Submission) ([]byte, string, error) {
 			}
 		default:
 			values, ok := []string{answer.Answer}, true
-			switch in.kind {
-			case kindText, kindTextarea:
-			case kindSelect, kindRadio, kindCheckbox:
-				if resolver.NamesEmployer(answer.Label) {
-					values, ok = in.chooseNamed(answer.Answer)
-				} else {
-					values, ok = in.chooseAll(answer.Answer, answer.Type == ats.TypeMultiSelect)
+			choice := in.kind == kindSelect || in.kind == kindRadio || in.kind == kindCheckbox
+			switch {
+			case choice && resolver.NamesEmployer(answer.Label):
+				values, ok = in.chooseNamed(answer.Answer)
+				ok = ok && (len(answer.Selections) == 0 || len(answer.Selections) == 1 && resolver.SameAnswer(answer.Selections[0], answer.Answer))
+			case answer.Type == ats.TypeMultiSelect:
+				if values, ok = nil, choice; choice {
+					values, ok = in.chooseEach(answer.Selections)
 				}
-			default:
+			case choice:
+				values[0], ok = in.choose(answer.Answer)
+			case in.kind != kindText && in.kind != kindTextarea:
 				ok = false
 			}
 			if !ok {

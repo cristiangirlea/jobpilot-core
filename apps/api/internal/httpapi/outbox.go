@@ -268,7 +268,7 @@ func (s *Server) answerForm(ctx context.Context, uid string, form ats.Form, prof
 				resolution.Source = answers.SourceUnanswered
 				resolution.NeedsReview = true
 			}
-			answer.Answer, answer.Source = resolution.Answer, resolution.Source
+			answer.Answer, answer.Selections, answer.Source = resolution.Answer, resolution.Selections, resolution.Source
 			answer.NeedsReview, answer.EntryID = resolution.NeedsReview, resolution.EntryID
 		}
 		if answer.NeedsReview {

@@ -235,6 +235,15 @@ import (
 //	   such a question, optional ones included, is refused (409) as at 36.
 //	   Neither the CV nor the cover letter fills such a question, and the
 //	   employer's name takes only an option with the same text.
+//	43: an answer to a "select all that apply" question lists the options
+//	   it selects in selections, one by one, and answer is their text for
+//	   reading. An option is selected by its own text, case and spacing
+//	   apart; an answer that names one the form does not offer, or that
+//	   can be read as more than one set of options, and any answer when
+//	   the options are not known, is left to the user, never shortened.
+//	   An outbox entry prepared earlier that keeps such an answer only
+//	   as text is refused (409) as at 36. The current employer's name is
+//	   always one option, so neither rule touches it.
 //
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
@@ -250,7 +259,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 42
+const Contract = 43
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
