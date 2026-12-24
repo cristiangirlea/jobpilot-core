@@ -45,6 +45,13 @@ services:
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       USER_AGENT_TOKENS: ${USER_AGENT_TOKENS:-off}
       CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+      # What the /privacy page says about who runs this server; unset, it says so.
+      PRIVACY_OPERATOR: ${PRIVACY_OPERATOR:-}
+      PRIVACY_CONTACT: ${PRIVACY_CONTACT:-}
+      PRIVACY_RETENTION: ${PRIVACY_RETENTION:-}
+      PRIVACY_BACKUPS: ${PRIVACY_BACKUPS:-}
+      PRIVACY_RECIPIENTS: ${PRIVACY_RECIPIENTS:-}
+      PRIVACY_MINIMUM_AGE: ${PRIVACY_MINIMUM_AGE:-}
       # Optional sign-in with Google, off while GOOGLE_CLIENT_ID is empty.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}

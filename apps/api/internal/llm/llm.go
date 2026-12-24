@@ -61,11 +61,12 @@ type Provider interface {
 	Complete(ctx context.Context, req Request) (string, error)
 }
 
-// Cache persists completions so an identical request is never paid for twice.
-// Implemented by the store layer; a nil cache simply disables caching.
+// Cache persists completions so an account's identical request is never paid
+// for twice. user is empty for a call made for no account. Implemented by the
+// store layer; a nil cache simply disables caching.
 type Cache interface {
 	LookupCompletion(ctx context.Context, key string) (string, bool, error)
-	StoreCompletion(ctx context.Context, key, task, provider, model, response string) error
+	StoreCompletion(ctx context.Context, key, user, task, provider, model, response string) error
 }
 
 // Client wraps a provider with caching and a call budget. The clients
@@ -167,7 +168,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Result, error) {
 		ctx, cancel = context.WithDeadline(ctx, d)
 		defer cancel()
 	}
-	key := CacheKey(c.provider.Name(), c.provider.Model(), req)
+	key := CacheKey(c.user, c.provider.Name(), c.provider.Model(), req)
 	if result, ok := c.cached(ctx, c.provider, key); ok {
 		return result, nil
 	}
@@ -178,7 +179,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Result, error) {
 	if primaryErr == nil || ctx.Err() != nil || c.backup == nil {
 		return result, primaryErr
 	}
-	key = CacheKey("backup:"+c.backup.Name(), c.backup.Model(), req)
+	key = CacheKey(c.user, "backup:"+c.backup.Name(), c.backup.Model(), req)
 	result, ok := c.cached(ctx, c.backup, key)
 	if !ok {
 		var err error
@@ -210,7 +211,7 @@ func (c *Client) completeWith(ctx context.Context, p Provider, req Request, key 
 		return Result{}, ErrEmpty
 	}
 	if c.cache != nil {
-		_ = c.cache.StoreCompletion(ctx, key, req.Task, p.Name(), p.Model(), text)
+		_ = c.cache.StoreCompletion(ctx, key, c.user, req.Task, p.Name(), p.Model(), text)
 	}
 	return Result{Text: text, Provider: p.Name(), Model: p.Model()}, nil
 }
@@ -254,9 +255,10 @@ func (w *window) roll(now time.Time, period time.Duration) {
 }
 
 // CacheKey is a deterministic fingerprint of everything that can change the
-// completion, so a provider or model switch cannot serve a stale answer.
-func CacheKey(provider, model string, req Request) string {
-	raw := strings.Join([]string{provider, model, req.Task, req.System, req.Prompt}, "\x00")
+// completion, so a provider or model switch cannot serve a stale answer, and of
+// the account it is for, so no account is served another's.
+func CacheKey(user, provider, model string, req Request) string {
+	raw := strings.Join([]string{user, provider, model, req.Task, req.System, req.Prompt}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }

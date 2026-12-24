@@ -124,7 +124,7 @@ func main() {
 		slog.Error("invalid Google sign-in configuration", "error", err)
 		os.Exit(1)
 	}
-	api := &httpapi.Server{Store: dataStore, Discovery: discoveryService, LLM: aiClient, ModelBudget: cfg.LLM.ModelBudget(), ATS: formReader(cfg), Secret: cfg.JWTSecret, TokenTTL: cfg.TokenTTL, FrontendURL: cfg.FrontendURL, Google: google, GoogleSignup: cfg.Google.AllowSignup, Registration: cfg.Registration, AdminEmails: cfg.AdminEmails, ClientIPHeader: cfg.ClientIPHeader, Mailer: mails, UserAgentTokens: cfg.UserAgentTokens, ExtractionModel: cfg.ExtractionModel, ExtractionScoring: cfg.ExtractionScoring}
+	api := &httpapi.Server{Store: dataStore, Discovery: discoveryService, LLM: aiClient, ModelBudget: cfg.LLM.ModelBudget(), ATS: formReader(cfg), Secret: cfg.JWTSecret, TokenTTL: cfg.TokenTTL, FrontendURL: cfg.FrontendURL, Google: google, GoogleSignup: cfg.Google.AllowSignup, Registration: cfg.Registration, AdminEmails: cfg.AdminEmails, ClientIPHeader: cfg.ClientIPHeader, Mailer: mails, UserAgentTokens: cfg.UserAgentTokens, ExtractionModel: cfg.ExtractionModel, ExtractionScoring: cfg.ExtractionScoring, Privacy: cfg.Privacy, AIRecipients: aiClient.Recipients()}
 	warning, err := api.CheckAdmins(ctx)
 	if errors.Is(err, httpapi.ErrUnsafeSignUp) {
 		slog.Error("refusing to start", "error", err)
@@ -135,6 +135,9 @@ func main() {
 		os.Exit(1)
 	}
 	if warning != "" {
+		slog.Warn(warning)
+	}
+	if warning := api.PrivacyWarning(); warning != "" {
 		slog.Warn(warning)
 	}
 	// Scheduled discovery runs only for admins (#128): it is theirs to automate.

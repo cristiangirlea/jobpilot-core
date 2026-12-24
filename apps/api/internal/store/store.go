@@ -563,6 +563,15 @@ func (s *Store) RecordLinkCheck(ctx context.Context, id string, closed bool, rea
 // the catalog is shared, and a mistaken report must not hide a live job.
 const ReportsToClose = 2
 
+// ReasonReported is why a job closed on reports alone is closed, in the words
+// its page shows.
+const ReasonReported = "two people reported it is no longer available"
+
+// reopenReportedSQL opens those of the jobs $1 that closed for reason $2, on
+// reports alone, and have fewer than $3 reports left.
+const reopenReportedSQL = `UPDATE jobs SET closed_at=NULL, closed_reason='' WHERE id=ANY($1::uuid[]) AND closed_reason=$2
+	AND (SELECT count(*) FROM job_reports WHERE job_id=jobs.id) < $3`
+
 // ReportJob records that user u reports job id as no longer available, and
 // returns how many people have reported it. Reporting twice counts once.
 func (s *Store) ReportJob(ctx context.Context, u, id string) (int, error) {
@@ -578,12 +587,43 @@ func (s *Store) ReportJob(ctx context.Context, u, id string) (int, error) {
 // on reports alone, reopens once fewer than ReportsToClose remain; a job its
 // link check closed stays closed.
 func (s *Store) WithdrawReport(ctx context.Context, u, id, reportedReason string) error {
-	if _, err := s.DB.Exec(ctx, `DELETE FROM job_reports WHERE job_id=$1 AND user_id=$2`, id, u); err != nil {
+	return s.onLockedJob(ctx, id, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM job_reports WHERE job_id=$1 AND user_id=$2`, id, u); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, reopenReportedSQL, []string{id}, reportedReason, ReportsToClose)
+		return err
+	})
+}
+
+// CloseReported closes job id on reports alone if it still has enough of them,
+// and says whether the job is closed now.
+func (s *Store) CloseReported(ctx context.Context, id string) (closed bool, err error) {
+	err = s.onLockedJob(ctx, id, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET closed_at=now(), closed_reason=$2 WHERE id=$1 AND closed_at IS NULL
+			AND (SELECT count(*) FROM job_reports WHERE job_id=$1) >= $3`, id, ReasonReported, ReportsToClose); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1 AND closed_at IS NOT NULL)`, id).Scan(&closed)
+	})
+	return closed, err
+}
+
+// onLockedJob runs do with job id locked, so a count of its reports is not
+// outdated by a report taken back, or an account deleted, meanwhile.
+func (s *Store) onLockedJob(ctx context.Context, id string, do func(pgx.Tx) error) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(ctx, `UPDATE jobs SET closed_at=NULL, closed_reason='' WHERE id=$1 AND closed_reason=$2
-		AND (SELECT count(*) FROM job_reports WHERE job_id=$1) < $3`, id, reportedReason, ReportsToClose)
-	return err
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM jobs WHERE id=$1 FOR NO KEY UPDATE`, id); err != nil {
+		return err
+	}
+	if err = do(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // HasReported reports whether user u reported job id as gone.
@@ -765,6 +805,20 @@ func saveJobEvaluation(ctx context.Context, db extractionDB, u, filterID string,
 	var id string
 	err := db.QueryRow(ctx, upsertJobMatch, jobMatchArgs(u, filterID, item)...).Scan(&id)
 	return id, err
+}
+
+// IsJobGone reports a match that was not saved because its job was deleted
+// since it was read.
+func IsJobGone(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "job_matches_job_id_fkey"
+}
+
+// IsJobStored reports a job that was not created because someone else stored
+// the same posting since it was looked up.
+func IsJobStored(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "jobs_fingerprint_unique"
 }
 
 // JobEvaluation pairs a job with the evaluation to store for it.
@@ -1395,9 +1449,13 @@ func (s *Store) LookupCompletion(ctx context.Context, key string) (string, bool,
 	return response, true, nil
 }
 
-// StoreCompletion implements llm.Cache.
-func (s *Store) StoreCompletion(ctx context.Context, key, task, provider, model, response string) error {
-	_, err := s.DB.Exec(ctx, `INSERT INTO llm_cache(cache_key,task,provider,model,response,hits) VALUES($1,$2,$3,$4,$5,1)
-		ON CONFLICT (cache_key) DO UPDATE SET response=EXCLUDED.response,last_used_at=now()`, key, task, provider, model, response)
+// StoreCompletion implements llm.Cache. The row belongs to user, and is
+// deleted with that account; an answer for no account is not kept.
+func (s *Store) StoreCompletion(ctx context.Context, key, user, task, provider, model, response string) error {
+	if user == "" {
+		return nil
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO llm_cache(cache_key,user_id,task,provider,model,response,hits) VALUES($1,$2,$3,$4,$5,$6,1)
+		ON CONFLICT (cache_key) DO UPDATE SET response=EXCLUDED.response,last_used_at=now()`, key, user, task, provider, model, response)
 	return err
 }

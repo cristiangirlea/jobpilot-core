@@ -34,6 +34,9 @@ var sessionOnly = map[string]string{
 	"DELETE /api/profile/repairs/{id}":        "repair",
 	// Linking a Google identity adds a way into the account.
 	"POST /api/auth/google/link": "session",
+	// Everything stored for the account, and its deletion.
+	"GET /api/account/export": "account",
+	"DELETE /api/account":     "account",
 }
 
 // adminOnly routes are for the accounts ADMIN_EMAILS names (#128): ap( for
@@ -128,6 +131,7 @@ func TestUnauthenticatedRoutesAreTheExpectedOnes(t *testing.T) {
 	open := regexp.MustCompile(`m\.HandleFunc\("([^"]+)"`).FindAllStringSubmatch(string(source), -1)
 	want := map[string]bool{
 		"GET /api/health":         true,
+		"GET /api/privacy":        true,
 		"POST /api/auth/register": true,
 		"POST /api/auth/login":    true,
 		// Sign-in with Google: the provider list, the redirect to Google and

@@ -35,6 +35,7 @@ The full local stack is implemented and usable:
 - Closed-posting detection: links returning 404/410 and jobs dropped from a full employer board are marked closed, leave job lists and recommendations for everyone, and cannot be composed; an application keeps its closed job as history.
 - Curated employer boards and board-token extraction from a pasted careers URL.
 - Web pages for CVs, the answer bank, and the outbox.
+- A public privacy page, and a download and a deletion of everything stored for an account.
 
 The product works without Redis and without an LLM API key. Manual job import remains available as a fallback, but discovery is the primary workflow.
 
@@ -269,7 +270,8 @@ Every job visible to a user is reached through that user's `job_matches` row. Pr
 | `/cv` | Upload a CV, review the parse, import it, approve it for sending, delete any CV from its row; `/cv?open=<id>` opens one, also when the list leaves it out |
 | `/answers` | The answer bank: review, edit and approve reusable answers |
 | `/outbox` | Composed applications with the job's description, their blockers and notices, the choice of CV, and approval |
-| `/settings` | Account and product settings |
+| `/settings` | Account and product settings; "Your data" downloads or deletes the account |
+| `/privacy` | Public: who runs this server, what it stores and why, who receives it, how long it is kept |
 
 Authentication tokens are stored in browser `localStorage`. The API client sends them as bearer tokens; a `401` clears the token and redirects to login.
 
@@ -561,7 +563,7 @@ Providers:
 | `cli` | Runs an installed agent CLI (`claude`, `codex`) as a subprocess. Billed against a subscription rather than per token. |
 | `ollama` | A local Ollama server. Private, but output quality depends on local hardware. |
 
-Every completion is cached in `llm_cache`, keyed on provider, model, task, system prompt, and prompt. A rolling per-hour call budget charges one unit per primary cache miss.
+Every completion is cached in `llm_cache`, keyed on the account, provider, model, task, system prompt, and prompt, so no account is served an answer written for another. A rolling per-hour call budget charges one unit per primary cache miss.
 
 With `LLM_PROVIDER=cli`, set `LLM_BACKUP_PROVIDER=ollama` and choose a model with `LLM_BACKUP_MODEL` to enable the backup. It uses `LLM_OLLAMA_URL` and its own `LLM_BACKUP_TIMEOUT_SECONDS` (default 180). Only a failed or empty primary response on an active request triggers the backup, which checks its own cache first. Its drafts carry the source `ai_backup` and always need the user's review and approval.
 
@@ -864,6 +866,7 @@ Authorization: Bearer <token>
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/health` | Health check; reports the API `contract` version a client may rely on |
+| `GET` | `/api/privacy` | What the privacy page shows: `operator`, `contact`, `retention`, `backups`, `minimum_age` (`""` when not set), what is `stored` (`key`, `description`), its `recipients` (`name`, `receives`) and the operator's `other_recipients` |
 | `POST` | `/api/auth/register` | Sign up; needs `invite` unless `REGISTRATION=open`. While the server sends email: only `email` (and `invite`), 202 with a status, the same for a taken email, and the account waits for the emailed link; without email: also `password`, create the user and return a token |
 | `POST` | `/api/auth/register/confirm` | Create the account a sign-up link was sent for, with the link's `token` and the `password` chosen there; it starts verified |
 | `POST` | `/api/auth/login` | Authenticate and return token |
@@ -882,6 +885,8 @@ Authorization: Bearer <token>
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/account/verification` | Send a new verification link; earlier links stop working. 503 when the email cannot be queued, and then they keep working (contract 39) |
+| `GET` | `/api/account/export` | Everything stored for the account as one JSON file (browser session only): `exported_at`, and in `data` a list of rows for each key of `/api/privacy`'s `stored`. A failure part way breaks the connection. 429 while another download of the account runs, or two of other accounts |
+| `DELETE` | `/api/account` | Delete the account and everything stored for it (browser session only); the body's `email` must repeat the account's address, else 422. 503 when the account is busy, 409 for an admin named in `ADMIN_EMAILS` whose address could then be signed up with unconfirmed; nothing is deleted then |
 
 ### Invite endpoints
 
@@ -1219,6 +1224,17 @@ JobPilot's own login is the only gate in front of it, so sign-up and login are g
 - **Verification.** While email is on, an account created by the sign-up form is verified by the link that creates it. An account created while the server sent no email is unverified once it does, until it opens a link sent from Settings: it can sign in and use the app, but running discovery, generating, tailoring or composing documents, resolving a job's form answers, approving an application for sending, creating agent tokens, and linking a Google identity (which a password reset would not undo) answer 403, and its scheduled discovery waits. An application it approved earlier is not sent: the sender marks it failed with the reason, and it can be prepared again once the address is verified (contract 33). A new link (Settings banner, `POST /api/account/verification`, three an hour) retires the earlier ones. Accounts that existed before verification count as verified.
 - **Password reset.** `POST /api/auth/password-reset` answers 202 with the same text at once whether or not the email has an account; the lookup and the email happen afterwards. The link works once, for one hour, and a newer link or a completed reset retires the others. Opening it also verifies the address, and a completed reset ends every browser session of the account, Google ones included: each session carries the account's session generation, which a reset raises, and the API checks it on every request (a database that cannot be reached answers 503, not 401, so the web app does not sign out). Agent tokens are not ended by a reset; revoke them in Settings. Requests: 10 per address and 3 per email an hour; the three link pages (verify, reset, sign-up): 20 per address an hour, together.
 
+## Privacy, export and deletion
+
+Whoever runs a server with other people's accounts on it answers for their data. The web app's `/privacy` page, open to everyone and linked from login, sign-up and Settings, tells them what the server knows of itself: what it stores, and who its configuration sends data to. Only the operator can say the rest, in `PRIVACY_OPERATOR`, `PRIVACY_CONTACT`, `PRIVACY_RETENTION`, `PRIVACY_BACKUPS`, `PRIVACY_RECIPIENTS` and `PRIVACY_MINIMUM_AGE`. None has a default: unset, the page says that the operator has not given it, and the API logs a warning at startup while anyone else can sign up and the operator or contact is missing.
+
+- **One list.** `accountSections` in `internal/store/account_data.go` names everything stored for an account. The page's descriptions and the export's rows both come from it, and tests that read the database's own catalog fail when a table or column with a user's data is missing from it.
+- **Export.** Settings, Your data: Download my data. Every row of the account as it was at one moment, with CV files in base64. Left out: password and token hashes, internal keys, other accounts' ids, and the note an admin wrote on the invite the account signed up with, which only its author sees. A rejected job goes without its links wherever it is named, in the form its prepared application was read from and in the server's messages about it too; what the user or the employer wrote, such as a letter or a question, stays word for word. A posting another account pasted in first is not among the pasted jobs: the match names it, by title, company and links. At most two downloads run at once on the server (one with a pool of two database connections or fewer), so slow readers cannot hold all of its database connections. With a pool of a single connection a download has the server to itself until it ends, after ten minutes at the latest.
+- **Deletion.** Settings, Your data: Delete my account, once the account's email is typed. One transaction removes every row that names the account or its address, model answers and waiting sign-ups included. What other accounts use stays: jobs an admin's discovery found remain in the shared catalog without an owner, labelled with the provider instead of the name the admin gave the source (on an employer's own board that name is also the jobs' company, and stays there), and a pasted-in job another account also uses becomes that account's. The invite the account used stays with the admin who created it, still used, with its note emptied. A job closed only because the account and others reported it opens again when too few reports are left. An application being sent at that moment does not hold the deletion up; it is not sent, or not sent again.
+- **Deleting one item** is not the same: an answer stays in applications prepared with it and in its notification, and what was read from a CV in profile corrections, tailored CVs and the profile. They go with the account.
+- **What deletion cannot reach:** applications already sent, emails already delivered, database backups, the server's log, and whatever an AI provider keeps, a CLI's own session files on the server included.
+- An admin named in `ADMIN_EMAILS` cannot delete their account while others can sign up (`REGISTRATION=open` or `invite`) and the server sends no email: whoever signed up with the address next would become an admin. Take it out of `ADMIN_EMAILS` and restart the server first.
+
 ## Database and migrations
 
 PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrations/migrate.sh` (the `migrate` service, and the `jobpilot-migrate` image built from `migrations/`) applies each file once, in order. It runs in one psql session behind an advisory lock, so runners started together take turns, and it records applied files in `schema_migrations` in the same transaction as the file. A file that fails is rolled back and retried on the next run. `MIGRATE_LOCK_TIMEOUT` (default 30s) bounds how long a migration waits on a busy table, and so how long queries queue behind it, before it fails and is retried. It connects directly to PostgreSQL, never through a transaction-mode pooler, which would hand the advisory lock's connection to other clients. A migration file must not `BEGIN` or `COMMIT` itself; the script rejects one that does. A database migrated before `schema_migrations` existed gets every file once more on its first run, then only new files.
@@ -1267,6 +1283,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `040_sent_cv_file.sql` | Adds `application_outbox.sent_cv`, the file a sent application carried, and shows it in the application history |
 | `041_handed_back_notification.sql` | Opens a notification for an application the sender handed back |
 | `042_extraction_failures.sql` | Records the postings the extraction model gave no answer for |
+| `043_llm_cache_owner.sql` | Gives each cached model answer the account it was written for, and deletes the ones from before, whose account is unknown. None can be stored without an account any more |
 
 Core entities:
 
@@ -1318,6 +1335,9 @@ Set either the value or its file path, never both; files must be non-empty and a
 | `ADMIN_EMAILS` | Comma-separated accounts that may create invites. Set, it also turns on roles: other accounts are members, without discovery or the AI provider (see "Accounts and sign-up") |
 | `USER_AGENT_TOKENS` | `off` (default), `read` or `write`: the agent tokens members may hold and use. Admins are unaffected; without `ADMIN_EMAILS` it has no effect |
 | `CLIENT_IP_HEADER` | Header holding the caller's address, set by the proxy in front (`CF-Connecting-IP` behind a Cloudflare Tunnel); empty uses the connection's address |
+| `PRIVACY_OPERATOR`, `PRIVACY_CONTACT` | Who runs this server, and where data requests go (an email address or an `https://` page becomes a link). Unset, the privacy page says so. See "Privacy, export and deletion" |
+| `PRIVACY_RETENTION`, `PRIVACY_BACKUPS`, `PRIVACY_MINIMUM_AGE` | How long data is kept (accounts nobody uses included), how long deleted data stays in backups, and the minimum age for signing up, each shown as given |
+| `PRIVACY_RECIPIENTS` | Others who receive data, separated by `;`, such as your hosting, your tunnel, or the service you set the AI's command-line tool up to use in place of its maker's |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | SMTP relay for verification and reset emails (port 587 by default, TLS required); unset sends nothing. In Kubernetes they come from the optional `jobpilot-smtp` Secret. See "Accounts and sign-up" |
 | `ATS_GREENHOUSE_URL` | Greenhouse board API origin; defaults to the public service. Point it at a fake to exercise composed applications without the network |
 | `ATS_ASHBY_URL` | Origin of Ashby's public job pages, whose posting query the form reader calls; defaults to `https://jobs.ashbyhq.com`. Point it at a fake as above |
@@ -1526,7 +1546,7 @@ Local-MVP limitations:
 - Discovery APIs can change or rate-limit without notice.
 - This deployment is not hardened for an internet-facing production environment.
 
-Before public production use, add secure cookies or another hardened token strategy, TLS, secret management, audit/observability, backups, provider terms review, privacy controls, and a cross-instance scheduler lock.
+Before public production use, add secure cookies or another hardened token strategy, TLS, secret management, audit/observability, backups, provider terms review, and a cross-instance scheduler lock.
 
 ## Known limitations and best next tasks
 

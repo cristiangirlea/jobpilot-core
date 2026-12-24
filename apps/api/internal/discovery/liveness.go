@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jobpilot/core/api/internal/ats"
+	"jobpilot/core/api/internal/store"
 )
 
 // Why a job was closed, in words the job page shows as they are.
@@ -23,7 +24,7 @@ const (
 	ReasonReposted = "a later posting of the same opening replaces it"
 	// ReasonReported closes a posting that enough people reported gone when
 	// its link could not confirm it.
-	ReasonReported = "two people reported it is no longer available"
+	ReasonReported = store.ReasonReported
 )
 
 // LinkChecker tells whether a posting's link still leads to the posting, and

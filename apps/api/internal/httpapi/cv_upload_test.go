@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"jobpilot/core/api/internal/cv"
+	"jobpilot/core/api/internal/db/dbtest"
 )
 
 // The test binary is its own PDF worker, as the API binary is.
@@ -23,7 +24,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(dbtest.Main(m))
 }
 
 func uploadRequest(t *testing.T, name string, data []byte) *http.Request {

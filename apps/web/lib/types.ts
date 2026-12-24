@@ -43,6 +43,7 @@ export type AgentToken={id:string;name:string;token_prefix:string;scopes:string[
 export type AgentTokenCreated={token:string;agent_token:AgentToken};
 export type Invite={id:string;note:string;code_prefix:string;created_at:string;expires_at:string;used_at?:string};
 export type InviteCreated={code:string;invite:Invite};
+export type PrivacyInfo={operator:string;contact:string;retention:string;backups:string;minimum_age:string;stored:{key:string;description:string}[];recipients:{name:string;receives:string}[];other_recipients:string[]};
 export type RegistrationMode="invite"|"open"|"closed";
 export type KnownNotificationKind="answer"|"cv"|"outbox"|"handed_back"|"quiet_application";
 export type Notification={id:string;kind:string;subject_id:string;title:string;detail:Record<string,unknown>;created_at:string;updated_at:string;resolved_at?:string};

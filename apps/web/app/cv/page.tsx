@@ -109,6 +109,7 @@ export default function CVPage(){
     <Header eyebrow="Documents" title="CV" description="Upload your CV, check what was read out of it, then import it into your profile and approve it for sending. Nothing is sent until you approve."
       action={<div><input ref={file} type="file" accept=".pdf,.docx,.md,.txt" className="hidden" onChange={e=>{const chosen=e.target.files?.[0];if(chosen)upload(chosen)}}/>
         <button className="btn-primary" disabled={busy} onClick={()=>file.current?.click()}>{busy?"Working…":"Upload a CV"}</button></div>}/>
+    <p className="muted mb-4 text-xs">Please leave out special-category data, such as health or religion, and your photo and birth date.</p>
     <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
     {items.length===0&&!open
