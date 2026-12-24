@@ -162,6 +162,11 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// One attempt of a user at a time: of two listings of one posting, the
+	// second then sees the first one's attempt.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('submit-attempt:' || $1, 0))`, claim.UserID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, profileReadLockSQL, claim.UserID); err != nil {
 		return err
 	}
@@ -197,6 +202,12 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 	} else if refusal != "" {
 		return refusal
 	}
+	// Last, so an application marked or imported while the rest was read counts.
+	if refusal, err := earlierRefusal(ctx, tx, claim.UserID, entry.JobID, entry.Form); err != nil {
+		return err
+	} else if refusal != "" {
+		return refusal
+	}
 	// Empty when the form took no CV, which is not the same as not recorded.
 	record := models.SentCV{}
 	var sentFile *models.TimelineCV
@@ -207,7 +218,8 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, sent_cv=$4, updated_at=now()
+	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, sent_cv=$4, updated_at=now(),
+			attempted_posting=(SELECT job_posting_key(application_outbox.user_id, j, form) FROM jobs j WHERE j.id=job_id)
 		WHERE user_id=$1 AND id=$2`, claim.UserID, entry.ID, cvUpdatedAt, sentCV); err != nil {
 		return err
 	}

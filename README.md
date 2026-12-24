@@ -841,6 +841,16 @@ and applications recorded here that reached applied. Companies match by normaliz
 including every name stated in an imported employer such as "A aka B". A role is exactly the
 same posting on a known employer board: Greenhouse, Lever, Ashby, SmartRecruiters or Recruitee;
 a title never establishes the same role.
+Whatever the mode, JobPilot applies to a job once (API contract 47): preparing, approving and
+sending are refused when you already applied to it, or to exactly the same posting on such a
+board, found through another source or imported. A Greenhouse posting shown on the employer's own
+site is recognised once its form has been read. A send that may have reached the employer counts
+too. `GET /api/jobs/{id}` says why in `earlier_application`, and the job's page shows it; an outbox
+entry stopped this way carries it too and is not handed back to finish by hand. A job marked
+applied by mistake can be applied to again once its application is back at draft or ready; the
+`company` and `role` modes still count it for other jobs, and a send the employer confirmed
+counts whatever its application says later. An imported application or one to
+another listing counts only inside the lookback.
 Lookback is `all` (default), `three_months`, or `since` with `history_since` as `YYYY-MM-DD`.
 Three months means calendar months in UTC, clamped at month ends. An unknown date keeps
 warning and excludes only with "all history". The rule is read when a match is read, so imports
@@ -1038,7 +1048,7 @@ go run ./cmd/extract --dry-run
 | `GET` | `/api/cv/{id}/import` | List what importing the CV would write, without writing it |
 | `POST` | `/api/cv/{id}/import` | Write the selected items into the profile |
 | `POST` | `/api/jobs/{id}/cv` | Decide which CV this job should carry: base, reused, or newly tailored |
-| `POST` | `/api/jobs/{id}/compose` | Compose a full application and queue it for approval; 409 with code `job_closed` for a closed posting |
+| `POST` | `/api/jobs/{id}/compose` | Compose a full application and queue it for approval; 409 with code `job_closed` for a closed posting, 409 for one already applied to |
 | `GET` | `/api/outbox` | The approval queue; `?status=` filters. Each entry carries `cv`, a summary of its CV as it is now (id, label, filename, kind, role family, `fingerprint`, approval, and a tailored CV's `alignment` and `missing`), absent once the CV is deleted; a sent entry carries `sent_cv`, the file it was sent with |
 | `GET` | `/api/outbox/{id}` | One composed application in full |
 | `POST` | `/api/outbox/{id}/approve` | Release an application for sending, naming the `version` it was shown at (422 without one); a browser session only (403 for agent tokens, and for an unverified address while the server sends email), and 409 with the reason while anything holds it back, or with code `outbox_changed` when it was prepared again since (contract 29) |
@@ -1334,6 +1344,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `050_application_timeline.sql` | The times stored on `application_outbox` as `application_events`, a trigger that records every withdrawn approval with its reason, and when a proposed profile correction was decided (`applied_at`, `closed_at`). Stop an older API first: what it does after this migration is not on the timeline |
 | `051_outbox_corrections.sql` | `outbox_corrections`: wording proposed for the cover letter or one answer of a prepared application, what it is based on, and what the user decided |
 | `052_job_availability.sql` | Keeps the last check of a posting that got an answer (`verified_at`), why the latest got none (`check_problem`), and every time a posting closed (`job_closures`) |
+| `053_earlier_application.sql` | Adds `earlier_application(user, job)`, the application already made to a job or to the same posting listed elsewhere, keeps on an outbox entry the posting it was sent to (`attempted_posting`) and on an application the posting it was marked as made to (`applied_postings`; both candidates for one from before), and leaves such a posting out of the notifications to finish an application by hand |
 
 Core entities:
 

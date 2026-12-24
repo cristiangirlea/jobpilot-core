@@ -100,8 +100,15 @@ func TestInterviewPrepRoutePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Prepared before it was applied to; afterwards it is refused.
+	if _, err := pool.Exec(ctx, `UPDATE applications SET status='ready' WHERE id=$1`, app.ID); err != nil {
+		t.Fatal(err)
+	}
 	entry, err := st.SaveOutboxEntry(ctx, user.ID, models.OutboxEntry{JobID: app.JobID, ApplicationID: app.ID, CVDocumentID: cv.ID, Status: models.OutboxReady, CoverLetter: " Letter sent\n"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE applications SET status='interview' WHERE id=$1`, app.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

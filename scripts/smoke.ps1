@@ -126,6 +126,8 @@ if ($dashboard.jobs_imported -lt 2 -or $dashboard.applications_applied -lt 1) { 
 # must refuse to release an application that still has blockers.
 $ai = Send-JobPilotRequest GET "/ai/status"
 if ($ai.enabled -ne $false) { throw "AI adapter should be disabled by default" }
+Assert-Conflict { Send-JobPilotRequest POST "/jobs/$($accepted.job.id)/compose" } "Preparing a job already applied to"
+Send-JobPilotRequest PATCH "/applications/$($application.id)" @{ status = "draft" } | Out-Null
 $entry = Send-JobPilotRequest POST "/jobs/$($accepted.job.id)/compose"
 if ($entry.status -ne "needs_review") { throw "Compose should need review for an unreadable employer form, got $($entry.status)" }
 if ($entry.blockers.Count -lt 1) { throw "Compose should record at least one blocker" }

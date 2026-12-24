@@ -346,7 +346,9 @@ func TestStaleSendIsHandedBackPostgres(t *testing.T) {
 // Migration 041 adds what was handed back before it, once and dated from then,
 // also where the posting is closed for now, but not where the application is made.
 func TestHandedBackBackfillPostgres(t *testing.T) {
-	e := newNotifyEnv(t, "backfill")
+	// Of its own: the migration also puts back functions that later ones replaced.
+	st := accountStore(t)
+	e := &notifyEnv{t: t, ctx: context.Background(), pool: st.DB, st: st, tag: "backfill", run: "own"}
 	ana := e.user("ana")
 	_, entry := e.handBack(ana, "old")
 	job, closed := e.handBack(ana, "closed")

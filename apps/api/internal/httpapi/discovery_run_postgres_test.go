@@ -122,6 +122,41 @@ func TestARunKeepsWhatTheUserSavedDuringItPostgres(t *testing.T) {
 	}
 }
 
+// An application a run prepares by itself says on its timeline who started the run.
+func TestARunNamesWhoStartedItPostgres(t *testing.T) {
+	for _, actor := range []string{"user", "agent"} {
+		company := fmt.Sprint("Run Started by ", actor, " ", time.Now().UnixNano())
+		f := newRunFixture(t, nil, company)
+		browser := f.session
+		if actor == "agent" {
+			var made struct{ Token string }
+			w := call(t, f.h, "POST", "/api/tokens", browser, `{"name":"starts runs","scopes":["read","write"]}`)
+			if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil || w.Code != 201 {
+				t.Fatalf("token = %d, %v", w.Code, err)
+			}
+			f.session = made.Token
+		}
+		f.run(t, 1)
+		var applications []models.Application
+		w := call(t, f.h, "GET", "/api/applications", browser, "")
+		if err := json.Unmarshal(w.Body.Bytes(), &applications); err != nil || len(applications) != 1 {
+			t.Fatalf("applications = %d %s", w.Code, w.Body)
+		}
+		var timeline models.Timeline
+		w = call(t, f.h, "GET", "/api/applications/"+applications[0].ID+"/timeline", browser, "")
+		if err := json.Unmarshal(w.Body.Bytes(), &timeline); err != nil {
+			t.Fatalf("timeline = %d %s", w.Code, w.Body)
+		}
+		did := []string{}
+		for _, x := range timeline.Events {
+			did = append(did, x.Kind+" by "+x.Actor)
+		}
+		if got, want := strings.Join(did, ", "), fmt.Sprintf("created by %[1]s, status_changed by %[1]s", actor); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
 // Scoring accepts a job the application history still blocks. Its preparation
 // is refused, and the run goes on to the next job instead of failing.
 func TestARunGoesOnWhenAPreparationIsRefusedPostgres(t *testing.T) {
@@ -154,5 +189,42 @@ func TestARunGoesOnWhenAPreparationIsRefusedPostgres(t *testing.T) {
 	var applications int
 	if err := st.DB.QueryRow(ctx, `SELECT count(*) FROM applications WHERE user_id=$1 AND job_id=$2`, f.user, f.jobs[blocked]).Scan(&applications); err != nil || applications != 0 {
 		t.Fatalf("a refused preparation left %d applications, %v", applications, err)
+	}
+}
+
+// A posting applied to through another listing is not prepared by a run either.
+func TestARunPreparesNoSecondApplicationPostgres(t *testing.T) {
+	run := fmt.Sprint(time.Now().UnixNano())
+	applied, open := "Run Applied "+run, "Run Open "+run
+	f := newRunFixture(t, nil, applied, open)
+	st := accountsStore(t)
+	ctx := context.Background()
+	posting := func(id int) string { return fmt.Sprintf("https://boards.greenhouse.io/run%s/jobs/%d", run, id) }
+	for i, company := range []string{applied, open} {
+		if _, err := st.DB.Exec(ctx, `UPDATE jobs SET employer_url=$2 WHERE id=$1`, f.jobs[company], posting(i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	elsewhere, err := st.CreateDiscoveredJob(ctx, f.user, "", "", "", "", "elsewhere-"+run, models.JobInput{Title: "Backend Engineer", Company: applied, Description: "Build.", ApplyURL: posting(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.SaveJobMatch(ctx, f.user, elsewhere.ID, models.Evaluation{Score: 70, RejectionReasons: []string{}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	application, err := st.CreateApplication(ctx, f.user, elsewhere.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.UpdateApplication(ctx, f.user, application.ID, "applied", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, 1)
+	var other int
+	if err := st.DB.QueryRow(ctx, `SELECT count(*) FROM applications WHERE user_id=$1 AND job_id=$2`, f.user, f.jobs[applied]).Scan(&other); err != nil || other != 0 {
+		t.Fatalf("the posting applied to elsewhere has %d applications of its own, %v", other, err)
+	}
+	if earlier := f.job(t, applied).EarlierApplication; earlier == "" {
+		t.Error("the job does not say why it was not prepared")
 	}
 }

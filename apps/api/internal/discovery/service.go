@@ -364,6 +364,9 @@ func shareBudget(sources []models.DiscoverySource, fetched [][]models.Discovered
 }
 
 func (s *Service) prepare(ctx context.Context, userID string, job models.Job, evaluation models.Evaluation) (bool, error) {
+	if earlier, err := s.Store.EarlierApplication(ctx, userID, job.ID, nil); err != nil || earlier != "" {
+		return false, err
+	}
 	application, err := s.Store.CreateApplication(ctx, userID, job.ID)
 	if err != nil {
 		return false, err
@@ -383,9 +386,7 @@ func (s *Service) prepare(ctx context.Context, userID string, job models.Job, ev
 	if err = s.Store.SaveDocuments(ctx, userID, job.ID, docs); err != nil {
 		return false, err
 	}
-	prepared := "Automatically prepared from a discovered match. Review before submitting."
-	_, err = s.Store.UpdateApplication(ctx, userID, application.ID, "ready", &prepared)
-	return err == nil, err
+	return s.Store.MarkPrepared(ctx, userID, application.ID, "Automatically prepared from a discovered match. Review before submitting.")
 }
 
 // finish stores how a run ended.

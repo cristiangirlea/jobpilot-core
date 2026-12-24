@@ -1188,6 +1188,17 @@ func (s *Store) CreateApplication(ctx context.Context, u, jobID string) (models.
 	return a, tx.Commit(ctx)
 }
 
+// MarkPrepared makes a draft ready with a note, unless the user moved it or
+// applied to the posting since it was read; then it changes nothing.
+func (s *Store) MarkPrepared(ctx context.Context, u, id, note string) (bool, error) {
+	tag, err := s.DB.Exec(ctx, `WITH prepared AS (
+			UPDATE applications a SET status='ready',notes=$3,updated_at=now() WHERE id=$1 AND user_id=$2 AND status='draft'
+				AND NOT EXISTS (SELECT 1 FROM earlier_application(a.user_id, a.job_id)) RETURNING id,user_id)
+		INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status,metadata)
+		SELECT user_id,id,'status_changed','draft','ready',jsonb_strip_nulls(jsonb_build_object('actor',nullif($4::text,''))) FROM prepared`, id, u, note, actorOf(ctx))
+	return tag.RowsAffected() == 1, err
+}
+
 // UpdateApplication changes an application's status and, when notes is
 // non-nil, replaces its notes. A nil notes keeps the stored text, so a caller
 // that only moves the status cannot silently erase what the user wrote.

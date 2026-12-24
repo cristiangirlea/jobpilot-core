@@ -265,6 +265,9 @@ type JobWithMatch struct {
 	// EarlierClosures, on one job's detail, are the times it had closed and
 	// opened again, the latest first.
 	EarlierClosures []JobClosure `json:"earlier_closures,omitempty"`
+	// EarlierApplication is set on one job's detail when this user must not
+	// apply to it again, and says why.
+	EarlierApplication string `json:"earlier_application,omitempty"`
 	// Extraction is set on one job's detail when the score used the model's
 	// reading of the posting; its entries quote the employer's text.
 	Extraction *Extraction `json:"extraction,omitempty"`
@@ -484,6 +487,8 @@ type OutboxEntry struct {
 	Corrections []OutboxCorrection `json:"corrections,omitempty"`
 	// FactsAsOf is Profile.FactsAsOf of the profile an entry being stored was written from.
 	FactsAsOf *time.Time `json:"-"`
+	// Why a failed entry is not to be finished by hand either.
+	EarlierApplication string `json:"earlier_application,omitempty"`
 	// CorrectionsKnown and CorrectionsDropped are, of an entry being stored, the
 	// ids of the accepted corrections it was prepared with and of those it left out.
 	CorrectionsKnown   []string `json:"-"`
