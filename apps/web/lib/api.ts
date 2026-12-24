@@ -16,8 +16,15 @@ export function changed(){if(typeof window!=="undefined")window.dispatchEvent(ne
 async function send(path:string,options:RequestInit={}){
   const headers=new Headers(options.headers);headers.set("Content-Type","application/json");const t=token();if(t)headers.set("Authorization",`Bearer ${t}`);
   const response=await fetch(`${API}${path}`,{...options,headers,cache:"no-store"});
-  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- outside React there is no router, and a full load drops the expired session's state
-  if(response.status===401&&typeof window!=="undefined"&&!path.startsWith("/auth/")){localStorage.removeItem("jobpilot_token");window.location.href="/login";throw new Error("Session expired")}
+  if(response.status===401&&typeof window!=="undefined"&&!path.startsWith("/auth/")){
+    // Another tab may have signed in since: that session is not the refused one.
+    if(token()===t){
+      localStorage.removeItem("jobpilot_token");
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- outside React there is no router, and a full load drops the expired session's state
+      window.location.href="/login";
+    }
+    throw new Error("Session expired");
+  }
   const data=await readAnswer(response);
   if((options.method||"GET")!=="GET")changed();
   return {data,response};

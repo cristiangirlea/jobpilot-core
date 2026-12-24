@@ -1,4 +1,4 @@
-"use client";import {useEffect,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
+"use client";import {useEffect,useRef,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api,token} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
 
 function when(value?:string){return value?new Date(value).toLocaleDateString():"—"}
 
@@ -72,17 +72,28 @@ function Tokens({policy}:{policy:Me["agent_tokens"]}){
 }
 
 // Invites shows only for the accounts the server names as admins; anyone
-// else gets a 403 with this text, and the section stays hidden.
+// else gets a 403 with this text, and the section stays hidden. It asks
+// once it is known who asks (admin is null when that could not be read), and
+// again when they turn out to be an admin.
 const notAdmin="Only an admin of this server can manage invites.";
 
-function Invites(){
+function Invites({admin}:{admin:boolean|null|undefined}){
+  // Another tab may have signed in as someone else, whose invites are not this page's.
+  const [session]=useState(token);
   const [invites,setInvites]=useState<Invite[]|null>(null);
   const [note,setNote]=useState("");
   const [days,setDays]=useState(14);
   const [created,setCreated]=useState<InviteCreated|null>(null);
   const [error,setError]=useState("");
-  const load=()=>api<Invite[]>("/invites").then(setInvites).catch(e=>{if(e.message!==notAdmin)setError(e.message)});
-  useEffect(()=>{load()},[]);
+  const [unread,setUnread]=useState("");
+  // Only the newest answer is shown: an older one may lack an invite just made.
+  const asked=useRef(0);
+  const load=()=>{
+    const mine=++asked.current;
+    return api<Invite[]>("/invites").then(list=>{if(mine===asked.current){setInvites(list);setUnread("")}})
+      .catch(e=>{if(mine===asked.current&&e.message!==notAdmin)setUnread(e.message)});
+  };
+  useEffect(()=>{if((admin||admin===null)&&token()===session)load()},[admin,session]);
   const create=async()=>{
     setError("");
     try{const made=await api<InviteCreated>("/invites",{method:"POST",body:JSON.stringify({note,expires_in_days:days})});setCreated(made);setNote("");load()}catch(e){setError((e as Error).message)}
@@ -92,12 +103,12 @@ function Invites(){
     setError("");
     try{await api(`/invites/${x.id}`,{method:"DELETE"});load()}catch(e){setError((e as Error).message)}
   };
-  if(invites===null&&!error)return null;
+  if(invites===null&&!error&&!unread)return null;
   const link=created?`${window.location.origin}/register?invite=${encodeURIComponent(created.code)}`:"";
   return <section className="card md:col-span-2">
     <h2 className="font-semibold">Invites</h2>
     <p className="muted mt-2 mb-4">Sign-up on this server needs an invite. Each code creates one account and expires on its own.</p>
-    <ErrorMessage message={error}/>
+    <ErrorMessage message={error||unread}/>
     {created&&<div className="mb-4 rounded-xl bg-amber-50 p-4">
       <p className="text-sm font-semibold">Copy this invite link now. The code is not stored and cannot be shown again.</p>
       <div className="mt-2 flex items-center gap-2"><code className="flex-1 overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">{link}</code><CopyButton text={link}/></div>
@@ -189,7 +200,7 @@ export default function Settings(){
       <QuietReminders/>
       <GoogleLink/>
       {me&&<Tokens policy={me.agent_tokens}/>}
-      <Invites/>
+      <Invites admin={me&&me.admin}/>
       <section className="card md:col-span-2"><h2 className="font-semibold">Session</h2><p className="muted mt-2 mb-4">Signing out removes the local access token from this browser.</p><button className="btn-secondary" onClick={()=>{localStorage.removeItem('jobpilot_token');r.push('/login')}}>Sign out</button></section>
     </div>
   </Shell>;

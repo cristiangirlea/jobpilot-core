@@ -14,7 +14,7 @@ function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={
   vm.runInNewContext(code,{exports,process,URLSearchParams,confirm,window:{location:{origin:"http://localhost",search:""}},require(name){
     if(name in modules)return modules[name];
     if(name==="react")return react;
-    if(name==="@/lib/api")return {api:()=>Promise.reject(new Error("no api")),...lib};
+    if(name==="@/lib/api")return {api:()=>Promise.reject(new Error("no api")),token:()=>"session",...lib};
     if(name==="next/navigation"||name.startsWith("@/"))return new Proxy({},{get:()=>()=>null});
     return require(name);
   }});
@@ -71,6 +71,7 @@ function mount(component,lib,modules,props,confirm){
   const exports=page({lib,modules,confirm,react:{
     useState(initial){const i=slot++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=v}]},
     useEffect(effect){if(!mounted)effects.push(effect)},
+    useRef(current){const i=slot++;return slots[i]??={current}},
   }});
   let tree;const render=()=>{slot=0;tree=exports[component](props);return renderToStaticMarkup(tree)};
   const first=render();mounted=true;effects.forEach(effect=>effect());
