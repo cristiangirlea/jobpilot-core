@@ -8,6 +8,11 @@ deployed commit.
 
 ## [Unreleased]
 
+- Answers: a "select all that apply" answer is kept as the list of options it selects, matched by their own text; an answer that names an option the form lacks, or that can be read two ways, and any answer but your current employer's name while the options are not known, waits for you and is never shortened; an application whose choices cannot be matched for certain on the employer's form is handed back unsent; an option of a disabled group is no longer chosen; an application prepared before that answers such a question, one for your current employer's name apart, has to be prepared again; update the API, the web app and the MCP server together (#182)
+- Answers: your current employer's name is taken from the profile only while exactly one employer is current, otherwise only from an answer you approved, and it is chosen only as the option with the same text; any other question about your current employer, the notice period apart, waits for you unless you approved an answer to that very text; an application prepared before that answers one any other way has to be prepared again (#181)
+- Web: your account is read again when the window regains focus, so a change of role or a confirmed email shows without a reload; a late refusal of an old session no longer signs out a newer one (#179)
+- Extraction: a posting the model fails to answer no longer keeps older ones waiting: once the failure is recorded it is asked again after a week, or sooner when its text, the model or the prompt changes; a rejected answer no longer replaces an accepted one for the same text; the database needs migration 042, and the API and the extraction command are updated together (#175)
+- Build: the images are built from base images pinned by digest, so two builds of one version start from the same bases (#174)
 - Profile repairs: a rejected or restored repair, which keeps a copy of the profile and of the CV's facts, can be deleted from its page; update the API and the web app together (#173)
 - CV: each CV in the list has its own Delete, and the page fits a phone's screen (#172)
 - Answers: an answer kept for one of your jobs names the job and links to it, or says that the job no longer exists; update the API and the web app together (#171)
