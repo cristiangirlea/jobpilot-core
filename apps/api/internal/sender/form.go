@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	resolver "jobpilot/core/api/internal/answers"
 )
 
 // Input kinds a form can hold, as the sender tells them apart.
@@ -38,7 +40,9 @@ type input struct {
 	options  []option
 }
 
-type option struct{ value, label string }
+// option is one choice: the value it posts, its text, and that text again as
+// shown, blank when a browser would show another.
+type option struct{ value, label, shown string }
 
 // webForm is a <form> as the page publishes it.
 type webForm struct {
@@ -126,7 +130,7 @@ func (f *webForm) add(n *html.Node) {
 		if !hasAttr(n, "value") {
 			value = "on"
 		}
-		existing.options = append(existing.options, option{value: value, label: value})
+		existing.options = append(existing.options, option{value: value, label: value, shown: value})
 	case kindSelect:
 		existing.multiple = hasAttr(n, "multiple")
 		existing.options = append(existing.options, selectOptions(n)...)
@@ -144,7 +148,11 @@ func selectOptions(n *html.Node) []option {
 				value = attr(n, "value")
 			}
 			if !hasAttr(n, "disabled") {
-				out = append(out, option{value: value, label: label})
+				shown := label
+				if instead := attr(n, "label"); strings.TrimSpace(instead) != "" && !resolver.SameAnswer(instead, label) {
+					shown = ""
+				}
+				out = append(out, option{value: value, label: label, shown: shown})
 			}
 			return
 		}
@@ -172,6 +180,18 @@ func (i *input) choose(answer string) (string, bool) {
 		chosen, found = candidate.value, true
 	}
 	return chosen, found
+}
+
+// chooseNamed is choose for a name: only an option shown as that very name is
+// one, whatever it posts, and no other may post the same.
+func (i *input) chooseNamed(name string) ([]string, bool) {
+	value, ok := i.choose(name)
+	for _, candidate := range i.options {
+		if candidate.value == value && !resolver.SameAnswer(candidate.shown, name) {
+			return nil, false
+		}
+	}
+	return []string{value}, ok
 }
 
 // selectionSeparator is what the answer resolver joins a multi-select

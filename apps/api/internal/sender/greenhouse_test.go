@@ -444,6 +444,72 @@ func TestSubmitLeavesOptionalUnreviewedDraftsOut(t *testing.T) {
 	}
 }
 
+// A letter prepared as an upload is not put in a text box, which may ask
+// something else now, whatever it was called.
+func TestSubmitKeepsAnUploadedLetterOutOfATextBox(t *testing.T) {
+	const upload, box, line = `<input type="file" name="cover_letter">`, `<textarea name="cover_letter"></textarea>`, `<input name="cover_letter">`
+	const question = `<label>Why are you leaving your current employer? ` + box + `</label>`
+	for _, c := range []struct {
+		label, kind, control string
+		sent                 bool
+	}{
+		{"Letter explaining why you leave your current employer", "file", box, false},
+		{"Letter explaining why you leave your current employer", "file", line, false},
+		{"Letter explaining why you leave your current employer", "file", upload, true},
+		{"Cover Letter", "file", question, false},
+		{"Cover Letter", "file", upload, true},
+		{"Cover Letter", "textarea", box, true},
+		{"Cover Letter", "textarea", upload, true},
+	} {
+		e := newEmployer(t)
+		e.page = strings.Replace(formPage, box, c.control, 1)
+		before := 0
+		sub := submission(&before)
+		sub.Answers[4].Label, sub.Answers[4].Type = c.label, c.kind
+		err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub)
+		var hand HandBack
+		if c.sent && (err != nil || e.posted() != 1 || !strings.Contains(e.parts["cover_letter"]+e.files["cover_letter"], "Dear team")) {
+			t.Errorf("%q as %s in %s: got %v and %d posts, want the letter sent", c.label, c.kind, c.control, err, e.posted())
+		}
+		if !c.sent && (!errors.As(err, &hand) || !strings.Contains(err.Error(), "has a text box there now") || e.posted() != 0 || before != 0) {
+			t.Errorf("%q as %s in %s: got %v, %d attempts and %d posts, want it handed back unsent", c.label, c.kind, c.control, err, before, e.posted())
+		}
+	}
+}
+
+// The form may list a name with a comma in it as two companies by now.
+func TestSubmitSendsAnEmployerNameAsOneOption(t *testing.T) {
+	for _, c := range []struct{ options, want string }{
+		{`<option value="1">Smith</option><option value="2">Jones</option>`, ""},
+		{`<option value="1">Smith</option><option value="3">Smith, Jones</option>`, "3"},
+		{`<option value="3"> SMITH,  Jones </option>`, "3"},
+		// What an option posts is not the company it shows.
+		{`<option value="Smith, Jones">Smith</option><option value="2">Jones</option>`, ""},
+		{`<option value="Smith, Jones"></option>`, ""},
+		// A browser shows the label attribute instead of the text.
+		{`<option value="3" label="Contoso">Smith, Jones</option>`, ""},
+		{`<option value="3" label=" smith,  jones ">Smith, Jones</option>`, "3"},
+		{`<option value="3" label=" ">Smith, Jones</option>`, "3"},
+		{`<option value="3">Smith, Jones</option><option value="3">Contoso</option>`, ""},
+		{`<option value="3">Smith, Jones</option><option value="4">Smith, Jones</option>`, ""},
+		{`<option value="3">Smith, Jones</option><option value="Smith, Jones">Contoso</option>`, ""},
+	} {
+		e := newEmployer(t)
+		e.page = strings.Replace(formPage, `<textarea name="cover_letter">`, `<select name="employer" multiple>`+c.options+`</select><textarea name="cover_letter">`, 1)
+		before := 0
+		sub := submission(&before)
+		sub.Answers = append(sub.Answers, models.OutboxAnswer{Field: "employer", Label: "Current employer", Type: "multiselect", Answer: "Smith, Jones", Source: "profile"})
+		err := NewGreenhouse(e.server.URL).Submit(context.Background(), sub)
+		var hand HandBack
+		if c.want == "" && (!errors.As(err, &hand) || e.posted() != 0 || before != 0) {
+			t.Errorf("%s: got %v, %d attempts and %d posts, want it handed back unsent", c.options, err, before, e.posted())
+		}
+		if c.want != "" && (err != nil || strings.Join(e.values["employer"], "|") != c.want) {
+			t.Errorf("%s: got %v and %q, want %q sent", c.options, err, e.values["employer"], c.want)
+		}
+	}
+}
+
 func TestSubmitTreatsADroppedConnectionAsUnknown(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /fakeco/jobs/1", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, formPage) })

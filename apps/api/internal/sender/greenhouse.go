@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	resolver "jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/models"
 )
@@ -240,6 +241,10 @@ func fill(form webForm, sub Submission) ([]byte, string, error) {
 			case kindFile:
 				err = attach(writer, answer.Field, File{Name: "cover-letter.txt", ContentType: "text/plain; charset=utf-8", Data: []byte(letter)})
 			case kindText, kindTextarea:
+				// The text box may ask something else now.
+				if answer.Type == ats.TypeFile {
+					return nil, "", HandBack(fmt.Sprintf("The employer's form took a file at %q when this application was prepared and has a text box there now, so nothing was sent. Prepare the application again, or apply on the employer's site.", answer.Label))
+				}
 				err = writer.WriteField(answer.Field, letter)
 			default:
 				return nil, "", HandBack(fmt.Sprintf("JobPilot cannot place the cover letter in %q, so nothing was sent. Apply on the employer's site.", answer.Label))
@@ -252,7 +257,11 @@ func fill(form webForm, sub Submission) ([]byte, string, error) {
 			switch in.kind {
 			case kindText, kindTextarea:
 			case kindSelect, kindRadio, kindCheckbox:
-				values, ok = in.chooseAll(answer.Answer, answer.Type == ats.TypeMultiSelect)
+				if resolver.NamesEmployer(answer.Label) {
+					values, ok = in.chooseNamed(answer.Answer)
+				} else {
+					values, ok = in.chooseAll(answer.Answer, answer.Type == ats.TypeMultiSelect)
+				}
 			default:
 				ok = false
 			}

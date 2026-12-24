@@ -223,6 +223,18 @@ import (
 //	   when either changed since), and GET /api/extractions/pending leaves
 //	   that posting out for seven days, or until its text, the model or the
 //	   prompt changes. The list takes after, from the next of the page before.
+//	42: the current employer's name is answered from the profile only when
+//	   the roles marked current name one company; otherwise only from an
+//	   answer the user approved for it, in this wording or another, and
+//	   never by a provider. Any other question that mentions the current
+//	   company, employer or organisation, its notice period apart, has no
+//	   question_key and takes only the user's approved answer to its very
+//	   text: no profile fact, no answer to another question, no draft and
+//	   no template wording, and its answer is given to no other question.
+//	   An outbox entry prepared earlier that carries another answer to
+//	   such a question, optional ones included, is refused (409) as at 36.
+//	   Neither the CV nor the cover letter fills such a question, and the
+//	   employer's name takes only an option with the same text.
 //
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
@@ -238,7 +250,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 41
+const Contract = 42
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

@@ -216,6 +216,13 @@ func composeCoverLetter(ctx context.Context, ai *llm.Client, entry *models.Outbo
 	}
 }
 
+// takesDocument reports a field the CV or the letter may fill. A text box that
+// asks about the current employer is a question, even when it names a document:
+// "Why are you leaving your current employer? No cover letter needed."
+func takesDocument(field ats.Field) bool {
+	return field.Type == ats.TypeFile || !answers.AboutCurrentEmployer(field.Label)
+}
+
 // answerForm resolves every question on a published form. Resume and cover
 // letter fields are filled from the composed application rather than the answer
 // bank, and demographic questions never reach here at all.
@@ -236,9 +243,9 @@ func (s *Server) answerForm(ctx context.Context, uid string, form ats.Form, prof
 			Required: field.Required, Options: field.Options,
 		}
 		switch {
-		case field.Role == ats.RoleResume:
+		case field.Role == ats.RoleResume && takesDocument(field):
 			answer.Answer, answer.Source = "(the approved CV is attached)", "cv"
-		case field.Role == ats.RoleCoverLetter:
+		case field.Role == ats.RoleCoverLetter && takesDocument(field):
 			answer.Answer, answer.Source = "(the composed cover letter is attached)", "cover_letter"
 		case field.Role == ats.RoleDeclaration:
 			// An undertaking the applicant makes personally. Ticking it for them

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/answers"
+	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/models"
 )
 
@@ -544,7 +545,8 @@ func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal,
 // need a matching approved bank answer; both are read under a share lock.
 // Required template wording needs a user-reviewed replacement.
 // An entry prepared earlier may carry an answer the resolver no longer gives:
-// on a question only the user's own answer may answer, a profile fact, a
+// on a question only the user's own answer may answer, one about the current
+// employer among them, a profile fact, a
 // similar answer and template wording do not stand. Neither does a similar
 // answer to a question that names a place, nor a profile fact that the
 // profile, read through subject, does not give to that question today. Other
@@ -552,11 +554,19 @@ func closedRefusal(ctx context.Context, tx pgx.Tx, jobID string) (OutboxRefusal,
 // would still fill from the profile, going by its label alone, and one reused
 // by kind a question that has not lost its kind.
 func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer models.OutboxAnswer, subject func() (answers.Subject, error)) (OutboxRefusal, error) {
-	own := answers.OwnAnswerOnly(answer.Label, answer.Options)
+	own, about := answers.OwnAnswerOnly(answer.Label, answer.Options), "work authorization, sponsorship or citizenship"
+	if !own && answers.EmployerQuestion(answer.Label) {
+		own, about = true, "your current employer"
+	}
 	switch answer.Source {
+	case "cv", "cover_letter":
+		// An upload takes the document itself; a text box asks a question.
+		if answer.Type != ats.TypeFile && answers.AboutCurrentEmployer(answer.Label) {
+			return OutboxRefusal(fmt.Sprintf("Your CV or cover letter was put in for %q, and a question about your current employer is yours to answer. Prepare this application again.", answer.Label)), nil
+		}
 	case answers.SourceProfile, answers.SourceBankSimilar, answers.SourceTemplate:
 		if own {
-			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in for you, and a question about work authorization, sponsorship or citizenship is yours to answer. Prepare this application again.", answer.Label)), nil
+			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in for you, and a question about %s is yours to answer. Prepare this application again.", answer.Label, about)), nil
 		}
 	}
 	if answer.Source == answers.SourceBankSimilar && !answers.TakesSimilar(answer.Label) {
@@ -590,7 +600,11 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	}
 	// A draft to a question that is the user's own needs their approval even
 	// where the form does not require an answer.
+	// So does one of the current employer's name, which is drafted no more.
 	drafted := answer.Source == answers.SourceAI || answer.Source == answers.SourceAIBackup
+	if !own && answers.Classify(answer.Label) == answers.KeyCurrentEmployer {
+		own, about = true, "your current employer"
+	}
 	if !(own && drafted) && (!answer.Required || !answer.NeedsReview) {
 		return "", nil
 	}
@@ -604,11 +618,11 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		}
 		if !found || !banked.Approved {
 			if !answer.Required {
-				return OutboxRefusal(fmt.Sprintf("The answer to %q was drafted for you, and a question about work authorization, sponsorship or citizenship is yours to answer. Prepare this application again, or approve the draft in the answer bank.", answer.Label)), nil
+				return OutboxRefusal(fmt.Sprintf("The answer to %q was drafted for you, and a question about %s is yours to answer. Prepare this application again, or approve the draft in the answer bank.", answer.Label, about)), nil
 			}
 			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
 		}
-		if exact && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+		if (exact || answers.EmployerQuestion(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
 			return otherQuestionRefusal(answer.Label), nil
 		}
 		// Drafts for several jobs can share one bank entry; approving it for
@@ -670,10 +684,11 @@ func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	if !ok || !sameSent(fitted, answer.Answer, answer.Type) {
 		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
 	}
-	if exact && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+	if (exact || answers.EmployerQuestion(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
 		return otherQuestionRefusal(answer.Label), nil
 	}
-	if exact && !answers.SameAnswer(fitted, banked.Answer) {
+	if exact && !answers.SameAnswer(fitted, banked.Answer) ||
+		answers.NamesEmployer(answer.Label) && !answers.FitsEmployer(fitted, banked.Answer, answer.Options) {
 		return OutboxRefusal(fmt.Sprintf("Your saved answer to %q says less than the option it was given on this form. Prepare this application again.", answer.Label)), nil
 	}
 	return "", nil

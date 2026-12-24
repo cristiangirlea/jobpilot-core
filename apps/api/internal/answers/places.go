@@ -442,15 +442,7 @@ var triggerPhrases = []string{"right to work", "permanent residen", "green card"
 // word and full-width letters do not hide one, and a word that mixes Latin
 // letters with look-alikes from another script counts as one.
 func holdsTrigger(text string) bool {
-	text = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.In(r, unicode.Cf, unicode.Mn):
-			return -1
-		case r >= 0xFF21 && r <= 0xFF5A:
-			r -= 0xFEE0
-		}
-		return unicode.ToLower(r)
-	}, text)
+	text = readable(text)
 	hyphen := func(r rune) bool { return unicode.Is(unicode.Pd, r) }
 	words := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) })
 	joined := strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !hyphen(r) })
@@ -490,6 +482,20 @@ func holdsTrigger(text string) bool {
 		}
 	}
 	return false
+}
+
+// readable lowers text, without the marks no reader sees and with full-width
+// letters as plain ones.
+func readable(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Cf, unicode.Mn):
+			return -1
+		case r >= 0xFF21 && r <= 0xFF5A:
+			r -= 0xFEE0
+		}
+		return unicode.ToLower(r)
+	}, text)
 }
 
 // OwnAnswerOnly reports whether only the user's approved answer to this exact

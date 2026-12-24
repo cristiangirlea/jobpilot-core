@@ -8,10 +8,13 @@ package answers
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
 	"jobpilot/core/api/internal/technology"
+
+	"golang.org/x/net/html"
 )
 
 // Canonical question keys. A key groups differently-worded questions that want
@@ -255,8 +258,9 @@ func Classify(question string) string {
 }
 
 // ReadInPart reports whether a rule reads a part of the question and not the
-// whole of it. It has no key, and no rule after that one read it, so a stored
-// answer is taken only for its very text.
+// whole of it, or the question mentions the current employer and asks neither
+// its name nor the notice period. It has no key, and no rule after that one
+// read it, so a stored answer is taken only for its very text.
 func ReadInPart(question string) bool {
 	_, inPart := classify(question)
 	return inPart
@@ -266,8 +270,17 @@ func ReadInPart(question string) bool {
 // is what that key needs: its pattern in narrowed, and its whole form. What
 // Normalize would drop counts as text of the question, so a question holding
 // such text is no whole question; a location gate reads its place names
-// itself. inPart reports a key narrowed took away.
+// itself. inPart reports a key narrowed took away, or a mention of the current
+// employer: only its name and the notice period are read past one.
 func classify(question string) (key string, inPart bool) {
+	key, inPart = classifyWhole(question)
+	if key != KeyCurrentEmployer && key != KeyNotice && AboutCurrentEmployer(question) {
+		return "", true
+	}
+	return key, inPart
+}
+
+func classifyWhole(question string) (key string, inPart bool) {
 	normalized := Normalize(question)
 	key = firstKey(normalized)
 	if whole, ok := narrowed[key]; ok && !whole.MatchString(normalized) {
@@ -280,6 +293,88 @@ func classify(question string) (key string, inPart bool) {
 		return "", false
 	}
 	return key, false
+}
+
+var (
+	employerWord = regexp.MustCompile(` (?:company|companies|employers?|organi[sz]ations?) `)
+	currentWord  = regexp.MustCompile(` (?:current|currently|present|presently) `)
+	yourEmployer = regexp.MustCompile(` your (?:company|employer|organi[sz]ation) `)
+
+	employerLetters     = regexp.MustCompile(`company|companies|employer|organi[sz]ation`)
+	currentLetters      = regexp.MustCompile(`current|present`)
+	yourEmployerLetters = regexp.MustCompile(`your(?:company|employer|organi[sz]ation)`)
+)
+
+// AboutCurrentEmployer reports whether a question mentions the current
+// company, employer or organisation: both words anywhere in it, or "your
+// employer". What it asks about them is not read, so a wording that only
+// looks like a mention costs the user a click, never a wrong answer. A tag may
+// stand between two words or inside one, and so may a mark no reader sees or
+// another script, so a question that holds any is also read as its letters
+// alone, in several ways, and each word may be found in another of them.
+func AboutCurrentEmployer(question string) bool {
+	decoded := html.UnescapeString(question)
+	text := " " + strings.Join(strings.FieldsFunc(readable(decoded), notLetter), " ") + " "
+	current, employer, yours := currentWord.MatchString(text), employerWord.MatchString(text), yourEmployer.MatchString(text)
+	read := func(letters string) {
+		current = current || currentLetters.MatchString(letters)
+		employer = employer || employerLetters.MatchString(letters)
+		yours = yours || yourEmployerLetters.MatchString(letters)
+	}
+	joined := strings.ContainsFunc(decoded, func(r rune) bool {
+		return unicode.In(r, unicode.Cf, unicode.Mn) || r > unicode.MaxASCII && unicode.IsLetter(r)
+	})
+	for _, markup := range []string{question, decoded} {
+		if letters, tagged := shownLetters(markup); tagged || joined {
+			read(letters)
+		}
+	}
+	// Words in angle brackets are text of the question, and comparing drops them.
+	// Whether some of it is a tag can be in doubt, so it is read both ways.
+	strict := wordBreak.ReplaceAllString(realTag.ReplaceAllString(decoded, ""), "")
+	for _, kept := range []string{strict, looseTag.ReplaceAllString(decoded, "")} {
+		if joined || kept != decoded {
+			read(strings.Join(strings.FieldsFunc(readable(kept), notLetter), ""))
+		}
+	}
+	return yours || current && employer
+}
+
+// shownLetters is the text a browser shows for markup, letters alone, and
+// whether it holds any tag or comment.
+func shownLetters(markup string) (letters string, tagged bool) {
+	var text strings.Builder
+	tokens := html.NewTokenizer(strings.NewReader(markup))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return strings.Join(strings.FieldsFunc(readable(text.String()), notLetter), ""), tagged
+		case html.TextToken:
+			text.WriteString(tokens.Token().Data)
+		default:
+			tagged = true
+		}
+	}
+}
+
+func notLetter(r rune) bool { return !unicode.IsLetter(r) }
+
+// EmployerQuestion reports a question that mentions the current employer and
+// asks neither its name nor the notice period. Only the user's approved answer
+// to its very text answers it, and that answer is for no other question.
+func EmployerQuestion(question string) bool {
+	return AboutCurrentEmployer(question) && ReadInPart(question)
+}
+
+// NamesEmployer reports a question for the current employer's name. An option
+// that only holds the name is another company: "Northstar" is not "Star".
+func NamesEmployer(question string) bool { return Classify(question) == KeyCurrentEmployer }
+
+// FitsEmployer reports whether what a name was fitted to is that very name and,
+// where there are options, one of them: "Smith, Jones" is not two companies.
+func FitsEmployer(fitted, name string, options []string) bool {
+	same := func(option string) bool { return SameAnswer(option, name) }
+	return same(fitted) && (len(options) == 0 || slices.ContainsFunc(options, same))
 }
 
 // DroppedTextOnly reports a label that narrowed takes for a whole question
@@ -307,9 +402,22 @@ func firstKey(normalized string) string {
 	return ""
 }
 
-// markup is a tag a label is written with. Anything else in angle brackets
+// tagPattern is a tag a label is written with. Anything else in angle brackets
 // is text of the question.
-var markup = regexp.MustCompile(`^</?(?:a|abbr|b|br|code|div|em|font|h[1-6]|i|label|li|ol|p|small|span|strong|sub|sup|u|ul)(?:\s+[a-z-]+=(?:"[^"]*"|'[^']*'|[^\s"'>]+))*\s*/?>$`)
+const tagPattern = tagNames + `(?:\s+[a-z-]+=(?:"[^"]*"|'[^']*'|[^\s"'>]+))*\s*/?>`
+
+const tagNames = `</?(?:a|abbr|b|br|code|div|em|font|h[1-6]|i|label|li|ol|p|small|span|strong|sub|sup|u|ul)`
+
+// looseEnd ends a tag whatever stands in it: "<b hidden>", but also "<a friend>".
+const looseEnd = `(?:[\s/](?:"[^"]*"|'[^']*'|[^<>])*)?>`
+
+var (
+	markup  = regexp.MustCompile(`^` + tagPattern + `$`)
+	realTag = regexp.MustCompile(`(?is)<!--.*?-->|` + tagPattern)
+	// wordBreak may stand inside a word, and comparing does not know it.
+	wordBreak = regexp.MustCompile(`(?i)</?wbr` + looseEnd)
+	looseTag  = regexp.MustCompile(`(?is)<!--.*?-->|` + tagNames + looseEnd + `|</?wbr` + looseEnd)
+)
 
 // dropsText reports whether Normalize would drop words of the question, which
 // no whole form may lose: "Email 日本語" and "Email <referee>" are not "Email".
