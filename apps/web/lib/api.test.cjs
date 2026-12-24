@@ -40,3 +40,18 @@ test("a failed request keeps its message and code",async()=>{
   await assert.rejects(failing(null,500),{message:"Request failed (500)"});
   await assert.rejects(failing(page,502),unreadable);
 });
+
+test("a refused session is ended, unless another one has taken its place",async()=>{
+  for(const [now,left,moved] of [["first",undefined,"/login"],["second","second",""],[undefined,undefined,""]]){
+    const exports={},kept={jobpilot_token:"first"},window={location:{href:""},dispatchEvent(){}};
+    const localStorage={getItem:key=>kept[key]??null,removeItem:key=>{delete kept[key]}};
+    vm.runInNewContext(ts.transpileModule(fs.readFileSync(`${__dirname}/api.ts`,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
+      {exports,process:{env:{}},Headers,Error,window,localStorage,fetch:async(_url,{headers})=>{
+        assert.equal(headers.get("Authorization"),"Bearer first");
+        if(now)kept.jobpilot_token=now;else delete kept.jobpilot_token;
+        return Response.json({error:"unauthorized"},{status:401});
+      }});
+    await assert.rejects(exports.api("/me"),{message:"Session expired"});
+    assert.deepEqual([kept.jobpilot_token,window.location.href],[left,moved],`now ${now}`);
+  }
+});

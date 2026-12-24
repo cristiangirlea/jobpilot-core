@@ -8,8 +8,9 @@ const settle=async()=>{for(let i=0;i<30;i++)await new Promise(setImmediate)};
 const answer=(status,body)=>({ok:status<400,status,headers:{get:()=>null},json:async()=>{if(body===undefined)throw new SyntaxError("not JSON");return body}});
 
 // Runs a page with its real components and API client on a small hook runtime,
-// over a fake fetch, until its effects have settled.
-function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true}={}){
+// over a fake fetch, until its effects have settled. strict runs each new effect,
+// its cleanup and the effect again, as React does on the development server.
+function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true,strict=false}={}){
   const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
   const hook=make=>{const c=stack.at(-1),k=`${c.key}#${c.n++}`;if(!slots.has(k))slots.set(k,make());return [slots.get(k),k]};
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
@@ -17,7 +18,7 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>tru
   const react={useMemo,useCallback:(f,deps)=>useMemo(()=>f,deps),forwardRef:render=>props=>render(props,null),
     useState(initial){const [v,k]=hook(()=>typeof initial==="function"?initial():initial);return [v,x=>slots.set(k,typeof x==="function"?x(slots.get(k)):x)]},
     useRef:initial=>hook(()=>({current:initial}))[0],useId:()=>hook(()=>`id-${slots.size}`)[0],
-    useEffect(run,deps){const [s]=hook(()=>({}));if(!s.ran||!same(s.deps,deps)){s.ran=true;s.deps=deps;effects.push(()=>{s.clean?.();const c=run();s.clean=typeof c==="function"?c:null})}}};
+    useEffect(run,deps){const [s]=hook(()=>({}));if(!s.ran||!same(s.deps,deps)){const first=!s.ran;s.ran=true;s.deps=deps;effects.push(()=>{s.clean?.();if(strict&&first)run()?.();const c=run();s.clean=typeof c==="function"?c:null})}}};
   const location={pathname:"/page",search,hash,href:""},history={replaceState:(_state,_title,to)=>moved.push(to)};
   const kept={jobpilot_token:"session"},element=(type,props,key)=>({type,props,key});
   let timer=0;
@@ -51,13 +52,15 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>tru
     try{node.shown=node.type(node.props)}finally{stack.pop()}
     return text(node.shown,own);
   }
-  const Page=load(path.join(root,file)).default;
+  let Page=load(path.join(root,file)).default;
+  const leave=()=>slots.forEach(s=>s?.clean?.());
   const render=()=>{effects=[];tree=element(Page,{});return text(tree,"")};
-  return {sent,moved,kept,location,fire,timers,
+  return {sent,moved,kept,location,fire,timers,leave,
     show(seen){page.hidden=!seen;fire("visibilitychange")},
     // Lets that much time pass once: every timer due by then runs.
     async pass(ms){const due=[...timers].filter(([,t])=>t.after<=ms);for(const [id,t] of due){timers.delete(id);t.run()}await settle();return due.length},
-    leave:()=>slots.forEach(s=>s?.clean?.()),
+    // Follows a link to another page: the modules stay, the components do not.
+    follow(next){leave();slots.clear();Page=load(path.join(root,next)).default;return this.run()},
     async run(){for(let i=0;i<5;i++){render();for(const effect of effects)effect();await settle()}return render()},
     find(match){let hit;(function walk(n){if(hit||!n||typeof n!=="object")return;if(Array.isArray(n))return n.forEach(walk);
       if(match(n))return void(hit=n);walk(n.shown);walk(n.props?.children)})(tree);return hit}};
