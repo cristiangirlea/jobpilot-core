@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jobpilot/core/api/internal/models"
@@ -259,6 +261,40 @@ func expand(t *testing.T, re *syntax.Regexp, limit int) []string {
 	return nil
 }
 
+// sideBySide checks every item, spread over the processors: one after another,
+// the largest lists bring the package close to go test's time limit under the
+// race detector.
+func sideBySide[T any](t *testing.T, items []T, check func(t *testing.T, item T)) {
+	t.Helper()
+	parts := runtime.GOMAXPROCS(0)
+	t.Run("part", func(t *testing.T) {
+		for part := range parts {
+			t.Run(strconv.Itoa(part), func(t *testing.T) {
+				t.Parallel()
+				for i := part; i < len(items); i += parts {
+					check(t, items[i])
+				}
+			})
+		}
+	})
+}
+
+func TestSideBySideChecksEveryItemOnce(t *testing.T) {
+	parts := runtime.GOMAXPROCS(0)
+	for _, n := range []int{0, 1, parts - 1, parts, parts + 1, 10*parts + 3} {
+		items, visits := make([]int, n), make([]atomic.Int64, n)
+		for i := range items {
+			items[i] = i
+		}
+		sideBySide(t, items, func(_ *testing.T, i int) { visits[i].Add(1) })
+		for i := range visits {
+			if got := visits[i].Load(); got != 1 {
+				t.Errorf("item %d of %d checked %d times", i, n, got)
+			}
+		}
+	}
+}
+
 // testLiterals is every text written in this package's tests: the corpora,
 // and each question a test asks.
 func testLiterals(t *testing.T) []string {
@@ -337,18 +373,19 @@ func TestClassifyReadsNoQuestionAnotherWayThanTheWideRules(t *testing.T) {
 	if literals < 1500 || len(texts)-literals < 2500 {
 		t.Fatalf("%d texts from the tests and %d listed wordings: too few to say anything", literals, len(texts)-literals)
 	}
+	var variants []string
 	for i, text := range texts {
-		variants := []string{text}
+		variants = append(variants, text)
 		if i < literals || i%10 == 0 {
 			// Inside another question, before one and after one.
 			variants = append(variants, text+"?", "What is your notice period and "+text, text+" and where are you based?")
 		}
-		for _, asked := range variants {
-			if got, wide := Classify(asked), oracleClassify(asked); got != "" && got != wide {
-				t.Errorf("Classify(%q) = %q; the wide rules read it as %q", asked, got, wide)
-			}
-		}
 	}
+	sideBySide(t, variants, func(t *testing.T, asked string) {
+		if got, wide := Classify(asked), oracleClassify(asked); got != "" && got != wide {
+			t.Errorf("Classify(%q) = %q; the wide rules read it as %q", asked, got, wide)
+		}
+	})
 	// Wordings the wide table reads and Classify leaves unread on purpose.
 	for text, wide := range map[string]string{
 		"Citizenship status": KeyAuthorization, "What time zone are you in?": KeyRemotePreference,
@@ -518,11 +555,10 @@ func gateQuestions(t *testing.T) []string {
 // a Yes only where a place named is the candidate's city or country as the
 // stored location splits, or a region their country lies in.
 func TestLocationGateAnswersNothingThePlaceByPlaceReadingDoesNot(t *testing.T) {
-	questions := gateQuestions(t)
-	answered, checked := 0, 0
-	for _, location := range gateLocations {
-		for _, question := range questions {
-			checked++
+	var answered, checked atomic.Int64
+	sideBySide(t, gateQuestions(t), func(t *testing.T, question string) {
+		for _, location := range gateLocations {
+			checked.Add(1)
 			// The reading kept from before is the one this file copies.
 			if one, answered := anyPlace(question, location); true {
 				if was, wasOK := oracleLocationGate(question, location); one != was || answered != wasOK {
@@ -536,14 +572,14 @@ func TestLocationGateAnswersNothingThePlaceByPlaceReadingDoesNot(t *testing.T) {
 				}
 				continue
 			}
-			answered++
+			answered.Add(1)
 			if was, wasOK := oracleLocationGate(question, location); !wasOK || was != yes {
 				t.Errorf("LocationGate(%q, %q) = %v; read place by place it is %v, %v", question, location, yes, was, wasOK)
 			}
 		}
-	}
-	if checked < 100000 || answered < 5000 {
-		t.Fatalf("%d gates checked, %d answered: too few to say anything", checked, answered)
+	})
+	if checked.Load() < 100000 || answered.Load() < 5000 {
+		t.Fatalf("%d gates checked, %d answered: too few to say anything", checked.Load(), answered.Load())
 	}
 }
 

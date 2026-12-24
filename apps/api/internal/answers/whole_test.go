@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jobpilot/core/api/internal/llm"
@@ -469,14 +470,26 @@ func TestClassifyGivesTheFragmentKeyOrNone(t *testing.T) {
 	if len(literals) < 2000 {
 		t.Fatalf("only %d literals read; the test files were not found", len(literals))
 	}
-	kept, dropped := 0, 0
-	check := func(question string) {
+	questions := slices.Clone(literals)
+	for _, literal := range literals {
+		words := strings.Fields(literal)
+		if len(words) == 0 || len(words) > 8 {
+			continue
+		}
+		for i, added := range []string{"email", "remote", "Jahre"} {
+			for _, at := range []int{0, (len(words) + i) / 2, len(words)} {
+				questions = append(questions, strings.Join(append(append(slices.Clone(words[:at]), added), words[at:]...), " "))
+			}
+		}
+	}
+	var kept, dropped atomic.Int64
+	sideBySide(t, questions, func(t *testing.T, question string) {
 		loose, got := looseKey(question), Classify(question)
 		switch {
 		case got == loose:
-			kept++
+			kept.Add(1)
 		case got == "":
-			dropped++
+			dropped.Add(1)
 			_, form := wholeForms[loose]
 			if _, pattern := narrowed[loose]; !form && !pattern && !slices.Contains(aboutTheEmployer, question) {
 				t.Errorf("Classify(%q) dropped %q, which has no whole form and no pattern in narrowed", question, loose)
@@ -484,22 +497,10 @@ func TestClassifyGivesTheFragmentKeyOrNone(t *testing.T) {
 		default:
 			t.Errorf("Classify(%q) = %q, but the fragment rules give %q", question, got, loose)
 		}
-	}
-	for _, literal := range literals {
-		check(literal)
-		words := strings.Fields(literal)
-		if len(words) == 0 || len(words) > 8 {
-			continue
-		}
-		for i, added := range []string{"email", "remote", "Jahre"} {
-			for _, at := range []int{0, (len(words) + i) / 2, len(words)} {
-				check(strings.Join(append(append(slices.Clone(words[:at]), added), words[at:]...), " "))
-			}
-		}
-	}
-	t.Logf("%d literals: %d questions kept the fragment key, %d lost it", len(literals), kept, dropped)
-	if kept == 0 || dropped == 0 {
-		t.Fatalf("%d keys kept and %d dropped; both must happen for this to test anything", kept, dropped)
+	})
+	t.Logf("%d literals: %d questions kept the fragment key, %d lost it", len(literals), kept.Load(), dropped.Load())
+	if kept.Load() == 0 || dropped.Load() == 0 {
+		t.Fatalf("%d keys kept and %d dropped; both must happen for this to test anything", kept.Load(), dropped.Load())
 	}
 }
 

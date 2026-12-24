@@ -2,6 +2,7 @@ package answers
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jobpilot/core/api/internal/models"
@@ -788,26 +789,30 @@ func TestNothingMayStandBeforeInsideOrAfterATemplate(t *testing.T) {
 		}
 		return proven[strings.ReplaceAll(strings.ToLower(strings.TrimSuffix(text, "?")), "full-time", "full time")]
 	}
-	service := withoutProvider(&fakeBank{})
-	checked := 0
+	type escape struct{ part, text string }
+	var escapes []escape
 	for _, c := range provenQuestions {
 		for _, text := range templateEscapes(c.question) {
-			if within(text) {
-				continue
-			}
-			checked++
-			if namesNoPlace(text, nil) || namesNoPlace(text, yesNo) {
-				t.Errorf("%s: namesNoPlace(%q) = true", c.part, text)
-			}
-			for _, options := range [][]string{nil, yesNo} {
-				if r := resolveOne(t, service, asked(text, options), placeSubject()); r.Source == SourceProfile && isAuthorizationKey(r.QuestionKey) {
-					t.Errorf("%s: %q (options %q) is answered %q from the profile", c.part, text, options, r.Answer)
-				}
+			if !within(text) {
+				escapes = append(escapes, escape{c.part, text})
 			}
 		}
 	}
-	if checked < 7000 {
-		t.Fatalf("only %d changed questions were checked", checked)
+	var checked atomic.Int64
+	sideBySide(t, escapes, func(t *testing.T, e escape) {
+		checked.Add(1)
+		service := withoutProvider(&fakeBank{})
+		if namesNoPlace(e.text, nil) || namesNoPlace(e.text, yesNo) {
+			t.Errorf("%s: namesNoPlace(%q) = true", e.part, e.text)
+		}
+		for _, options := range [][]string{nil, yesNo} {
+			if r := resolveOne(t, service, asked(e.text, options), placeSubject()); r.Source == SourceProfile && isAuthorizationKey(r.QuestionKey) {
+				t.Errorf("%s: %q (options %q) is answered %q from the profile", e.part, e.text, options, r.Answer)
+			}
+		}
+	})
+	if checked.Load() < 7000 {
+		t.Fatalf("only %d changed questions were checked", checked.Load())
 	}
 }
 
