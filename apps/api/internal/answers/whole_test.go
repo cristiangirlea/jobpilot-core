@@ -478,7 +478,7 @@ func TestClassifyGivesTheFragmentKeyOrNone(t *testing.T) {
 		case got == "":
 			dropped++
 			_, form := wholeForms[loose]
-			if _, pattern := narrowed[loose]; !form && !pattern {
+			if _, pattern := narrowed[loose]; !form && !pattern && !slices.Contains(aboutTheEmployer, question) {
 				t.Errorf("Classify(%q) dropped %q, which has no whole form and no pattern in narrowed", question, loose)
 			}
 		default:

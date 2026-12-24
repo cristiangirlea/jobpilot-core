@@ -35,6 +35,7 @@ const similarityFloor = 0.34
 // Bank is the persistence the resolver needs. Implemented by the store.
 type Bank interface {
 	FindAnswer(ctx context.Context, userID, normalized, roleFamily, jobID string) (models.AnswerEntry, bool, error)
+	ApprovedAnswers(ctx context.Context, userID, normalized, roleFamily, jobID string) ([]models.AnswerEntry, error)
 	CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error)
 	SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error)
 	TouchAnswer(ctx context.Context, userID, id string) error
@@ -126,15 +127,28 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	approvedUnfit := false
 	if s.Bank != nil {
 		if entry, found, err := s.Bank.FindAnswer(ctx, userID, normalized, family, subject.Job.ID); err == nil && found && entry.Approved {
+			// An answer about the current employer is for its very question. One
+			// that only compares alike hides no answer saved for this text.
+			alike := (EmployerQuestion(entry.QuestionText) || EmployerQuestion(text)) && !SameQuestion(entry.QuestionText, text)
+			if alike {
+				entry, found = s.answerTo(ctx, userID, text, normalized, family, subject.Job.ID)
+			}
 			approvedUnfit = true
 			answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind)
-			if gated || !TakesSimilar(text) {
+			if gated || alike || !TakesSimilar(text) {
 				usable = usable && SameQuestion(entry.QuestionText, text) && SameAnswer(answer, entry.Answer)
 			}
-			if usable {
+			if key == KeyCurrentEmployer {
+				usable = usable && FitsEmployer(answer, entry.Answer, question.Options)
+			}
+			if usable && found {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Source = answer, SourceBank
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
+				return resolution, nil
+			}
+			if alike {
+				resolution.Source, resolution.NeedsReview = SourceUnanswered, true
 				return resolution, nil
 			}
 		}
@@ -144,7 +158,7 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// An answer about one country is no answer about another.
 	if s.Bank != nil && key != "" && TakesSimilar(text) && !skillScoped && !gated {
 		if entry, ok := s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature); ok {
-			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable {
+			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable && (key != KeyCurrentEmployer || FitsEmployer(answer, entry.Answer, question.Options)) {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Source = answer, SourceBankSimilar
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
@@ -157,6 +171,13 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// for a question that takes only the answer saved for its very text: a
 	// draft saved for it would stand under that text in the bank.
 	if gated || !TakesSimilar(text) {
+		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
+		return resolution, nil
+	}
+
+	// A provider could only pick or invent the employer the history does not
+	// settle.
+	if key == KeyCurrentEmployer {
 		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
 		return resolution, nil
 	}
@@ -277,6 +298,11 @@ func (s *Service) bestSimilar(ctx context.Context, userID, key, family, jobID st
 		}
 		return ranked[i].score > ranked[j].score
 	})
+	// An older answer about the current employer may still stand under a key.
+	// Its place goes to no other answer: that one was not the best before.
+	if EmployerQuestion(ranked[0].entry.QuestionText) {
+		return models.AnswerEntry{}, false
+	}
 	return ranked[0].entry, true
 }
 
@@ -627,16 +653,22 @@ func fitToQuestion(answer string, options []string, kind string) (string, bool) 
 func subjectAnswer(key string, subject Subject) (string, bool) {
 	switch key {
 	case KeyCurrentEmployer:
-		// The current role is the one the CV marks as ongoing.
+		// The one company of the roles marked current; none or two are the
+		// candidate's to settle.
+		current := ""
 		for _, experience := range subject.Profile.Experiences {
-			if experience.Current && strings.TrimSpace(experience.Company) != "" {
-				return strings.TrimSpace(experience.Company), true
+			if !experience.Current {
+				continue
+			}
+			name := strings.TrimSpace(experience.Company)
+			if name == "" || current != "" && !sameText(name, current) {
+				return "", false
+			}
+			if current == "" {
+				current = name
 			}
 		}
-		if len(subject.Profile.Experiences) > 0 {
-			return nonEmpty(subject.Profile.Experiences[0].Company)
-		}
-		return "", false
+		return nonEmpty(current)
 	case KeyLocatedIn:
 		if yes, ok := LocationGate(subject.Question, subject.Profile.Location); ok {
 			if yes {
@@ -674,11 +706,15 @@ func subjectAnswer(key string, subject Subject) (string, bool) {
 }
 
 // fitFact fits a profile fact onto a question's options. A located-in answer
-// takes only an option that says yes or no and nothing more.
+// takes only an option that says yes or no and nothing more, and the current
+// employer's name only an option with the same text.
 func fitFact(key, answer string, options []string, kind string) (string, bool) {
 	fitted, usable := fitToQuestion(answer, options, kind)
 	if key == KeyLocatedIn && len(options) > 0 {
 		usable = usable && plainDecision(fitted)
+	}
+	if key == KeyCurrentEmployer {
+		usable = usable && FitsEmployer(fitted, answer, options)
 	}
 	return fitted, usable
 }
@@ -750,6 +786,21 @@ func ProfileGives(label string, options []string, kind, answer string, subject S
 // saved for other words, or fitted to a longer option, is not the user's.
 func TakesSimilar(label string) bool {
 	return !locatedInStart.MatchString(strings.Join(strings.Fields(label), " ")) && Classify(strings.TrimSpace(label)) != KeyLocatedIn && !ReadInPart(label)
+}
+
+// answerTo is the approved answer of the narrowest scope saved for this very
+// question text, among those whose questions compare alike.
+func (s *Service) answerTo(ctx context.Context, userID, text, normalized, family, jobID string) (models.AnswerEntry, bool) {
+	entries, err := s.Bank.ApprovedAnswers(ctx, userID, normalized, family, jobID)
+	if err != nil {
+		return models.AnswerEntry{}, false
+	}
+	for _, entry := range entries {
+		if SameQuestion(entry.QuestionText, text) {
+			return entry, true
+		}
+	}
+	return models.AnswerEntry{}, false
 }
 
 // needsConfirming reports whether a profile answer to key holds something the

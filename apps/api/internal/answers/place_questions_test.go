@@ -369,6 +369,12 @@ func (l *lockedBank) FindAnswer(ctx context.Context, userID, normalized, roleFam
 	return l.bank.FindAnswer(ctx, userID, normalized, roleFamily, jobID)
 }
 
+func (l *lockedBank) ApprovedAnswers(ctx context.Context, userID, normalized, roleFamily, jobID string) ([]models.AnswerEntry, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.bank.ApprovedAnswers(ctx, userID, normalized, roleFamily, jobID)
+}
+
 func (l *lockedBank) CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

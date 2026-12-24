@@ -135,6 +135,15 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 	// Questions a rule reads only in part: the profile answers none of them.
 	hybridOptional, hybrid := own(t, "Do you work in a hybrid setup? (optional)", "Yes"), own(t, "Do you work in a hybrid setup?", "Yes")
 	hybridOptions := []string{"Yes, four days on site", "No, fully remote"}
+	const tenure = "How many years of experience do you have at your current company?"
+	nameSaved := own(t, "Name of your current employer", "Harbourline")
+	pairSaved := own(t, "Current company", "Smith, Jones")
+	pair := func(source, label string, options ...string) models.OutboxAnswer {
+		return models.OutboxAnswer{Field: "pair", Label: label, Type: "multiselect", Options: options, Required: true, Answer: "Smith, Jones", Source: source, EntryID: pairSaved.ID}
+	}
+	thereSaved, careerSaved := own(t, tenure, "3"), own(t, "Years of professional experience", "9")
+	careerExact := own(t, "How many years of experience do you have?", "9")
+	droppedSaved := own(t, "How many years of experience do you have <at your current employer>?", "4")
 	citizenship := models.OutboxAnswer{Field: "status", Label: "What is your citizenship status?", Type: "textarea",
 		Answer: "Template wording.", Source: "template", NeedsReview: true}
 	draft := models.OutboxAnswer{Field: "permit", Label: "Do you have the right to work in the UK?", Type: "textarea",
@@ -192,6 +201,60 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		{"an optional draft to a question about something else",
 			models.OutboxAnswer{Field: "draft", Label: "Why do you want this role?", Type: "text", Answer: "generated answer", Source: "ai", NeedsReview: true}, ""},
 		{"a profile fact to a legal name", given("Legal name", "profile", "Jane Example", ""), ""},
+
+		// A question about the current employer takes only its own answer.
+		{"the employer's name given to another question about them", given("Current employer notice period", "profile", "Harbourline", ""), "about your current employer is yours to answer"},
+		{"career years given to a question about the current employer", given(tenure, "profile", "9", ""), "yours to answer"},
+		{"a similar answer to a question about the current employer", given(tenure, "bank_similar", "9", careerSaved.ID), "yours to answer"},
+		{"an answer about the current employer reused for the career", given("How many years of professional experience do you have?", "bank_similar", "3", thereSaved.ID), "worded differently"},
+		{"career years to a question whose tags hide the current employer",
+			given("How many years of experience do you have at your<br>em<b>ploy</b>er?", "profile", "9", ""), "yours to answer"},
+		{"career years to a question whose tags hold a closing bracket",
+			given(`How many years of experience do you have at your<br>em<span title="&gt; details">ploy</span>er?`, "profile", "9", ""), "yours to answer"},
+		{"an answer about the current employer found by compared text", given("How many years of experience do you have?", "bank", "4", droppedSaved.ID), "worded differently"},
+		{"an optional draft to a question about the current employer",
+			models.OutboxAnswer{Field: "draft", Label: "Why do you want to leave your current company?", Type: "text", Answer: "generated answer", Source: "ai", NeedsReview: true}, "about your current employer is yours to answer"},
+		{"an optional backup draft to one, stored as reviewed",
+			models.OutboxAnswer{Field: "draft", Label: "Why do you want to leave your current company?", Type: "text", Answer: "generated answer", Source: "ai_backup"}, "yours to answer"},
+		{"optional template wording to one",
+			models.OutboxAnswer{Field: "draft", Label: "Why do you want to leave your current company?", Type: "text", Answer: "Template wording.", Source: "template", NeedsReview: true}, "yours to answer"},
+		{"an optional draft to one, approved for this very question",
+			models.OutboxAnswer{Field: "draft", Label: tenure, Type: "text", Answer: "3", Source: "ai", NeedsReview: true, EntryID: thereSaved.ID}, ""},
+		{"an optional draft to one, approved under another question",
+			models.OutboxAnswer{Field: "draft", Label: tenure, Type: "text", Answer: "9", Source: "ai", NeedsReview: true, EntryID: careerSaved.ID}, "worded differently"},
+		{"an optional draft approved for a question about the current employer, carried by another",
+			models.OutboxAnswer{Field: "draft", Label: "How many years of professional experience do you have?", Type: "text", Answer: "3", Source: "ai", NeedsReview: true, Required: true, EntryID: thereSaved.ID}, "worded differently"},
+		{"an optional draft approved for one, carried by another and never sent",
+			models.OutboxAnswer{Field: "draft", Label: "How many years of professional experience do you have?", Type: "text", Answer: "3", Source: "ai", NeedsReview: true, EntryID: thereSaved.ID}, ""},
+		{"an optional draft of the current employer's name",
+			models.OutboxAnswer{Field: "draft", Label: "Current employer", Type: "text", Answer: "generated answer", Source: "ai", NeedsReview: true}, "about your current employer is yours to answer"},
+		{"an optional backup draft of the name, stored as reviewed",
+			models.OutboxAnswer{Field: "draft", Label: "Who is your current employer?", Type: "text", Answer: "generated answer", Source: "ai_backup"}, "yours to answer"},
+		{"an optional draft of the name, approved for this very question",
+			models.OutboxAnswer{Field: "draft", Label: "Name of your current employer", Type: "text", Answer: "Harbourline", Source: "ai", NeedsReview: true, EntryID: nameSaved.ID}, ""},
+		{"the user's own answer about the current employer", given(tenure, "bank", "3", thereSaved.ID), ""},
+		{"a similar answer to the career question", given("How many years of professional experience do you have?", "bank_similar", "9", careerSaved.ID), ""},
+		{"the current employer's name", given("Current employer", "profile", "Harbourline", ""), ""},
+		{"the current employer's name on its option", given("Current employer", "profile", "Harbourline", "", "Contoso", "Harbourline"), ""},
+		{"the current employer's name on an option that only holds it", given("Current employer", "profile", "Harbourline Group", "", "Harbourline Group", "Contoso"), "no longer gives"},
+		{"an approved employer's name on an option that only holds it", given("Name of your current employer", "bank", "Harbourline Group", nameSaved.ID, "Harbourline Group", "Contoso"), "says less than the option"},
+		{"one approved for another wording on such an option", given("Current employer", "bank_similar", "Harbourline Group", nameSaved.ID, "Harbourline Group", "Contoso"), "says less than the option"},
+		{"an approved employer's name on its option", given("Name of your current employer", "bank", "Harbourline", nameSaved.ID, "Contoso", "Harbourline"), ""},
+		{"one employer's name as two options that spell it", pair("bank", "Current company", "Smith", "Jones", "Contoso"), "says less than the option"},
+		{"one approved for another wording as two options", pair("bank_similar", "Current employer", "Smith", "Jones", "Contoso"), "says less than the option"},
+		{"an employer's name with a comma on its option", pair("bank", "Current company", "Contoso", "Smith, Jones"), ""},
+		{"career years to a question that hides the current employer in brackets",
+			given("How many years of experience do you have <at your current\u200bemployer>?", "profile", "9", ""), "yours to answer"},
+		{"the career's saved answer to that question",
+			given("How many years of experience do you have <at your current\u200bemployer>?", "bank", "9", careerExact.ID), "worded differently"},
+		{"the cover letter in a text box about the current employer",
+			models.OutboxAnswer{Field: "why", Label: "Why are you leaving your current employer? No cover letter needed.", Type: "textarea", Answer: "(the composed cover letter is attached)", Source: "cover_letter"}, "yours to answer"},
+		{"the CV in a text box about the current employer",
+			models.OutboxAnswer{Field: "why", Label: "Notice period at your current employer, if not in your CV", Type: "text", Answer: "(the approved CV is attached)", Source: "cv"}, "yours to answer"},
+		{"the cover letter in a text box for one",
+			models.OutboxAnswer{Field: "letter", Label: "Cover letter", Type: "textarea", Answer: "(the composed cover letter is attached)", Source: "cover_letter"}, ""},
+		{"the CV as an upload that names the current employer",
+			models.OutboxAnswer{Field: "letter", Label: "CV that shows your current employer", Type: "file", Answer: "(the approved CV is attached)", Source: "cv"}, ""},
 
 		// A yes or no the profile does not give today.
 		{"an old title answer to an authorization question",
@@ -438,6 +501,45 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 					t.Fatal(err)
 				}
 			})
+		}
+	})
+
+	// The employer's name stands while one company is current, and no longer.
+	t.Run("the current employer after a second current role", func(t *testing.T) {
+		answer := given("Current employer", "profile", "Harbourline", "")
+		entry := composed(t, answer)
+		if _, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version); err != nil {
+			t.Fatalf("with one current role: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 minute' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		posting, other := claim(t), composed(t, answer)
+		if posting.Entry.ID != entry.ID || posting.Refused != "" {
+			t.Fatalf("with one current role: want it taken for sending, got %+v", posting)
+		}
+		second, err := st.AddExperience(ctx, jane.ID, models.WorkExperience{Company: "Northgate Labs", Title: "Advisor", StartDate: "Jan 2025", Current: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := pool.Exec(ctx, `DELETE FROM work_experiences WHERE id=$1`, second.ID); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		var refusal OutboxRefusal
+		if _, err := st.ApproveOutboxEntry(ctx, jane.ID, other.ID, other.Version); !errors.As(err, &refusal) || !strings.Contains(string(refusal), "no longer gives") {
+			t.Errorf("approving with two current roles: got %v, want a refusal", err)
+		}
+		err = st.RecordSubmitAttempt(ctx, posting, nil)
+		if stored, readErr := st.OutboxEntry(ctx, jane.ID, entry.ID); readErr != nil || !errors.Is(err, ErrSendStopped) || stored.Status != models.OutboxNeedsReview {
+			t.Errorf("posting with two current roles: got %v, status %q, %v", err, stored.Status, readErr)
+		}
+		approved := approvedBefore(t, answer)
+		got := claim(t)
+		defer finish(t, got)
+		if got.Entry.ID != approved.ID || !strings.Contains(got.Refused, "no longer gives") || got.Entry.Status != models.OutboxFailed {
+			t.Errorf("taking it with two current roles: got status %q, refused %q", got.Entry.Status, got.Refused)
 		}
 	})
 
@@ -777,5 +879,79 @@ func TestOwnAnswersThroughTheBankAgainstPostgres(t *testing.T) {
 		unanswered(t, joan, citizen, yesNo, job)
 		refused(t, joan, posting(joan), carried(first, yesNo, "Yes", saved.ID), "deleted or is no longer approved")
 		refused(t, joan, posting(joan), carried(citizen, yesNo, "No", own.ID), "deleted or is no longer approved")
+	})
+
+	// Answers about the current employer that an older version saved under the
+	// key of a fact, in each scope: none is reused for the fact's own question,
+	// and each still answers its own.
+	t.Run("answers about the current employer saved under an old key", func(t *testing.T) {
+		const career, tenure = "How many years of professional experience do you have?", "How many years of experience do you have at your current company?"
+		for _, scope := range []string{models.AnswerScopeJob, models.AnswerScopeRoleFamily, models.AnswerScopeGlobal} {
+			owner := signUp("tenure-" + scope)
+			job := posting(jane)
+			subject := answers.Subject{Profile: janeProfile(), Job: job}
+			subject.Profile.YearsExperience = 0
+			old, err := st.SaveAnswer(ctx, owner.id, models.AnswerEntry{
+				QuestionKey: answers.KeyYearsExperience, QuestionText: tenure, QuestionNormalized: answers.Normalize(tenure),
+				Answer: "3", RoleFamily: answers.RoleFamily(job.Title), Scope: scope, JobID: job.ID, Source: "human", Approved: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := service.Resolve(ctx, owner.id, answers.Question{Text: career}, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Answer != "" || got.Source != answers.SourceUnanswered {
+				t.Errorf("%s: the career question got %+v", scope, got)
+			}
+			got, err = service.Resolve(ctx, owner.id, answers.Question{Text: tenure}, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Answer != "3" || got.EntryID != old.ID || !got.Approved {
+				t.Errorf("%s: its own question got %+v", scope, got)
+			}
+		}
+	})
+
+	// Two questions that compare alike keep an answer each, in scopes of their
+	// own. The one saved for the text asked is used, whichever is narrower.
+	t.Run("a narrower answer to a question that only compares alike", func(t *testing.T) {
+		const asked, alike = "Why are you leaving your current employer?", "Why are you leaving your current employer? (optional)"
+		if answers.Normalize(asked) != answers.Normalize(alike) {
+			t.Fatal("the two questions must compare alike")
+		}
+		const job, family, global = models.AnswerScopeJob, models.AnswerScopeRoleFamily, models.AnswerScopeGlobal
+		approve(joan, asked, "Joan's reason", global, posting(joan))
+		for n, c := range []struct{ narrow, wide string }{{job, family}, {job, global}, {family, global}} {
+			owner := signUp(fmt.Sprintf("alike-%d", n))
+			at := posting(owner)
+			approve(owner, alike, "Relocation", c.narrow, at)
+			if got := resolve(owner, asked, nil, at); got.Answer != "" || got.Source != answers.SourceUnanswered {
+				t.Errorf("%s alone: got %+v", c.narrow, got)
+			}
+			right := approve(owner, asked, "Career growth", c.wide, at)
+			if got := resolve(owner, asked, nil, at); got.Answer != "Career growth" || got.EntryID != right.ID || !got.Approved {
+				t.Errorf("%s hides %s: got %+v", c.narrow, c.wide, got)
+			}
+			if got := resolve(owner, alike, nil, at); got.Answer != "Relocation" {
+				t.Errorf("%s: its own question got %+v", c.narrow, got)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE answer_bank SET approved=false WHERE id=$1`, right.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := resolve(owner, asked, nil, at); got.Answer != "" {
+				t.Errorf("a draft was used: %+v", got)
+			}
+		}
+		// An answer kept for one job is none for the next.
+		owner := signUp("alike-jobs")
+		first, second := posting(owner), posting(owner)
+		approve(owner, asked, "Career growth", job, first)
+		approve(owner, alike, "Relocation", global, first)
+		if got := resolve(owner, asked, nil, second); got.Answer != "" {
+			t.Errorf("another job's answer was used: %+v", got)
+		}
 	})
 }

@@ -95,7 +95,12 @@ func MatchOption(value string, options []string) (string, bool) {
 		return "", false
 	}
 
-	// 1. Exact, ignoring case, spacing and punctuation.
+	// 1. Exact, then ignoring punctuation: "3" is no "<3" where "3" is offered.
+	for _, option := range options {
+		if sameText(option, value) {
+			return option, true
+		}
+	}
 	for _, option := range options {
 		if normalizeOption(option) == needle {
 			return option, true

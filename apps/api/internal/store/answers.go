@@ -34,6 +34,10 @@ func scanAnswer(row pgx.Row, more ...any) (models.AnswerEntry, error) {
 	return entry, err
 }
 
+// narrowestFirst orders answers by scope, $3 being the role family asked for.
+const narrowestFirst = `CASE WHEN scope='job' THEN 0 WHEN scope='role_family' AND role_family=$3 THEN 1 WHEN scope='role_family' THEN 2 ELSE 3 END,
+			usage_count DESC`
+
 // FindAnswer looks up a previously stored answer to this exact question for
 // one job: an approved one before a draft, and among those the narrowest
 // scope: an answer for this job only, then one for its role family, then a
@@ -45,9 +49,7 @@ func (s *Store) FindAnswer(ctx context.Context, userID, normalized, roleFamily, 
 			(scope='job' AND job_id::text=$4) OR
 			(scope='role_family' AND role_family IN ($3,'general','')) OR
 			scope='global')
-		ORDER BY approved DESC,
-			CASE WHEN scope='job' THEN 0 WHEN scope='role_family' AND role_family=$3 THEN 1 WHEN scope='role_family' THEN 2 ELSE 3 END,
-			usage_count DESC LIMIT 1`, userID, normalized, roleFamily, jobID))
+		ORDER BY approved DESC, `+narrowestFirst+` LIMIT 1`, userID, normalized, roleFamily, jobID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.AnswerEntry{}, false, nil
 	}
@@ -55,6 +57,21 @@ func (s *Store) FindAnswer(ctx context.Context, userID, normalized, roleFamily, 
 		return models.AnswerEntry{}, false, err
 	}
 	return entry, true, nil
+}
+
+// ApprovedAnswers lists every approved answer FindAnswer chooses from, in the
+// same order, so the resolver can pick the one saved for a question's text.
+func (s *Store) ApprovedAnswers(ctx context.Context, userID, normalized, roleFamily, jobID string) ([]models.AnswerEntry, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+answerColumns+` FROM answer_bank
+		WHERE user_id=$1 AND question_normalized=$2 AND approved AND (
+			(scope='job' AND job_id::text=$4) OR
+			(scope='role_family' AND role_family IN ($3,'general','')) OR
+			scope='global')
+		ORDER BY `+narrowestFirst, userID, normalized, roleFamily, jobID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (models.AnswerEntry, error) { return scanAnswer(row) })
 }
 
 // CandidateAnswers returns approved answers to the same canonical question,

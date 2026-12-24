@@ -162,6 +162,16 @@ func (f *fakeBank) FindAnswer(_ context.Context, _, normalized, roleFamily, _ st
 	return models.AnswerEntry{}, false, nil
 }
 
+func (f *fakeBank) ApprovedAnswers(_ context.Context, _, normalized, roleFamily, _ string) ([]models.AnswerEntry, error) {
+	var out []models.AnswerEntry
+	for _, entry := range f.entries {
+		if entry.Approved && entry.QuestionNormalized == normalized && (entry.RoleFamily == roleFamily || entry.RoleFamily == "") {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeBank) CandidateAnswers(_ context.Context, _, questionKey, _, _ string, _ int) ([]models.AnswerEntry, error) {
 	var out []models.AnswerEntry
 	for _, entry := range f.entries {
@@ -841,8 +851,8 @@ func TestCurrentCompanyLabelsThatAskSomethingElse(t *testing.T) {
 		t.Errorf("notice period: want %q answered %q, got %+v", KeyNotice, "30 days", resolution)
 	}
 
-	// The tenure question is no stored fact: it goes on to the provider and
-	// is never answered with the company's name.
+	// The tenure question is no stored fact and the candidate's own to
+	// answer: neither the company's name nor a provider answers it.
 	provider := &countingProvider{}
 	service = &Service{Bank: &fakeBank{}, LLM: llm.New(provider, nil, 0, 0)}
 	for _, question := range []string{"Current company - how long have you been there?", "Current company — how long have you been there?"} {
@@ -854,8 +864,8 @@ func TestCurrentCompanyLabelsThatAskSomethingElse(t *testing.T) {
 			t.Errorf("%q: answered as the company name: %+v", question, resolution)
 		}
 	}
-	if provider.calls != 2 {
-		t.Errorf("provider calls = %d, want 2", provider.calls)
+	if provider.calls != 0 {
+		t.Errorf("provider calls = %d, want 0", provider.calls)
 	}
 }
 
