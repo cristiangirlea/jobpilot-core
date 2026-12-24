@@ -1,4 +1,6 @@
-export const API=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8080/api";
+// The connector's default too: jobpilot-mcp asks here when it is given no address.
+export const LOCAL_SERVER="http://localhost:8080";
+export const API=process.env.NEXT_PUBLIC_API_URL||`${LOCAL_SERVER}/api`;
 export function token(){return typeof window!=="undefined"?localStorage.getItem("jobpilot_token"):null}
 const unreadable={error:"Unexpected server response"};
 // readAnswer is an answer's JSON, or null for one without content. An answer

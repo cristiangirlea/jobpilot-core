@@ -15,6 +15,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The connector's default address is the one its command in Settings leaves out.
+func TestEnvFallsBackWhenUnsetOrEmpty(t *testing.T) {
+	const name, fallback = "JOBPILOT_API_URL", "http://localhost:8080"
+	t.Setenv(name, "https://jobs.example.test")
+	if got := env(name, fallback); got != "https://jobs.example.test" {
+		t.Errorf("set, it is %q", got)
+	}
+	t.Setenv(name, "")
+	if got := env(name, fallback); got != fallback {
+		t.Errorf("empty, it is %q", got)
+	}
+	os.Unsetenv(name)
+	if got := env(name, fallback); got != fallback {
+		t.Errorf("unset, it is %q", got)
+	}
+}
+
 func TestSecret(t *testing.T) {
 	const name = "TEST_SECRET"
 	const content = "secret-content-never-log"
