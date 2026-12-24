@@ -80,6 +80,9 @@ type Resolution struct {
 	EntryID      string   `json:"entry_id,omitempty"`
 	Reused       bool     `json:"reused"`
 	Technologies []string `json:"technologies,omitempty"`
+	// Selections are the options a multi-select answer chooses, as the form
+	// writes them; Answer is their text joined, for reading only.
+	Selections []string `json:"selections,omitempty"`
 }
 
 // Resolve answers one question. The order is deliberate and is the whole cost
@@ -103,6 +106,13 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// only their approved answer to this exact question is reused.
 	gated := OwnAnswerOnly(text, question.Options)
 
+	// Which options an answer selects cannot be said when none are known, but
+	// a name is one of them.
+	if question.Kind == multiSelect && len(question.Options) == 0 && key != KeyCurrentEmployer {
+		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
+		return resolution, nil
+	}
+
 	// 1. Stored profile facts. These are verifiable, so they need no review.
 	//
 	// A question with a fixed option list must be answered with one of its own
@@ -110,9 +120,9 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// select with two hundred entries and every yes/no question resolve here,
 	// at no cost. A fact that does not match cleanly falls through rather than
 	// submitting free text into a select.
-	fact, confirm, skillScoped, found := profileFact(key, question, subject)
+	fact, selected, confirm, skillScoped, found := profileFact(key, question, subject)
 	if found && !gated {
-		resolution.Answer, resolution.Source = fact, SourceProfile
+		resolution.Answer, resolution.Selections, resolution.Source = fact, selected, SourceProfile
 		resolution.Approved, resolution.NeedsReview = !confirm, confirm
 		return resolution, nil
 	}
@@ -134,7 +144,7 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 				entry, found = s.answerTo(ctx, userID, text, normalized, family, subject.Job.ID)
 			}
 			approvedUnfit = true
-			answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind)
+			answer, selected, usable := fitAnswer(key, entry.Answer, question.Options, question.Kind)
 			if gated || alike || !TakesSimilar(text) {
 				usable = usable && SameQuestion(entry.QuestionText, text) && SameAnswer(answer, entry.Answer)
 			}
@@ -143,7 +153,7 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 			}
 			if usable && found {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
-				resolution.Answer, resolution.Source = answer, SourceBank
+				resolution.Answer, resolution.Selections, resolution.Source = answer, selected, SourceBank
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
 				return resolution, nil
 			}
@@ -154,13 +164,21 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 		}
 	}
 
+	// What the user stored or approved is no less their answer for not fitting
+	// a list of options, so nothing else selects from it in its place. Nor does
+	// anything stand in for one skill's years, recorded or not.
+	if question.Kind == multiSelect && (approvedUnfit || skillScoped || hasFact(key, subject)) {
+		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
+		return resolution, nil
+	}
+
 	// 3. The same kind of question, answered for a sufficiently similar stack.
 	// An answer about one country is no answer about another.
 	if s.Bank != nil && key != "" && TakesSimilar(text) && !skillScoped && !gated {
 		if entry, ok := s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature); ok {
-			if answer, usable := fitToQuestion(entry.Answer, question.Options, question.Kind); usable && (key != KeyCurrentEmployer || FitsEmployer(answer, entry.Answer, question.Options)) {
+			if answer, selected, usable := fitAnswer(key, entry.Answer, question.Options, question.Kind); usable && (key != KeyCurrentEmployer || FitsEmployer(answer, entry.Answer, question.Options)) {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
-				resolution.Answer, resolution.Source = answer, SourceBankSimilar
+				resolution.Answer, resolution.Selections, resolution.Source = answer, selected, SourceBankSimilar
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
 				return resolution, nil
 			}
@@ -189,8 +207,8 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// candidate, because a provider could only invent one.
 	if nameKeys[key] {
 		if answer, ok := splitName(key, subject.Profile.Name); ok {
-			if fitted, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
-				resolution.Answer, resolution.Source, resolution.NeedsReview = fitted, SourceProfile, true
+			if fitted, selected, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
+				resolution.Answer, resolution.Selections, resolution.Source, resolution.NeedsReview = fitted, selected, SourceProfile, true
 				return resolution, nil
 			}
 		}
@@ -201,9 +219,9 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// 4. Generate. Stored unapproved so it cannot be reused until reviewed.
 	if s.LLM.Enabled() {
 		answer, source, err := s.generate(ctx, question, subject, key)
-		if fitted, usable := fitToQuestion(answer, question.Options, question.Kind); err == nil && answer != "" && usable {
+		if fitted, selected, usable := fitToQuestion(answer, question.Options, question.Kind); err == nil && answer != "" && usable {
 			answer = fitted
-			resolution.Answer, resolution.Source, resolution.NeedsReview = answer, source, true
+			resolution.Answer, resolution.Selections, resolution.Source, resolution.NeedsReview = answer, selected, source, true
 			if s.Bank != nil {
 				entry := models.AnswerEntry{
 					QuestionKey: key, QuestionText: text, QuestionNormalized: normalized,
@@ -225,8 +243,8 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// Fitted like every other source: template prose must never land in a
 	// select, and one that cannot be matched to an option stays unanswered.
 	if answer, ok := templateAnswer(key, subject.Documents); ok {
-		if fitted, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
-			resolution.Answer, resolution.Source, resolution.NeedsReview = fitted, SourceTemplate, true
+		if fitted, selected, usable := fitToQuestion(answer, question.Options, question.Kind); usable {
+			resolution.Answer, resolution.Selections, resolution.Source, resolution.NeedsReview = fitted, selected, SourceTemplate, true
 			return resolution, nil
 		}
 	}
@@ -350,7 +368,7 @@ Answer in at most %d characters.`,
 	)
 	if len(question.Options) > 0 {
 		instruction := "Choose exactly one of the options inside the fence below and reply with it verbatim:"
-		if question.Kind == "multiselect" {
+		if question.Kind == multiSelect {
 			instruction = "Choose one or more of the options inside the fence below and reply with the chosen options verbatim, separated by commas:"
 		}
 		prompt += "\n\n" + instruction + "\n" + llm.Fence("- "+strings.Join(question.Options, "\n- "))
@@ -597,13 +615,15 @@ func listOrNone(items []string) string {
 // maps cleanly onto one of its choices, so a stale or free-text answer is sent
 // to review instead of into a dropdown it does not belong in.
 func fitToOptions(answer string, options []string) (string, bool) {
-	return fitToQuestion(answer, options, "")
+	fitted, _, ok := fitToQuestion(answer, options, "")
+	return fitted, ok
 }
 
-// Fit is answer as a question with these options and kind takes it, as the
-// resolver fits a reused answer, and false when it cannot take it.
-func Fit(answer string, options []string, kind string) (string, bool) {
-	return fitToQuestion(answer, options, kind)
+// Fit is answer as the question label, with these options and kind, takes it,
+// as the resolver fits a reused answer, with the options a multi-select answer
+// selects, and false when it cannot take it.
+func Fit(label, answer string, options []string, kind string) (string, []string, bool) {
+	return fitAnswer(Classify(strings.TrimSpace(label)), answer, options, kind)
 }
 
 // Reaches says whether the resolver could still reuse entry for job as source
@@ -629,22 +649,52 @@ func Reaches(entry models.AnswerEntry, source string, job models.Job) bool {
 }
 
 // fitToQuestion constrains an answer to a question's own options. A
-// "select all that apply" question accepts several, so a list of languages can
-// resolve there while a single-choice question still takes exactly one.
-func fitToQuestion(answer string, options []string, kind string) (string, bool) {
+// "select all that apply" question accepts several, by their exact text;
+// selected lists them.
+func fitToQuestion(answer string, options []string, kind string) (fitted string, selected []string, ok bool) {
 	if strings.TrimSpace(answer) == "" {
-		return "", false
+		return "", nil, false
+	}
+	if kind == multiSelect {
+		selected, ok = selectionsIn(answer, options)
+		return strings.Join(selected, separator), selected, ok
 	}
 	if len(options) == 0 {
-		return answer, true
+		return answer, nil, true
 	}
-	if kind == "multiselect" {
-		if matched, ok := MatchAll(answer, options); ok {
-			return strings.Join(matched, ", "), true
-		}
-		return "", false
+	fitted, ok = MatchOption(answer, options)
+	return fitted, nil, ok
+}
+
+// fitAnswer is fitToQuestion, but the current employer's name is one selection
+// of a multi-select, whatever commas it holds, and also where the options are
+// not known: the sender takes only an option with that very text.
+func fitAnswer(key, answer string, options []string, kind string) (string, []string, bool) {
+	if key != KeyCurrentEmployer || kind != multiSelect || strings.TrimSpace(answer) == "" {
+		return fitToQuestion(answer, options, kind)
 	}
-	return MatchOption(answer, options)
+	if len(options) == 0 {
+		return answer, []string{answer}, true
+	}
+	selected, ok := selectEach([]string{answer}, options)
+	return strings.Join(selected, separator), selected, ok
+}
+
+// fitProfile fits a stored fact. On a multi-select each item of a stored list
+// is one selection and any other fact is one, whatever commas they hold.
+func fitProfile(key, fact string, question Question, p models.Profile) (string, []string, bool) {
+	if question.Kind != multiSelect || key == KeyCurrentEmployer {
+		return fitAnswer(key, fact, question.Options, question.Kind)
+	}
+	parts := []string{fact}
+	switch key {
+	case KeySpokenLanguages:
+		parts = p.Languages
+	case KeyRemotePreference:
+		parts = p.WorkPreference
+	}
+	selected, ok := selectEach(parts, question.Options)
+	return strings.Join(selected, separator), selected, ok
 }
 
 // subjectAnswer covers deterministic answers that need the job as well as the
@@ -708,15 +758,15 @@ func subjectAnswer(key string, subject Subject) (string, bool) {
 // fitFact fits a profile fact onto a question's options. A located-in answer
 // takes only an option that says yes or no and nothing more, and the current
 // employer's name only an option with the same text.
-func fitFact(key, answer string, options []string, kind string) (string, bool) {
-	fitted, usable := fitToQuestion(answer, options, kind)
-	if key == KeyLocatedIn && len(options) > 0 {
+func fitFact(key, answer string, question Question, p models.Profile) (string, []string, bool) {
+	fitted, selected, usable := fitProfile(key, answer, question, p)
+	if key == KeyLocatedIn && len(question.Options) > 0 {
 		usable = usable && plainDecision(fitted)
 	}
 	if key == KeyCurrentEmployer {
-		usable = usable && FitsEmployer(fitted, answer, options)
+		usable = usable && FitsEmployer(fitted, answer, question.Options)
 	}
-	return fitted, usable
+	return fitted, selected, usable
 }
 
 // profileFact is the resolver's profile step: what the stored profile answers
@@ -728,17 +778,17 @@ func fitFact(key, answer string, options []string, kind string) (string, bool) {
 // whole career. It is answered from the skill's recorded years or not at
 // all: the total, or a banked answer about another skill, would be a
 // false claim.
-func profileFact(key string, question Question, subject Subject) (answer string, confirm, skillScoped, ok bool) {
+func profileFact(key string, question Question, subject Subject) (answer string, selected []string, confirm, skillScoped, ok bool) {
 	if fact, found := subjectAnswer(key, subject); found {
-		if fitted, usable := fitFact(key, fact, question.Options, question.Kind); usable {
-			return fitted, false, false, true
+		if fitted, selected, usable := fitFact(key, fact, question, subject.Profile); usable {
+			return fitted, selected, false, false, true
 		}
 	}
 	if key == KeyYearsExperience {
 		if fact, scoped := skillYears(subject.Question, subject.Profile); scoped {
 			skillScoped = true
-			if fitted, usable := fitToQuestion(fact, question.Options, question.Kind); usable {
-				return fitted, false, true, true
+			if fitted, selected, usable := fitProfile(key, fact, question, subject.Profile); usable {
+				return fitted, selected, false, true, true
 			}
 		}
 	}
@@ -746,33 +796,44 @@ func profileFact(key string, question Question, subject Subject) (answer string,
 		// A stored fact is approved as it stands, unless something in it is
 		// the candidate's to confirm; then it is offered for review.
 		confirm = needsConfirming(key, subject.Profile)
-		if len(question.Options) == 0 {
-			return fact, confirm, false, true
+		if len(question.Options) == 0 && question.Kind != multiSelect {
+			return fact, nil, confirm, false, true
 		}
-		if option, matched := fitToQuestion(fact, question.Options, question.Kind); matched {
-			return option, confirm, false, true
+		if option, selected, matched := fitProfile(key, fact, question, subject.Profile); matched {
+			return option, selected, confirm, false, true
 		}
 	}
-	return "", false, skillScoped, false
+	return "", nil, false, skillScoped, false
+}
+
+// hasFact reports whether the profile holds a fact for key, fitting or not.
+func hasFact(key string, subject Subject) bool {
+	_, own := subjectAnswer(key, subject)
+	_, stored := profileAnswer(key, subject.Profile)
+	return own || stored
 }
 
 // ProfileGives reports whether the resolver would give answer to this
 // question from the profile today: the question is not the user's alone, and
 // what the profile in subject answers to it, as a fact or as a name split out
 // of the full name, fitted onto the options, is answer. An answer filled in
-// from the profile before the rules or the profile changed is not.
-func ProfileGives(label string, options []string, kind, answer string, subject Subject) bool {
+// from the profile before the rules or the profile changed is not. selections
+// are the options answer selects on a multi-select.
+func ProfileGives(label string, options []string, kind, answer string, subject Subject, selections ...string) bool {
 	text := strings.TrimSpace(label)
 	if text == "" || OwnAnswerOnly(text, options) {
 		return false
 	}
 	subject.Question = text
 	key := Classify(text)
-	today, _, _, ok := profileFact(key, Question{Text: text, Kind: kind, Options: options}, subject)
+	today, selected, _, _, ok := profileFact(key, Question{Text: text, Kind: kind, Options: options}, subject)
 	if !ok && nameKeys[key] {
 		if split, found := splitName(key, subject.Profile.Name); found {
-			today, ok = fitToQuestion(split, options, kind)
+			today, selected, ok = fitToQuestion(split, options, kind)
 		}
+	}
+	if kind == multiSelect && key != KeyCurrentEmployer {
+		return ok && SameSelections(selected, selections)
 	}
 	return ok && sameText(today, answer)
 }

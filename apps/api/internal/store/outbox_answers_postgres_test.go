@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"jobpilot/core/api/internal/answers"
 	database "jobpilot/core/api/internal/db"
 	"jobpilot/core/api/internal/models"
 )
@@ -492,11 +491,7 @@ func TestAnswerChangesReachApprovedEntriesAgainstPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		options := []string{"Go", "Python", "Rust"}
-		carried, ok := answers.Fit("go, python", options, "multiselect")
-		if !ok {
-			t.Fatal("the options must fit")
-		}
-		entry := approved(t, "reused-multiselect", models.OutboxAnswer{Field: "languages", Label: "Languages?", Type: "multiselect", Options: options, Answer: carried, Source: "bank", EntryID: answer.ID})
+		entry := approved(t, "reused-multiselect", models.OutboxAnswer{Field: "languages", Label: "Languages?", Type: "multiselect", Options: options, Answer: "Go, Python", Selections: []string{"Go", "Python"}, Source: "bank", EntryID: answer.ID})
 		if _, err := st.UpdateAnswer(ctx, ana.ID, answer.ID, "Python, Go", true, "", ""); err != nil {
 			t.Fatal(err)
 		}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/llm"
 	"jobpilot/core/api/internal/models"
 )
@@ -30,5 +31,16 @@ func TestComposedCoverLetterBackupNotice(t *testing.T) {
 		if entry.CoverLetter != tc.letter || entry.CoverLetterSource != tc.source || !slices.Equal(entry.Notices, tc.notices) {
 			t.Errorf("got %q from %q with notices %q", entry.CoverLetter, entry.CoverLetterSource, entry.Notices)
 		}
+	}
+}
+
+// The sender chooses from the list, so the composer hands it on beside the text.
+func TestAComposedMultiSelectAnswerListsItsSelections(t *testing.T) {
+	s := &Server{LLM: llm.New(nil, nil, 0, 0)}
+	form := ats.Form{Fields: []ats.Field{{Name: "languages", Label: "Which languages do you speak?", Type: ats.TypeMultiSelect,
+		Role: ats.RoleQuestion, Options: []string{"English", "English, fluent", "Portuguese"}}}}
+	got, pending := s.answerForm(t.Context(), "u1", form, models.Profile{Languages: []string{"English, fluent", "Portuguese"}}, models.JobWithMatch{})
+	if len(got) != 1 || pending != 0 || got[0].Answer != "English, fluent, Portuguese" || !slices.Equal(got[0].Selections, []string{"English, fluent", "Portuguese"}) {
+		t.Errorf("got %+v, %d pending", got, pending)
 	}
 }

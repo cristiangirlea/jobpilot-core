@@ -2,6 +2,7 @@ package answers
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"jobpilot/core/api/internal/llm"
@@ -121,6 +122,7 @@ func TestAnEmployerNameIsNeverTwoOptions(t *testing.T) {
 		{[]string{"Smith", "Jones", "Contoso"}, ""},
 		{[]string{"Jones", "Smith"}, ""},
 		{[]string{"Smith, Jones", "Contoso"}, name},
+		{[]string{"Smith", "Smith, Jones", "Jones"}, name},
 		{nil, name},
 	} {
 		for _, saved := range []string{"", "Current employer", "Current company"} {
@@ -142,6 +144,9 @@ func TestAnEmployerNameIsNeverTwoOptions(t *testing.T) {
 			}
 			if got.Answer != c.want || got.NeedsReview != (c.want == "") {
 				t.Errorf("saved for %q, %q: got %+v, want %q", saved, c.options, got, c.want)
+			}
+			if one := c.want != ""; one != slices.Equal(got.Selections, []string{name}) || !one && got.Selections != nil {
+				t.Errorf("saved for %q, %q: got the selections %q", saved, c.options, got.Selections)
 			}
 		}
 	}

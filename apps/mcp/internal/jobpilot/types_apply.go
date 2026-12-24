@@ -38,6 +38,7 @@ type Resolution struct {
 	EntryID      string   `json:"entry_id,omitempty"`
 	Reused       bool     `json:"reused"`
 	Technologies []string `json:"technologies,omitempty"`
+	Selections   []string `json:"selections,omitempty"`
 }
 
 type ResolvedAnswers struct {
@@ -94,6 +95,7 @@ type OutboxAnswer struct {
 	NeedsReview bool     `json:"needs_review"`
 	EntryID     string   `json:"entry_id,omitempty"`
 	Options     []string `json:"options,omitempty"`
+	Selections  []string `json:"selections,omitempty"`
 }
 
 // OutboxSummary leads with the fields that decide what the user must do next.

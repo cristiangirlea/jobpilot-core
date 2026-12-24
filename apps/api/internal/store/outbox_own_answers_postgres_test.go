@@ -138,6 +138,7 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 	const tenure = "How many years of experience do you have at your current company?"
 	nameSaved := own(t, "Name of your current employer", "Harbourline")
 	pairSaved := own(t, "Current company", "Smith, Jones")
+	irisSaved, placesSaved := own(t, "Current company", "Iris"), own(t, "Are you authorized to work in which countries?", "Canada, Portugal")
 	pair := func(source, label string, options ...string) models.OutboxAnswer {
 		return models.OutboxAnswer{Field: "pair", Label: label, Type: "multiselect", Options: options, Required: true, Answer: "Smith, Jones", Source: source, EntryID: pairSaved.ID}
 	}
@@ -151,6 +152,20 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 
 	// Each case is one answer as an older version stored it, and the refusal
 	// it now gets; "" for an answer that still stands.
+	const speak, tools = "Which languages do you speak?", "Which tools have you used?"
+	tongues, toolOptions := []string{"English", "Portuguese", "English, Portuguese", "German"}, []string{"Go", "Python", "Rust"}
+	toolsSaved := own(t, tools, "go, python")
+	several := func(label, source, entryID string, options []string, selected ...string) models.OutboxAnswer {
+		answer := given(label, source, strings.Join(selected, ", "), entryID, options...)
+		answer.Type, answer.Selections = "multiselect", selected
+		return answer
+	}
+	// unlistedAnswer is the answer as an entry prepared before contract 43 holds it.
+	unlistedAnswer := func(answer models.OutboxAnswer) models.OutboxAnswer {
+		answer.Selections = nil
+		return answer
+	}
+
 	cases := []struct {
 		name    string
 		answer  models.OutboxAnswer
@@ -174,6 +189,19 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		{"an exact answer saved for the places grouped the first way",
 			given(first, "bank", "Yes", secondSaved.ID, yesNo...), "worded differently"},
 		{"the user's own answer to the places as grouped", given(first, "bank", "Yes", firstSaved.ID, yesNo...), ""},
+
+		// A "select all that apply" answer is checked as the options it lists.
+		{"a stored list in another order", several(speak, "profile", "", tongues, "Portuguese", "English"), ""},
+		{"a stored list in its order", several(speak, "profile", "", tongues, "English", "Portuguese"), ""},
+		{"the same text as one option", several(speak, "profile", "", tongues, "English, Portuguese"), "no longer gives"},
+		{"part of a stored list", several(speak, "profile", "", []string{"English", "German"}, "English"), "no longer gives"},
+		{"a saved answer's options in another order", several(tools, "bank", toolsSaved.ID, toolOptions, "Python", "Go"), ""},
+		{"an approved draft with its options", several(tools, "ai", toolsSaved.ID, toolOptions, "Go", "Python"), ""},
+		{"a saved answer kept only as text", unlistedAnswer(several(tools, "bank", toolsSaved.ID, toolOptions, "Go", "Python")), "one by one"},
+		{"a stored list kept only as text", unlistedAnswer(several(speak, "profile", "", tongues, "English", "Portuguese")), "one by one"},
+		{"a stored list whose options were not known", unlistedAnswer(several(speak, "profile", "", nil, "English", "Portuguese")), "one by one"},
+		{"an optional answer kept only as text", models.OutboxAnswer{Field: "f", Label: tools, Type: "multiselect", Answer: "Go", Source: "bank", EntryID: toolsSaved.ID}, "one by one"},
+		{"an optional list left blank", models.OutboxAnswer{Field: "f", Label: speak, Type: "multiselect", Options: tongues, Source: "unanswered", NeedsReview: true}, ""},
 
 		// A trigger word makes the question the user's own, whichever rule read it.
 		{"a remote preference given to an authorization question",
@@ -243,6 +271,10 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		{"one employer's name as two options that spell it", pair("bank", "Current company", "Smith", "Jones", "Contoso"), "says less than the option"},
 		{"one approved for another wording as two options", pair("bank_similar", "Current employer", "Smith", "Jones", "Contoso"), "says less than the option"},
 		{"an employer's name with a comma on its option", pair("bank", "Current company", "Contoso", "Smith, Jones"), ""},
+		{"an older employer's name in another case than the saved one",
+			models.OutboxAnswer{Field: "name", Label: "Current company", Type: "multiselect", Required: true, Answer: "IRIS", Source: "bank", EntryID: irisSaved.ID}, ""},
+		{"an older optional draft of a list, approved for this very question",
+			models.OutboxAnswer{Field: "places", Label: "Are you authorized to work in which countries?", Type: "multiselect", Options: []string{"Canada", "Portugal"}, Answer: "Canada, Portugal", Source: "ai", NeedsReview: true, EntryID: placesSaved.ID}, ""},
 		{"career years to a question that hides the current employer in brackets",
 			given("How many years of experience do you have <at your current\u200bemployer>?", "profile", "9", ""), "yours to answer"},
 		{"the career's saved answer to that question",
@@ -371,6 +403,67 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		{"a profile fact to a code joined to the label, written the other way", given("in-work-authorization", "profile", "Yes", "", yesNo...), "yours to answer"},
 	}
 
+	t.Run("options the saved answer does not select", func(t *testing.T) {
+		nameOptions := []string{"Smith", "Smith, Jones", "Jones"}
+		optional := func(answer models.OutboxAnswer) models.OutboxAnswer {
+			answer.Required, answer.NeedsReview = false, true
+			return answer
+		}
+		unread := func(answer models.OutboxAnswer) models.OutboxAnswer {
+			answer.NeedsReview = true
+			return answer
+		}
+		for _, c := range []struct {
+			name    string
+			answer  models.OutboxAnswer
+			refusal string
+		}{
+			{"fewer options than the saved answer", several(tools, "bank", toolsSaved.ID, toolOptions, "Go"), "changed your answer"},
+			{"a saved answer the form can no longer express", several(tools, "bank", toolsSaved.ID, []string{"Go", "Rust"}, "Go"), "changed your answer"},
+			{"an approved draft with other options", unread(several(tools, "ai", toolsSaved.ID, toolOptions, "Go", "Rust")), "changed your answer"},
+			{"an approved draft with its options", unread(several(tools, "ai", toolsSaved.ID, toolOptions, "Python", "Go")), ""},
+			{"an employer's name whose parts are options too", several("Current company", "bank", pairSaved.ID, nameOptions, "Smith, Jones"), ""},
+			{"an approved draft of such a name", unread(several("Current company", "ai", pairSaved.ID, nameOptions, "Smith, Jones")), ""},
+			{"an older optional draft of a name, approved since", optional(pair("ai", "Current company", "Contoso", "Smith, Jones")), ""},
+			{"an older optional draft of a name, changed since to one the form lacks", optional(models.OutboxAnswer{Field: "pair", Label: "Current company", Type: "multiselect", Options: []string{"Harbourline", "Contoso"}, Answer: "Harbourline", Source: "ai", EntryID: pairSaved.ID}), "changed your answer"},
+			{"an older name whose option differs in case", pair("bank", "Current company", "Smith", "Jones", "SMITH, JONES"), ""},
+			{"an older name whose option differs in case, for another wording", pair("bank_similar", "Current employer", "Smith", "Jones", "SMITH, JONES"), ""},
+			{"an older profile name written another way since", models.OutboxAnswer{Field: "name", Label: "Current employer", Type: "multiselect", Required: true, Answer: "HARBOURLINE", Source: "profile"}, ""},
+			{"another employer from the profile", models.OutboxAnswer{Field: "name", Label: "Current employer", Type: "multiselect", Required: true, Answer: "Contoso", Source: "profile"}, "no longer gives"},
+			{"an employer's name the user has changed since", several("Current company", "bank", pairSaved.ID, []string{"Harbourline", "Contoso"}, "Harbourline"), "changed your answer"},
+		} {
+			entry := composed(t, c.answer)
+			_, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version)
+			var refusal OutboxRefusal
+			if c.refusal == "" && err != nil || c.refusal != "" && (!errors.As(err, &refusal) || !strings.Contains(refusal.Error(), c.refusal)) {
+				t.Errorf("%s: want %q, got %v", c.name, c.refusal, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
+	t.Run("an older employer's name edited in the bank after approval", func(t *testing.T) {
+		for edited, want := range map[string]string{"  HARBOUR Line ": models.OutboxApproved, "Harbour L\u0130ne": models.OutboxNeedsReview} {
+			name := own(t, "Current company", "Harbour Line")
+			entry := composed(t, models.OutboxAnswer{Field: "name", Label: "Current company", Type: "multiselect", Required: true, Answer: "Harbour Line", Source: "bank", EntryID: name.ID})
+			if _, err := st.ApproveOutboxEntry(ctx, jane.ID, entry.ID, entry.Version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.UpdateAnswer(ctx, jane.ID, name.ID, edited, true, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := st.OutboxEntry(ctx, jane.ID, entry.ID)
+			if err != nil || stored.Status != want {
+				t.Errorf("edited to %q: want %q, got %q, %v", edited, want, stored.Status, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, jane.ID, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
 	t.Run("approving", func(t *testing.T) {
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -462,6 +555,53 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		}
 	})
 
+	// The same mismatches past approval: at the claim, and once the form is read.
+	t.Run("options the saved answer does not select, past approval", func(t *testing.T) {
+		for name, answer := range map[string]models.OutboxAnswer{
+			"fewer options":            several(tools, "bank", toolsSaved.ID, toolOptions, "Go"),
+			"more options":             several(tools, "bank", toolsSaved.ID, []string{"Go", "Python", "Go, Python"}, "Go", "Python"),
+			"a draft of other options": several(tools, "ai", toolsSaved.ID, toolOptions, "Go", "Rust"),
+		} {
+			answer.NeedsReview = answer.Source == "ai"
+			approvedBefore(t, answer)
+			if got := claim(t); !strings.Contains(got.Refused, "changed your answer") || got.Entry.Status != models.OutboxFailed {
+				t.Errorf("%s, at the claim: got status %q, refused %q", name, got.Entry.Status, got.Refused)
+			}
+			entry := approvedBefore(t)
+			got := claim(t)
+			raw, err := json.Marshal([]models.OutboxAnswer{answer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE application_outbox SET answers=$2::jsonb WHERE id=$1`, entry.ID, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			stopped(t, st, got, jane.ID, entry.ID, name)
+		}
+	})
+
+	t.Run("a saved answer edited while the form is read", func(t *testing.T) {
+		const labels = "Which areas have you worked in?"
+		areas := []string{"Backend, services", "Backend", "Data"}
+		saved := own(t, labels, "Backend, services, Data")
+		entry := approvedBefore(t, several(labels, "bank", saved.ID, areas, "Backend, services", "Data"))
+		got := claim(t)
+		if got.Refused != "" {
+			t.Fatalf("want it taken for sending, got %q", got.Refused)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE answer_bank SET answer='Backend, Data' WHERE id=$1`, saved.ID); err != nil {
+			t.Fatal(err)
+		}
+		stopped(t, st, got, jane.ID, entry.ID, "an edited answer")
+	})
+
+	notice := func(refusal string) string {
+		if refusal == "one by one" {
+			return SelectionsNotice
+		}
+		return AnswerWithdrawnNotice
+	}
+
 	// The form is fetched after the claim, so the answers are checked once more
 	// just before the post: here they change in between.
 	t.Run("the sender's post", func(t *testing.T) {
@@ -488,7 +628,7 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 					if err != nil || stored.Status != models.OutboxSending {
 						t.Errorf("want the post allowed, got %v, status %q", err, stored.Status)
 					}
-				} else if !errors.Is(err, ErrSendStopped) || stored.Status != models.OutboxNeedsReview || !slices.Contains(stored.Notices, AnswerWithdrawnNotice) {
+				} else if !errors.Is(err, ErrSendStopped) || stored.Status != models.OutboxNeedsReview || !slices.Contains(stored.Notices, notice(c.refusal)) {
 					t.Errorf("want the send stopped and the entry back in review with the notice, got %v, status %q, %q", err, stored.Status, stored.Notices)
 				}
 				if stored.Status == models.OutboxSending {
@@ -954,4 +1094,22 @@ func TestOwnAnswersThroughTheBankAgainstPostgres(t *testing.T) {
 			t.Errorf("another job's answer was used: %+v", got)
 		}
 	})
+}
+
+// stopped expects the send to stop before its post and the entry to go back to
+// the user, and cancels it.
+func stopped(t *testing.T, st *Store, claim OutboxClaim, user, id, name string) {
+	t.Helper()
+	ctx := context.Background()
+	err := st.RecordSubmitAttempt(ctx, claim, nil)
+	stored, readErr := st.OutboxEntry(ctx, user, id)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !errors.Is(err, ErrSendStopped) || stored.Status != models.OutboxNeedsReview || !slices.Contains(stored.Notices, AnswerWithdrawnNotice) {
+		t.Errorf("%s, before the post: got %v, status %q, %q", name, err, stored.Status, stored.Notices)
+	}
+	if _, err := st.CancelOutboxEntry(ctx, user, id); err != nil {
+		t.Fatal(err)
+	}
 }

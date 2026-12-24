@@ -205,3 +205,12 @@ test("a CV from further down the list can be chosen",async()=>{
   await p.click("Show older CVs");p.pick(older.id);await p.click("Use this CV");
   assert.deepEqual({...p.sent.find(request=>request.method==="POST").body},{cv_document_id:older.id,version:3});
 });
+
+test("each selection of a multi-select answer is shown on its own",()=>{
+  const answer={field:"languages",label:"Languages",type:"multiselect",required:true,answer:"English, fluent, Romanian",source:"profile",needs_review:false};
+  const listed={...shown,answers:[{...answer,selections:["English, fluent","Romanian"]}]};
+  const p=page({0:[listed],1:listed},()=>({status:200,body:[]}));
+  assert.ok(p.shows("English, fluent")&&p.shows("Romanian")&&!p.shows(answer.answer));
+  const text={...shown,answers:[answer]};
+  assert.ok(page({0:[text],1:text},()=>({status:200,body:[]})).shows(answer.answer));
+});
