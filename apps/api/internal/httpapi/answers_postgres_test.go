@@ -102,6 +102,9 @@ func TestAnswerScopeRoutesAgainstPostgres(t *testing.T) {
 	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"scope":"job","job_id":"`+anasJob.ID+`"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "already have an answer") {
 		t.Fatalf("moving into a scope already holding an answer is a 409, got %d %s", w.Code, w.Body.String())
 	}
+	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"scope":"job","job_id":"`+bobsJob.ID+`"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("Ana must not move an answer to Bob's job, got %d %s", w.Code, w.Body.String())
+	}
 	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"scope":"job"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("narrowing an answer with no job to one job is a 400, got %d %s", w.Code, w.Body.String())
 	}
