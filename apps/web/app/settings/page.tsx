@@ -64,9 +64,9 @@ function Tokens({policy}:{policy:Me["agent_tokens"]}){
       <Field label="Expires"><select value={days} onChange={e=>setDays(Number(e.target.value))}><option value={0}>Never</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>365 days</option></select></Field>
       <button className="btn-primary" disabled={!name.trim()} onClick={create}>Create token</button>
     </div>}
-    {live.length>0&&<table className="mt-5 w-full text-sm"><thead><tr className="text-left text-xs uppercase tracking-wide text-ink/45"><th className="pb-2">Name</th><th className="pb-2">Token</th><th className="pb-2">Access</th><th className="pb-2">Last used</th><th className="pb-2">Expires</th><th className="pb-2"></th></tr></thead><tbody>
+    {live.length>0&&<div className="mt-5 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-xs uppercase tracking-wide text-ink/45"><th className="pb-2">Name</th><th className="pb-2">Token</th><th className="pb-2">Access</th><th className="pb-2">Last used</th><th className="pb-2">Expires</th><th className="pb-2"></th></tr></thead><tbody>
       {live.map(t=><tr key={t.id} className="border-t border-black/5"><td className="py-2 font-semibold">{t.name}</td><td className="py-2"><code className="text-xs">jpat_{t.token_prefix}…</code></td><td className="py-2">{t.scopes.includes("write")?"Read and write":"Read only"}</td><td className="py-2">{when(t.last_used_at)}</td><td className="py-2">{t.expires_at?when(t.expires_at):"Never"}</td><td className="py-2 text-right"><button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={()=>revoke(t)}>Revoke</button></td></tr>)}
-    </tbody></table>}
+    </tbody></table></div>}
     {!off&&live.length===0&&<p className="muted mt-4 text-sm">No active tokens.</p>}
   </section>;
 }
@@ -118,9 +118,9 @@ function Invites({admin}:{admin:boolean|null|undefined}){
       <Field label="Expires after"><select value={days} onChange={e=>setDays(Number(e.target.value))}><option value={1}>1 day</option><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option><option value={90}>90 days</option></select></Field>
       <button className="btn-primary" onClick={create}>Create invite</button>
     </div>
-    {invites&&invites.length>0&&<table className="mt-5 w-full text-sm"><thead><tr className="text-left text-xs uppercase tracking-wide text-ink/45"><th className="pb-2">For</th><th className="pb-2">Code</th><th className="pb-2">Created</th><th className="pb-2">Status</th><th className="pb-2"></th></tr></thead><tbody>
+    {invites&&invites.length>0&&<div className="mt-5 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-xs uppercase tracking-wide text-ink/45"><th className="pb-2">For</th><th className="pb-2">Code</th><th className="pb-2">Created</th><th className="pb-2">Status</th><th className="pb-2"></th></tr></thead><tbody>
       {invites.map(x=><tr key={x.id} className="border-t border-black/5"><td className="py-2">{x.note||"—"}</td><td className="py-2"><code className="text-xs">jpi_{x.code_prefix}…</code></td><td className="py-2">{when(x.created_at)}</td><td className="py-2">{x.used_at?`Used ${when(x.used_at)}`:new Date(x.expires_at)<new Date()?"Expired":`Open until ${when(x.expires_at)}`}</td><td className="py-2 text-right">{!x.used_at&&<button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={()=>remove(x)}>Withdraw</button>}</td></tr>)}
-    </tbody></table>}
+    </tbody></table></div>}
     {invites&&invites.length===0&&<p className="muted mt-4 text-sm">No invites yet.</p>}
   </section>;
 }

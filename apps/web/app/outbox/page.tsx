@@ -252,7 +252,7 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{ent
       <div className="mt-2 divide-y divide-black/5">
         {entry.answers.map(answer=>
           <div key={answer.field} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-2">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 grow basis-48">
               <p className="text-sm font-medium">{answer.label}{answer.required&&<span className="text-red-600"> *</span>}</p>
               {answer.selections?.length?<ul className="list-disc pl-5 text-sm">{answer.selections.map(option=><li key={option}>{option}</li>)}</ul>
                 :<p className={`text-sm ${answer.answer?"":"italic text-amber-700"}`}>{answer.answer||"no answer yet"}</p>}
@@ -320,7 +320,7 @@ function CVCard({entry,busy,done,onApprove,onChoose}:{entry:OutboxEntry;busy:boo
     </div>
     <ErrorMessage message={error}/>
     {!fixed&&cvs&&<div className="mt-3 flex flex-wrap items-end gap-2">
-      <label className="min-w-0 flex-1 text-sm">
+      <label className="min-w-0 grow basis-48 text-sm">
         <span className="font-medium">CV for this application</span>
         <select className="mt-1" disabled={busy} value={picked} onChange={e=>setPicked(e.target.value)}>
           {!choices.some(item=>item.id===picked)&&<option value={picked} disabled>Choose a CV</option>}
