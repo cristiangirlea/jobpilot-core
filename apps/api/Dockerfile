@@ -8,9 +8,10 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api && \
 
 # The API with the claude and codex CLIs for LLM_PROVIDER=cli (docker build --target ai).
 # No credentials here: the CLI's token comes from the environment at run time.
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab AS ai
+# npm 12 runs no install script unless it is named; claude's puts its program in place.
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS ai
 RUN apk add --no-cache nodejs npm libgcc libstdc++ ripgrep && \
-    npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.319 @openai/codex@0.167.0 && \
+    npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@2.1.319 @openai/codex@0.167.0 && \
     npm cache clean --force && \
     adduser -D -h /home/jobpilot -u 10001 jobpilot
 ENV HOME=/home/jobpilot USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1
@@ -21,7 +22,7 @@ EXPOSE 8080
 ENTRYPOINT ["/app/api"]
 
 # The default image: no AI CLIs.
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 RUN adduser -D -H -u 10001 jobpilot
 WORKDIR /app
 COPY --from=build /out/api /out/seed /app/
