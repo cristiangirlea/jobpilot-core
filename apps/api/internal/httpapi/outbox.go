@@ -69,8 +69,13 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(formErr, ats.ErrNotFound):
 			closedNow, reason = true, discovery.ReasonBoard
-			if err := s.Store.RecordLinkCheck(ctx, job.Job.ID, true, reason, ""); err != nil {
+			current, err := s.Store.RecordLinkResult(ctx, link, true, reason, "", nil)
+			if err != nil {
 				internal(w, err)
+				return
+			}
+			if !current {
+				problem(w, 409, "This job was posted again under a new link just now. Prepare the application again.")
 				return
 			}
 		case errors.Is(formErr, ats.ErrUnsupported) && canCheck && !checked:

@@ -472,6 +472,8 @@ func (s *Store) AttachRepost(ctx context.Context, id, fingerprint, externalID st
 	}
 	if in.PostedAt != nil {
 		if _, err = tx.Exec(ctx, `UPDATE jobs SET apply_url=$2, external_id=$3, posted_at=$4,
+			employer_url=CASE WHEN apply_url=$2 THEN employer_url ELSE '' END,
+			employer_lookup_after=CASE WHEN apply_url=$2 THEN employer_lookup_after END,
 			closed_at=CASE WHEN closed_reason = ANY($5) THEN NULL ELSE closed_at END,
 			closed_reason=CASE WHEN closed_reason = ANY($5) THEN '' ELSE closed_reason END
 			WHERE id=$1 AND (posted_at IS NULL OR posted_at < $4)`, id, in.ApplyURL, externalID, in.PostedAt, reopen); err != nil {
@@ -530,16 +532,25 @@ type LinkToCheck struct {
 	ApplyURL       string `db:"apply_url"`
 	SourceProvider string `db:"source_provider"`
 	EmployerURL    string `db:"employer_url"`
+	// EmployerAsked is set while the aggregator's answer that it names no
+	// employer page still counts, so it is not asked again.
+	EmployerAsked bool `db:"employer_asked"`
 }
+
+const linkToCheckColumns = `j.id,j.apply_url,j.source_provider,j.employer_url,COALESCE(j.employer_lookup_after>now(),false) AS employer_asked`
 
 // LinksToCheck returns open jobs that somebody still matches, least recently
 // checked first. Jobs nobody could apply to anyway are not worth a request.
-func (s *Store) LinksToCheck(ctx context.Context, olderThan time.Duration, limit int) ([]LinkToCheck, error) {
+// Postings of the redirecting providers that were never asked for the
+// employer's page are due at once, before all others.
+func (s *Store) LinksToCheck(ctx context.Context, olderThan time.Duration, limit int, redirecting []string) ([]LinkToCheck, error) {
 	// This checks all users at once; history-excluded jobs may still need their links checked.
-	rows, err := s.DB.Query(ctx, `SELECT j.id,j.apply_url,j.source_provider,j.employer_url FROM jobs j WHERE j.closed_at IS NULL AND j.apply_url<>''
-		AND (j.last_checked_at IS NULL OR j.last_checked_at < now()-$1::interval)
+	rows, err := s.DB.Query(ctx, `SELECT `+linkToCheckColumns+` FROM jobs j
+		CROSS JOIN LATERAL (SELECT j.source_provider=ANY($3) AND j.employer_url='' AND j.employer_lookup_after IS NULL AS never_asked) lookup
+		WHERE j.closed_at IS NULL AND j.apply_url<>''
+		AND (j.last_checked_at IS NULL OR j.last_checked_at < now()-$1::interval OR lookup.never_asked)
 		AND EXISTS(SELECT 1 FROM job_matches m WHERE m.job_id=j.id AND NOT m.rejected)
-		ORDER BY j.last_checked_at NULLS FIRST LIMIT $2`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())), limit)
+		ORDER BY lookup.never_asked DESC, j.last_checked_at NULLS FIRST LIMIT $2`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())), limit, redirecting)
 	if err != nil {
 		return nil, err
 	}
@@ -556,6 +567,25 @@ func (s *Store) RecordLinkCheck(ctx context.Context, id string, closed bool, rea
 		closed_reason=CASE WHEN $2 AND closed_at IS NULL THEN $3 ELSE closed_reason END,
 		employer_url=CASE WHEN $4<>'' THEN $4 ELSE employer_url END WHERE id=$1`, id, closed, reason, employerURL)
 	return err
+}
+
+// RecordLinkResult is RecordLinkCheck for the links that were checked. It
+// reports false, and stores nothing, when a repost replaced them meanwhile.
+// askAgain, if any, is when the aggregator that named no employer page may be
+// asked again.
+func (s *Store) RecordLinkResult(ctx context.Context, link LinkToCheck, closed bool, reason, employerURL string, askAgain *time.Duration) (bool, error) {
+	var seconds *float64
+	if askAgain != nil {
+		value := askAgain.Seconds()
+		seconds = &value
+	}
+	tag, err := s.DB.Exec(ctx, `UPDATE jobs SET last_checked_at=now(),
+		closed_at=CASE WHEN $2 THEN COALESCE(closed_at,now()) ELSE closed_at END,
+		closed_reason=CASE WHEN $2 AND closed_at IS NULL THEN $3 ELSE closed_reason END,
+		employer_url=CASE WHEN $4<>'' THEN $4 ELSE employer_url END,
+		employer_lookup_after=COALESCE(now()+make_interval(secs => $6::float8),employer_lookup_after)
+		WHERE id=$1 AND apply_url=$5`, link.ID, closed, reason, employerURL, link.ApplyURL, seconds)
+	return tag.RowsAffected() > 0, err
 }
 
 // ReportsToClose is how many people must report a posting gone, when its
@@ -642,7 +672,7 @@ func (s *Store) CloseJob(ctx context.Context, id, reason string) error {
 // JobLinks returns the links a check of job id reads, from the catalog row:
 // a user's own view withholds the apply link of a match they cannot apply to.
 func (s *Store) JobLinks(ctx context.Context, id string) (LinkToCheck, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id,apply_url,source_provider,employer_url FROM jobs WHERE id=$1`, id)
+	rows, err := s.DB.Query(ctx, `SELECT `+linkToCheckColumns+` FROM jobs j WHERE j.id=$1`, id)
 	if err != nil {
 		return LinkToCheck{}, err
 	}

@@ -176,6 +176,7 @@ func (e *composeEnv) link(jobID string) jobLink {
 // JOBPILOT_TEST_DATABASE_URL, and is skipped without one.
 func TestComposeLinkHandlingPostgres(t *testing.T) {
 	var aggregator, employer, board hits
+	var beforeGone func()
 	employerSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		employer.add(r.URL.Path)
 	}))
@@ -189,6 +190,9 @@ func TestComposeLinkHandlingPostgres(t *testing.T) {
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, "/jobs/"+openID) {
+			if beforeGone != nil {
+				beforeGone()
+			}
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -293,6 +297,11 @@ func TestComposeLinkHandlingPostgres(t *testing.T) {
 	if l := e.link(flaky); l.employer != "" || l.closedAt != nil || l.checkedAt == nil {
 		t.Fatalf("a failing page says nothing about the posting: %+v", l)
 	}
+	// The background check now leaves the aggregator alone for a while; a user
+	// preparing the application asks it again.
+	code, entry = ana.compose(flaky)
+	manual("a failing page again", code, entry)
+	asked("a failing page again", "/flaky", 2, 2)
 
 	// A link with no aggregator behind it and no form to read is checked once.
 	plain := ana.job("plain", direct, employerSite.URL+"/careers/2")
@@ -316,6 +325,27 @@ func TestComposeLinkHandlingPostgres(t *testing.T) {
 		if l := e.link(boardFlaky); l.employer != posting(failingID) || l.closedAt != nil || board.of(formPath(failingID)) != reads+1 {
 			t.Fatalf("%s: the posting stays open with its employer page: %+v, %d reads", what, l, board.of(formPath(failingID)))
 		}
+	}
+
+	// The board says a posting is gone that a repost replaced meanwhile: the
+	// repost stays open, and preparing again reads its form.
+	replaced := ana.job("replaced", direct, posting("4000406"))
+	beforeGone = func() {
+		posted := time.Now()
+		if err := e.st.AttachRepost(e.ctx, replaced, "compose-repost"+boardName, openID, models.JobInput{ApplyURL: posting(openID), PostedAt: &posted}, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	code, entry = ana.compose(replaced)
+	beforeGone = nil
+	if code != http.StatusConflict || !strings.Contains(entry.Error, "posted again") {
+		t.Errorf("a posting replaced while its form was read: %d %+v", code, entry)
+	}
+	if l := e.link(replaced); l.closedAt != nil {
+		t.Errorf("the repost closed for the old posting's answer: %+v", l)
+	}
+	if code, entry = ana.compose(replaced); code != http.StatusCreated || entry.Channel != models.ChannelATSForm {
+		t.Errorf("the repost prepared: %d %+v", code, entry)
 	}
 
 	// The aggregator's page is gone: the posting closes, nothing else is

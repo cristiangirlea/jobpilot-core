@@ -2,10 +2,13 @@ package discovery
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,9 +113,13 @@ func RedirectsToEmployer(provider string) bool {
 	return ok
 }
 
+// redirecting are the providers RedirectsToEmployer is true for.
+func redirecting() []string { return slices.Collect(maps.Keys(employerRedirects)) }
+
 // EmployerURL asks an aggregator where its posting applies. It makes one
-// request and reads the redirect without following it. An empty answer, like
-// an error, means only "not known": it says nothing about the posting.
+// request and reads the redirect without following it. An empty answer means
+// that it names no employer page, an error that it did not say; neither says
+// anything about the posting.
 func (c *LinkChecker) EmployerURL(ctx context.Context, provider, link string) (string, error) {
 	suffix, ok := employerRedirects[provider]
 	if !ok || strings.TrimSpace(link) == "" {
@@ -129,7 +136,10 @@ func (c *LinkChecker) EmployerURL(ctx context.Context, provider, link string) (s
 	}
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-	if res.StatusCode < 300 || res.StatusCode > 399 {
+	switch code := res.StatusCode; {
+	case code >= 400 && code != http.StatusNotFound && code != http.StatusGone:
+		return "", fmt.Errorf("the aggregator answered %d", code)
+	case code < 300 || code > 399:
 		return "", nil
 	}
 	location, err := res.Location()
