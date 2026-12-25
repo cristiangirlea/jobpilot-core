@@ -197,6 +197,13 @@ func headingFor(line string) (string, bool) {
 	return found, true
 }
 
+// IsSectionHeading reports a text that is a CV section's own heading and
+// nothing else, which is never a person's name or title.
+func IsSectionHeading(text string) bool {
+	_, ok := sectionHeadings[strings.ToLower(strings.Trim(text, " \t:-—–#*"))]
+	return ok
+}
+
 var proseRunOn = regexp.MustCompile(`^(?:\d|(?:with|in|on|of|for|to|at|using|across|over)\b)`)
 
 // runsOnAsProse tells a wrapped bullet tail set in capitals ("EXPERIENCE WITH

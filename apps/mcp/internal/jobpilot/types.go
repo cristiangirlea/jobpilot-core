@@ -308,6 +308,7 @@ type TimelineEvent struct {
 	Certainty    string      `json:"certainty"`
 	Summary      string      `json:"summary"`
 	Detail       string      `json:"detail,omitempty"`
+	CorrectionID string      `json:"correction_id,omitempty"`
 	CV           *TimelineCV `json:"cv,omitempty"`
 	EvidenceKind string      `json:"evidence_kind,omitempty"`
 }

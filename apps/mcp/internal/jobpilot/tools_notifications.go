@@ -45,8 +45,8 @@ type PendingDecisions struct {
 
 type pendingDecisionsInput struct {
 	IncludeResolved bool   `json:"include_resolved,omitempty" jsonschema:"Also return items already resolved: every item, open or resolved, newest first"`
-	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum items to return: default 20, maximum 100. open always counts every open item"`
-	After           string `json:"after,omitempty" jsonschema:"The next value from the previous call, to fetch the following page"`
+	Limit           int    `json:"limit,omitempty" jsonschema:"Default 20, maximum 100. open counts every open item"`
+	After           string `json:"after,omitempty" jsonschema:"next from the previous call"`
 }
 
 // Notifications reads one page of the feed. state is open or all; after is the
@@ -94,7 +94,7 @@ func addNotificationTools(s *mcp.Server, c *Client) {
 		Title: "List what waits for the user",
 		Description: "Return everything waiting for the user, oldest first: unapproved answers and CVs, and applications to review, approve or finish. " +
 			"Each item has a kind, a title, detail, and how_to_resolve, which says what you may do about it. Ask the user about one item at a time, show unapproved text and blockers in the exact words returned, and never approve anything without the user's explicit word. " +
-			"Items resolve on their own once the underlying thing is approved, cancelled or deleted. When next is set, more items follow: call again with after set to it.",
+			"When next is set, more items follow: call again with after set to it.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pendingDecisionsInput) (*mcp.CallToolResult, PendingDecisions, error) {
 		state := "open"

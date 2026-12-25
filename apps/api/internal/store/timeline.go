@@ -26,6 +26,10 @@ const (
 	eventSendAttempt = "send_attempted"
 	eventSent        = "sent"
 	eventNotSent     = "not_sent"
+	eventProposed    = "wording_proposed"
+	eventAccepted    = "wording_accepted"
+	eventDeclined    = "wording_declined"
+	eventTakenBack   = "wording_taken_back"
 )
 
 // eventData is what an application event keeps beside its time.
@@ -37,6 +41,8 @@ type eventData struct {
 	// have it: no, refused by their form, or unknown.
 	Arrived string `json:"arrived,omitempty"`
 	Via     string `json:"via,omitempty"`
+	// Correction is the ID of the proposed wording an event is about.
+	Correction string `json:"correction,omitempty"`
 }
 
 // actorOf is who a request comes from: the user in a browser, or an agent with
@@ -168,6 +174,7 @@ func describeEvent(x models.TimelineEvent, from, to string, data eventData) mode
 	x.ID = "application_event:" + x.ID
 	x.OccurredAt = x.RecordedAt.UTC().Format(time.RFC3339Nano)
 	x.Actor, x.Certainty, x.CV, x.Detail = data.Actor, "recorded", data.CV, data.Reason
+	x.CorrectionID = data.Correction
 	if x.CV != nil && x.CV.DocumentID == "" {
 		x.CV = nil // the form took none
 	}
@@ -187,6 +194,14 @@ func describeEvent(x models.TimelineEvent, from, to string, data eventData) mode
 		if !slices.Contains(ownNotices, x.Detail) {
 			x.Detail = ""
 		}
+	case eventProposed:
+		x.Summary = "A corrected wording was proposed"
+	case eventAccepted:
+		x.Summary = "Corrected wording accepted"
+	case eventDeclined:
+		x.Summary = "Corrected wording declined"
+	case eventTakenBack:
+		x.Summary = "Accepted wording no longer used"
 	case eventCancelled:
 		x.Summary = "Taken out of the outbox"
 	case eventSendAttempt:

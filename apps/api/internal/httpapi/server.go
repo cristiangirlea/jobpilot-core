@@ -250,6 +250,15 @@ import (
 //	   A tailored CV from before it is not picked for an application by
 //	   itself. POST /api/profile/repairs also takes changes instead of a
 //	   source CV, and a decision to apply may name the fields to apply.
+//	45: preparing an application keeps a cover letter and answers whose
+//	   corrected wording the user accepted, and writes no letter, with a
+//	   blocker saying why, from a profile whose name or titles are a CV
+//	   section's heading, dates or no words; POST /api/jobs/{id}/generate
+//	   answers 409 with that reason. POST /api/outbox/{id}/corrections
+//	   proposes such wording for an entry at its version (409 with code
+//	   outbox_changed when it changed since), and changes nothing else; only
+//	   a browser session accepts or declines it. Entries carry corrections,
+//	   and correction as the source of a letter or an answer.
 //
 // Additions at contract 44: GET /api/applications/{id}/timeline lists what
 // happened to an application, the newest limit (1 to 200) events of total.
@@ -289,7 +298,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 44
+const Contract = 45
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -454,6 +463,11 @@ func (s *Server) Handler() http.Handler {
 	repair := func(h http.HandlerFunc) http.Handler {
 		return w(auth.RequireSession(RepairNeedsSession, h).ServeHTTP)
 	}
+	// wording: browser logins only. An agent may propose what an employer reads;
+	// using it is the user's own decision.
+	wording := func(h http.HandlerFunc) http.Handler {
+		return w(auth.RequireSession(CorrectionNeedsSession, h).ServeHTTP)
+	}
 	// admin: browser logins of the accounts ADMIN_EMAILS names, for invites.
 	admin := func(h http.HandlerFunc) http.Handler {
 		return auth.Middleware(s.Secret, accounts, auth.RequireSession("Use the web app to manage invites.", s.requireAdmin(h)))
@@ -488,6 +502,9 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/outbox/{id}/approve", consent(s.requireVerified(s.approveOutboxEntry)))
 	m.Handle("POST /api/outbox/{id}/cv", w(auth.RequireSession(CVChoiceNeedsSession, http.HandlerFunc(s.chooseOutboxCV)).ServeHTTP))
 	m.Handle("POST /api/outbox/{id}/cancel", w(s.cancelOutboxEntry))
+	m.Handle("POST /api/outbox/{id}/corrections", w(s.proposeCorrection))
+	m.Handle("POST /api/outbox/{id}/corrections/{correction}/accept", wording(s.acceptCorrection))
+	m.Handle("POST /api/outbox/{id}/corrections/{correction}/decline", wording(s.declineCorrection))
 	m.Handle("POST /api/profile/repairs", w(s.proposeProfileRepair))
 	m.Handle("GET /api/profile/repairs", p(s.listProfileRepairs))
 	m.Handle("GET /api/profile/repairs/{id}", p(s.getProfileRepair))
@@ -1392,6 +1409,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
 	p, e := s.Store.Profile(ctx, uid)
 	if e != nil {
 		internal(w, e)
+		return
+	}
+	if problems := generator.ProfileProblems(p); len(problems) > 0 {
+		problem(w, 409, strings.Join(problems, " "))
 		return
 	}
 	d := generator.Generate(p, x.Job, x.Match)

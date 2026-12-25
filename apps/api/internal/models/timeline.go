@@ -21,6 +21,8 @@ type TimelineEvent struct {
 	Detail    string `json:"detail,omitempty"`
 	// CV is the file chosen or sent.
 	CV *TimelineCV `json:"cv,omitempty"`
+	// CorrectionID is the proposed wording the event is about.
+	CorrectionID string `json:"correction_id,omitempty"`
 	// EvidenceKind is what an imported claim rests on. The imported record
 	// itself (ID) holds the rest, which may be a sign-in link or a code.
 	EvidenceKind string `json:"evidence_kind,omitempty"`

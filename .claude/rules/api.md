@@ -7,6 +7,7 @@ paths:
 - Every mutating route in `internal/httpapi/server.go` is registered through `w(...)` so it needs
   the write scope, except the ones no agent token may reach: `session(...)` for token management,
   `consent(...)` for approving an application, `repair(...)` for deciding a profile repair,
+  `wording(...)` for accepting or declining a proposed correction to an application,
   `account(...)` for exporting or deleting the account, and `admin(...)` for invites
   (`ADMIN_EMAILS` only).
   Discovery and the AI status are for admins (#128) through `ap(...)` (read) and `aw(...)` (write),

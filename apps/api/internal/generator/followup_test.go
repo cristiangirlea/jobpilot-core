@@ -31,7 +31,7 @@ func TestFollowUpRealOutboxAnswers(t *testing.T) {
 
 func TestFollowUpAnswerProvenance(t *testing.T) {
 	const sentence = "I build and maintain reliable Go services."
-	for _, source := range []string{"bank", "bank_similar", "ai", "ai_backup", "template", "profile", "", "unknown"} {
+	for _, source := range []string{"bank", "bank_similar", "ai", "ai_backup", "template", "profile", "correction", "", "unknown"} {
 		t.Run(source, func(t *testing.T) {
 			sent := FollowUpMaterials{Answers: map[string]string{"Experience": sentence}}
 			raw, _ := json.Marshal(map[string]any{"answers": sent.Answers, "answer_sources": map[string]string{"Experience": source}})

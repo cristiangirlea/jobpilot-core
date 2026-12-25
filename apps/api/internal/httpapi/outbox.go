@@ -120,14 +120,27 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		entry.Blockers = append(entry.Blockers, store.RoleBlocker)
 	}
 
-	composeCoverLetter(ctx, s.llmFor(ctx), &entry, profile, job)
+	corrected, err := s.keptCorrections(ctx, uid, job.Job, profile)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	problems := generator.ProfileProblems(profile)
+	entry.Blockers = append(entry.Blockers, problems...)
+	switch {
+	case corrected.letter != nil:
+		entry.CoverLetter, entry.CoverLetterSource = corrected.letter.Text, answers.SourceCorrection
+	case len(problems) == 0:
+		composeCoverLetter(ctx, s.llmFor(ctx), &entry, profile, job)
+	}
 
 	// The form read above decides the channel and the answers.
 	entry.ATSProvider = form.Provider
 	switch {
 	case formErr == nil:
 		entry.Channel = models.ChannelATSForm
-		entry.Answers, entry.NeedsReview = s.answerForm(ctx, uid, form, profile, job)
+		entry.Answers, entry.NeedsReview = s.answerForm(ctx, uid, form, profile, job, corrected)
+		corrected.settle()
 	case errors.Is(formErr, ats.ErrUnsupported):
 		entry.Blockers = append(entry.Blockers, unsupportedReason(form.Provider))
 	default:
@@ -159,7 +172,7 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if answer.Required && strings.TrimSpace(answer.Answer) == "" {
-				entry.Blockers = append(entry.Blockers, fmt.Sprintf("A required question has no answer yet: %q", answer.Label))
+				entry.Blockers = append(entry.Blockers, store.UnansweredBlocker(answer.Label))
 			}
 		}
 		if declarations > 0 {
@@ -172,6 +185,9 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 			entry.Notices = append(entry.Notices, fmt.Sprintf("%d voluntary equal-opportunity or demographic questions were left blank; this software does not answer them. Complete them on the employer's form if you wish.", len(form.Skipped)))
 		}
 	}
+
+	entry.Notices = append(entry.Notices, corrected.notices...)
+	entry.CorrectionsKnown, entry.CorrectionsDropped = corrected.known, corrected.dropped
 
 	// Contact details an employer will require regardless of channel.
 	if strings.TrimSpace(profile.Email) == "" {
@@ -196,7 +212,7 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 
 	saved, err := s.Store.SaveOutboxEntry(ctx, uid, entry)
-	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) {
+	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) || errors.Is(err, store.ErrOutboxCorrected) {
 		problem(w, 409, err.Error())
 		return
 	}
@@ -233,8 +249,9 @@ func takesDocument(field ats.Field) bool {
 
 // answerForm resolves every question on a published form. Resume and cover
 // letter fields are filled from the composed application rather than the answer
-// bank, and demographic questions never reach here at all.
-func (s *Server) answerForm(ctx context.Context, uid string, form ats.Form, profile models.Profile, job models.JobWithMatch) ([]models.OutboxAnswer, int) {
+// bank, and demographic questions never reach here at all. A wording the user
+// accepted for a question stands before anything else.
+func (s *Server) answerForm(ctx context.Context, uid string, form ats.Form, profile models.Profile, job models.JobWithMatch, kept ...*keptCorrections) ([]models.OutboxAnswer, int) {
 	service := s.answerService(ctx)
 	subject := answers.Subject{
 		Profile:   profile,
@@ -269,6 +286,12 @@ func (s *Server) answerForm(ctx context.Context, uid string, form ats.Form, prof
 			// with one would hide that the form still needs something.
 			answer.Source, answer.NeedsReview = "upload", true
 		default:
+			if len(kept) > 0 {
+				if corrected, ok := kept[0].answer(field, answer); ok {
+					answer = corrected
+					break
+				}
+			}
 			resolution, err := service.Resolve(ctx, uid, answers.Question{
 				Text: field.Label, Kind: field.Type, Options: field.Options, MaxLength: field.MaxLength,
 			}, subject)

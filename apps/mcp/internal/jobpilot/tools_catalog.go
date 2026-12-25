@@ -30,7 +30,7 @@ type importJobInput struct {
 
 type sourceInput struct {
 	Provider            string `json:"provider" jsonschema:"remotive, greenhouse, lever, ashby, smartrecruiters, or arbeitnow"`
-	Name                string `json:"name" jsonschema:"A label for this source"`
+	Name                string `json:"name" jsonschema:"Its label"`
 	Identifier          string `json:"identifier,omitempty" jsonschema:"Board token or company slug; required for greenhouse, lever, ashby and smartrecruiters"`
 	SearchQuery         string `json:"search_query,omitempty" jsonschema:"Positive OR terms; required for remotive. On an employer board, only titles containing one are kept"`
 	ExcludedSearchQuery string `json:"excluded_search_query,omitempty" jsonschema:"Negative NOT terms: arbeitnow checks whole postings, employer boards check titles; ignored for remotive"`
@@ -59,8 +59,8 @@ type setFiltersInput struct {
 	Currency             *string  `json:"currency,omitempty"`
 	MaxAgeDays           *int     `json:"max_age_days,omitempty" jsonschema:"Older postings are rejected; 0 turns it off"`
 
-	RejectEligibilityRequirements *bool `json:"reject_eligibility_requirements,omitempty" jsonschema:"Reject citizenship, permanent residency or clearance requirements; defaults to false"`
-	RejectUnlistedLanguages       *bool `json:"reject_unlisted_languages,omitempty" jsonschema:"Reject required languages absent from the profile; defaults to false"`
+	RejectEligibilityRequirements *bool `json:"reject_eligibility_requirements,omitempty" jsonschema:"Reject citizenship, permanent residency or clearance requirements"`
+	RejectUnlistedLanguages       *bool `json:"reject_unlisted_languages,omitempty" jsonschema:"Reject required languages absent from the profile"`
 }
 
 var remoteTypes = []string{"remote", "hybrid", "onsite"}
@@ -165,8 +165,8 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Name:  "import_job",
 		Title: "Import a job posting",
 		Description: "Add one job to the shared catalog by hand and evaluate it for the user, for a posting discovery does not cover. " +
-			"A job the user's rules reject is still imported and returned with rejected set and its reasons listed; it stays visible for explanation but cannot be applied to. " +
-			"An identical posting already in the catalog is reused rather than duplicated.",
+			"A job the user's rules reject is still imported and returned with rejected set and its reasons listed. " +
+			"An identical posting is reused.",
 		// Repeating an import re-uses the catalog row and upserts the match.
 		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in importJobInput) (*mcp.CallToolResult, ImportedJob, error) {

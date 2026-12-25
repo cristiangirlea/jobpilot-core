@@ -101,6 +101,8 @@ var accountSections = []AccountSection{
 		table: "application_follow_ups", where: `t.application_id IN (SELECT id FROM applications WHERE user_id=$1)`},
 	{Key: "outbox", Description: "Applications prepared for you to review: the form, the answers, the cover letter, which CV goes with it, and whether it was approved and sent.",
 		table: "application_outbox", where: ownRows, extra: jobOfOutbox},
+	{Key: "outbox_corrections", Description: "Wordings proposed for the cover letters and answers of those applications, what each rests on, and what you decided.",
+		table: "outbox_corrections", where: ownRows},
 	{Key: "answers", Description: "Your answers to application questions.",
 		table: "answer_bank", where: ownRows, extra: jobOfAnswer},
 	{Key: "application_history", Description: "Earlier applications you imported from elsewhere.",

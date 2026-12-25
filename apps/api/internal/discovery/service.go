@@ -375,6 +375,10 @@ func (s *Service) prepare(ctx context.Context, userID string, job models.Job, ev
 	if err != nil {
 		return false, err
 	}
+	// The draft stays one, and preparing it says what to correct.
+	if len(generator.ProfileProblems(profile)) > 0 {
+		return false, nil
+	}
 	docs := generator.Generate(profile, job, evaluation)
 	if err = s.Store.SaveDocuments(ctx, userID, job.ID, docs); err != nil {
 		return false, err

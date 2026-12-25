@@ -12,7 +12,7 @@ import (
 
 // ownNotices are the sentences that take an approval back.
 var ownNotices = []string{ApprovalWithdrawnNotice, CVWithdrawnNotice, CVDeletedNotice, CVChoiceNotice, CVOldFactsNotice, cvDeletedReplaced,
-	AnswerWithdrawnNotice, ProfileAnswerNotice, SimilarAnswerNotice, SelectionsNotice, factsDuringNotice, factsWithdrawnNotice}
+	AnswerWithdrawnNotice, ProfileAnswerNotice, SimilarAnswerNotice, SelectionsNotice, factsDuringNotice, factsWithdrawnNotice, CorrectionWithdrawnNotice}
 
 // changedSinceApproval stands for a refusal that names an answer or a posting.
 const changedSinceApproval = "Something this application carries or its posting no longer was as you approved it, so nothing was sent."

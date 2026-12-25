@@ -124,6 +124,9 @@ var fixedValues = map[string]any{
 	"job_matches.rejected":                false,
 	"jobs.discovered_at":                  nil, // pasted in
 	"jobs.source_id":                      nil,
+	"outbox_corrections.target":           "answer",
+	"outbox_corrections.proposed_by":      "agent",
+	"outbox_corrections.status":           "accepted",
 	"profile_repairs.status":              "applied",
 }
 

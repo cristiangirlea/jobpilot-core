@@ -209,7 +209,7 @@ func TestEndToEnd(t *testing.T) {
 		"get_ai_status": true, "list_answers": true, "resolve_screening_answers": true,
 		"save_answer": true, "approve_answer": true, "list_cvs": true, "get_cv": true,
 		"upload_cv": true, "approve_cv": true, "tailor_cv_for_job": true, "compose_application": true,
-		"propose_profile_repair": true, "get_profile_repairs": true, "list_outbox": true, "get_outbox_entry": true, "cancel_outbox_entry": true,
+		"propose_profile_repair": true, "get_profile_repairs": true, "list_outbox": true, "get_outbox_entry": true, "cancel_outbox_entry": true, "propose_outbox_correction": true,
 		"detect_board": true, "list_board_suggestions": true,
 		"report_job_unavailable": true, "set_filters": true, "list_pending_decisions": true,
 		"prepare_interview": true,
@@ -615,6 +615,22 @@ func TestEndToEnd(t *testing.T) {
 		}
 		if _, text, isErr = call("get_outbox_entry", map[string]any{"outbox_id": ghOutbox}); isErr || !strings.Contains(text, "withdrew that approval") {
 			t.Fatalf("the notice must still be readable afterwards: %s", text)
+		}
+		// A proposed wording is read back and changes nothing; using it is the user's.
+		read, text, isErr := call("get_outbox_entry", map[string]any{"outbox_id": ghOutbox})
+		if isErr {
+			t.Fatalf("get_outbox_entry: %s", text)
+		}
+		if _, text, isErr = call("propose_outbox_correction", map[string]any{"outbox_id": ghOutbox, "version": read["version"], "cover_letter": "Dear team, a proposed letter.", "basis": "The end-to-end test."}); isErr {
+			t.Fatalf("propose_outbox_correction: %s", text)
+		}
+		now, text, isErr := call("get_outbox_entry", map[string]any{"outbox_id": ghOutbox})
+		proposed, _ := now["corrections"].([]any)
+		if isErr || len(proposed) != 1 || now["cover_letter"] != read["cover_letter"] || now["version"] != read["version"] || now["status"] != "ready" {
+			t.Fatalf("a proposal must wait beside an unchanged entry: %s", text)
+		}
+		if x, _ := proposed[0].(map[string]any); x["text"] != "Dear team, a proposed letter." || x["proposed_by"] != "agent" || x["status"] != "pending" {
+			t.Fatalf("the proposal reads back as %v", x)
 		}
 		// The user uploads and chooses another CV in the web app. A rebuild asked
 		// for through MCP keeps that choice, and both show it, up to the file
