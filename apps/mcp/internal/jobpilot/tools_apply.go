@@ -98,7 +98,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "get_ai_status",
 		Title:       "Get AI adapter status",
 		Description: "Report whether an AI provider is configured and which backup provider and model are available. With AI disabled, every answer and cover letter is deterministic.",
-		Annotations: readOnly("Get AI adapter status"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, AIStatus, error) {
 		out, err := c.AIStatus(ctx)
 		return nil, out, toolError(err)
@@ -109,7 +109,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Title: "List saved answers",
 		Description: "Return the reusable answer bank. Pending answers are drafts the user has not approved yet and are never reused until they do; approved ones are reused for similar questions. " +
 			"Show a pending answer's exact wording when asking the user to approve it.",
-		Annotations: readOnly("List saved answers"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in answerStatusInput) (*mcp.CallToolResult, AnswerList, error) {
 		status := strings.ToLower(strings.TrimSpace(in.Status))
 		switch status {
@@ -136,7 +136,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 			"Every resolution says where it came from (source: profile, bank, bank_similar, ai, ai_backup, template, or unanswered) and whether it still needs review. ai_backup: written by the backup model; the user must read and approve it. Anything marked needs_review is a draft: show the user its exact wording before it is used anywhere, and approve it with approve_answer only once they confirm. " +
 			"Questions about protected characteristics are never answered, and declarations the user must make personally are left blank on purpose.",
 		// Drafts are persisted unapproved, which is a write.
-		Annotations: writeTool("Answer screening questions", false),
+		Annotations: writeTool(false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in resolveInput) (*mcp.CallToolResult, ResolvedAnswers, error) {
 		if strings.TrimSpace(in.JobID) == "" {
 			return nil, ResolvedAnswers{}, errors.New("job_id is required")
@@ -168,7 +168,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Description: "Add an answer to the bank for reuse on similar questions. It is saved unapproved unless the user has read this exact wording and confirmed it, " +
 			"because an unapproved answer is never reused and that is the safe default. Use only facts from the profile or an uploaded CV. " +
 			"Ask the user where it applies: every job, this kind of role, or this job only; the narrowest match wins.",
-		Annotations: writeTool("Save an answer", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in saveAnswerInput) (*mcp.CallToolResult, AnswerEntry, error) {
 		if strings.TrimSpace(in.QuestionText) == "" {
 			return nil, AnswerEntry{}, errors.New("question_text is required")
@@ -195,7 +195,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Title: "Approve an answer",
 		Description: "Approve a saved answer so it can be reused, optionally replacing its wording first. Only call this after the user has read the exact text and said yes, " +
 			"and ask them where it applies: every job, this kind of role, or this job only.",
-		Annotations: writeTool("Approve an answer", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in approveAnswerInput) (*mcp.CallToolResult, AnswerEntry, error) {
 		if strings.TrimSpace(in.AnswerID) == "" {
 			return nil, AnswerEntry{}, errors.New("answer_id is required")
@@ -216,7 +216,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "list_cvs",
 		Title:       "List CVs",
 		Description: "Return the user's uploaded and tailored CVs: kind is base for an upload or tailored for one written for a job, and only an approved CV is ever reused. The CV text is omitted here; call get_cv for one. upload_cv adds a PDF or DOCX; other formats go through the web app.",
-		Annotations: readOnly("List CVs"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CVList, error) {
 		cvs, err := c.CVs(ctx)
 		if err != nil {
@@ -234,7 +234,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Description: "Return one CV with its extracted text and the fields read out of it. The parsed warnings list says what could not be read, which is worth telling the user about. " +
 			"For a tailored CV, parsed.text_layer reports contact integrity, reading order, and posting keyword coverage; parsed.blockers lists PDF failures that prevent approval. Show the findings to the user. A keyword gap is unsupported by stored facts and must never be added; there is no ATS pass percentage. " +
 			"These facts, with the profile, are the only source for anything written on the user's behalf.",
-		Annotations: readOnly("Get a CV"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cvInput) (*mcp.CallToolResult, CVDocument, error) {
 		if strings.TrimSpace(in.CVID) == "" {
 			return nil, CVDocument{}, errors.New("cv_id is required")
@@ -248,7 +248,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Title: "Upload a CV",
 		Description: "Upload a .pdf or .docx CV the user asked for, from the folder JOBPILOT_CV_DIR allows (off when unset; nothing outside it). " +
 			"It is stored unapproved: show its parsed warnings in the exact words returned, and approve it only after the user reads it. The file of an approved CV is refused.",
-		Annotations: writeTool("Upload a CV", false),
+		Annotations: writeTool(false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in uploadCVInput) (*mcp.CallToolResult, CVDocument, error) {
 		file, err := readCVFile(c.cvDir, in.Path)
 		if err != nil {
@@ -272,7 +272,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "approve_cv",
 		Title:       "Approve a CV",
 		Description: "Approve a CV so it can be reused for similar roles. Only call this after the user has reviewed it. A changed file uploads as a new, unapproved CV. A tailored CV with parsed.blockers is refused with 409 naming them; show them to the user in the exact words returned.",
-		Annotations: writeTool("Approve a CV", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in approveCVInput) (*mcp.CallToolResult, CVDocument, error) {
 		if strings.TrimSpace(in.CVID) == "" {
 			return nil, CVDocument{}, errors.New("cv_id is required")
@@ -287,7 +287,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Title: "Choose or write a CV for a job",
 		Description: "Choose a CV for a job (decision: base, reused, or generated, with alignment from 0 to 1). Every role, employer, date and bullet is carried over unchanged; only the summary and emphasis differ. " +
 			"Check summary_source for ai_backup: written by the backup model; the user must read and approve it. A newly written CV is unapproved until the user reads it. Refused for rejected jobs.",
-		Annotations: writeTool("Choose or write a CV for a job", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobInput) (*mcp.CallToolResult, TailoredCV, error) {
 		if strings.TrimSpace(in.JobID) == "" {
 			return nil, TailoredCV{}, errors.New("job_id is required")
@@ -302,7 +302,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Description: "Assemble a complete application for a job into the outbox: a CV decision, a cover letter, and an answer for every field on the employer's form. " +
 			"This does not send anything. The entry waits for the user, who approves and sends it in the web app. " +
 			"Blockers say what stands in the way; show them verbatim. Recomposing replaces the entry and withdraws any approval it had. Refused for rejected jobs.",
-		Annotations: writeTool("Compose an application into the outbox", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobInput) (*mcp.CallToolResult, OutboxDetail, error) {
 		if strings.TrimSpace(in.JobID) == "" {
 			return nil, OutboxDetail{}, errors.New("job_id is required")
@@ -318,7 +318,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "list_outbox",
 		Title:       "List composed applications",
 		Description: "Return composed applications with their status and any blockers. Approving and sending happen in the web app, not here.",
-		Annotations: readOnly("List composed applications"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in outboxStatusInput) (*mcp.CallToolResult, OutboxList, error) {
 		entries, err := c.Outbox(ctx, strings.ToLower(strings.TrimSpace(in.Status)))
 		if err != nil {
@@ -336,7 +336,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Title: "Get a composed application",
 		Description: "Return one composed application in full: the cover letter (cover_letter_source: ai, ai_backup or template), every form answer with where it came from (source: profile, bank, bank_similar, ai, ai_backup, template, cv, cover_letter, declaration, or unanswered), and any blockers or notices. ai_backup: written by the backup model; the user must read and approve it. " +
 			"Anything marked needs_review is a draft the user must read. Never describe an entry as approved or sent.",
-		Annotations: readOnly("Get a composed application"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in outboxInput) (*mcp.CallToolResult, OutboxDetail, error) {
 		if strings.TrimSpace(in.OutboxID) == "" {
 			return nil, OutboxDetail{}, errors.New("outbox_id is required")
@@ -352,7 +352,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "cancel_outbox_entry",
 		Title:       "Cancel a composed application",
 		Description: "Withdraw a composed application from the outbox. Reversible: composing again rebuilds it.",
-		Annotations: writeTool("Cancel a composed application", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in outboxInput) (*mcp.CallToolResult, OutboxDetail, error) {
 		if strings.TrimSpace(in.OutboxID) == "" {
 			return nil, OutboxDetail{}, errors.New("outbox_id is required")
@@ -368,7 +368,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "detect_board",
 		Title:       "Detect a job board",
 		Description: "Read a careers page or posting URL and work out which board provider and identifier it uses, ready for add_discovery_source. The link itself is never fetched; a careers-site link to a Greenhouse job (gh_jid) is looked up at Greenhouse.",
-		Annotations: readOnly("Detect a job board"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in detectBoardInput) (*mcp.CallToolResult, DetectedBoard, error) {
 		if strings.TrimSpace(in.URL) == "" {
 			return nil, DetectedBoard{}, errors.New("url is required: paste a link to a company's job board or one of its postings")
@@ -381,7 +381,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:        "list_board_suggestions",
 		Title:       "List suggested boards",
 		Description: "Return a curated list of employer job boards known to work as discovery sources, for when the user does not have one in mind.",
-		Annotations: readOnly("List suggested boards"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, BoardSuggestionList, error) {
 		suggestions, err := c.BoardSuggestions(ctx)
 		if err != nil {

@@ -181,7 +181,7 @@ func clip(s string) string {
 }
 
 func addProfileRepairTools(s *mcp.Server, c *Client) {
-	addTool(s, &mcp.Tool{Name: "propose_profile_repair", Title: "Propose profile repair", Description: "Propose a profile correction, from one stored base CV (source_cv_id) or as changes: get_profile fields with new values the user gave you; for experiences, skills and projects a list of rows, each a stored id with the values to change or remove:true, or a new row. Changes nothing: the user reviews each change in the web app at /profile/repairs, so never say the profile was updated. Returns the proposal id, warnings to show in their exact words, and what would change. Applying a CV replaces the role and skill lists; pay, preferences, authorization, notice and projects stay.", Annotations: writeTool("Propose profile repair", false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairSourceInput) (*mcp.CallToolResult, repairResult, error) {
+	addTool(s, &mcp.Tool{Name: "propose_profile_repair", Title: "Propose profile repair", Description: "Propose a profile correction, from one stored base CV (source_cv_id) or as changes: get_profile fields with new values the user gave you; for experiences, skills and projects a list of rows, each a stored id with the values to change or remove:true, or a new row. Changes nothing: the user reviews each change in the web app at /profile/repairs, so never say the profile was updated. Returns the proposal id, warnings to show in their exact words, and what would change. Applying a CV replaces the role and skill lists; pay, preferences, authorization, notice and projects stay.", Annotations: writeTool(false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairSourceInput) (*mcp.CallToolResult, repairResult, error) {
 		if (strings.TrimSpace(in.SourceCVID) == "") == (len(in.Changes) == 0) {
 			return nil, repairResult{}, errors.New("either source_cv_id or changes is required")
 		}
@@ -192,7 +192,7 @@ func addProfileRepairTools(s *mcp.Server, c *Client) {
 		view, err := viewRepair(raw)
 		return nil, repairResult{Proposal: view}, err
 	})
-	addTool(s, &mcp.Tool{Name: "get_profile_repairs", Title: "Read profile repairs", Description: "Without proposal_id: the latest 100 profile repair proposals with their status (pending, applied, rejected, restored). With proposal_id: that proposal's warnings and changes, as propose_profile_repair returns them. A pending proposal has changed nothing. Applying, rejecting and restoring happen only in the web app at /profile/repairs.", Annotations: readOnly("Read profile repairs")}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairReadInput) (*mcp.CallToolResult, repairResult, error) {
+	addTool(s, &mcp.Tool{Name: "get_profile_repairs", Title: "Read profile repairs", Description: "Without proposal_id: the latest 100 profile repair proposals with their status (pending, applied, rejected, restored). With proposal_id: that proposal's warnings and changes, as propose_profile_repair returns them. A pending proposal has changed nothing. Applying, rejecting and restoring happen only in the web app at /profile/repairs.", Annotations: readOnly()}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairReadInput) (*mcp.CallToolResult, repairResult, error) {
 		var raw json.RawMessage
 		if in.ProposalID == "" {
 			err := c.get(ctx, "/api/profile/repairs", &raw)

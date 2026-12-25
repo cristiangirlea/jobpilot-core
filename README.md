@@ -798,6 +798,23 @@ per user across sources, so namespace them (for example `archive:receipt:123`). 
 and requisitions must be supplied consistently; this slice does not infer ATS/aggregator aliases
 or compare against live catalog applications (#171).
 
+What later became of an imported application is added beside it, never into it.
+`POST /api/application-history/{id}/outcomes` (MCP: `add_external_outcome`) takes
+`{outcome, mode, preview_token, reviewed}`; the outcome holds `event_key`, unique per user and piece
+of evidence, `status` (`interview`, `rejected`, `offer` or `withdrawn`), `source`, `evidence_ref`,
+`evidence_kind` (`interview`, `rejection`, `offer` or `user_confirmation`; a receipt or an alert
+proves no outcome) and `occurred_at`, empty when unknown. `recorded_at` is separate. It is previewed and
+committed like an import: a repeat is `unchanged`, the same key with other facts is a `conflict`, and a
+preview from before another outcome was recorded no longer commits. When dates disagree or the
+evidence does not settle which outcome is the last, the preview says `review` with its reasons, and
+the commit needs `reviewed: true`. One application holds at most 50 outcomes.
+
+The list keeps the import and every outcome as recorded, and adds what they amount to:
+`latest_status`, `latest_outcome_at` and `outcome_unclear`. Dates decide which outcome is the last,
+whatever order they were recorded in; without dates a decision follows an interview; what still
+leaves two different answers is marked unclear. Job pages and the history filter use the latest
+outcome, and an import that proved no application counts once an outcome does.
+
 Read back through `GET /api/application-history`, `list_external_applications` in MCP, or the
 External application history section on `/applications`. MCP imports use
 `import_external_application` with the same body. Historical URLs are text references, with no
@@ -1027,8 +1044,9 @@ go run ./cmd/extract --dry-run
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/application-history` | Private external history; `limit` 1–100 (default 50), follow `next` with `after` |
+| `GET` | `/api/application-history` | Private external history; `limit` 1–100 (default 50), follow `next` with `after`; a page of very large records ends early |
 | `POST` | `/api/application-history/import` | Preview or commit immutable external history; write scope required |
+| `POST` | `/api/application-history/{id}/outcomes` | Preview or commit a later outcome of an imported application, which stays as it is; write scope required |
 | `GET`, `POST` | `/api/applications` | List or create applications |
 | `GET` | `/api/applications/{id}` | Application, documents, and follow-up drafts |
 | `POST` | `/api/applications/{id}/follow-up` | Save a follow-up draft, never send; at most two (409 after two) |
@@ -1111,7 +1129,7 @@ claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Aut
 
 On startup the server reads `GET /api/health`, and reads it again before a contract-dependent call once the last read is five minutes old, since one `--http` server outlives upgrades and rollbacks of the API. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the oldest one the server works with safely is also a warning, and the one tool where that would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly. Against an API that is only older than some tools, those tools say so when they are called: that the API must be updated.
 
-The catalog an agent host downloads at the start of every session is 40,923 bytes for 48 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,726 bytes for 49 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1129,7 +1147,8 @@ The catalog an agent host downloads at the start of every session is 40,923 byte
 | `add_to_blacklist` | write | Exclude a company and re-score the user's jobs; removal stays in the web app |
 | `set_filters` | write | Create a filter preset or change one by id: only the named rules change, including `history_mode`, `history_lookback`, `history_since`, and opt-in `reject_eligibility_requirements` and `reject_unlisted_languages` (both default off); `active` makes it the only active one, and every save re-scores the user's jobs; if another save changed the preset meanwhile, it reads it again and reapplies only its own changes |
 | `import_external_application` | write | Preview external history, then commit with the returned token; no catalog job or sending |
-| `list_external_applications` | read | Private external history with original dates, evidence and CV reference; paginated |
+| `add_external_outcome` | write | Preview, then commit, what later became of an imported application; the import and earlier outcomes stay |
+| `list_external_applications` | read | Private external history with original dates, evidence and CV reference, later outcomes and the latest one; paginated |
 | `list_applications` | read | Applications with their job, optionally filtered by status |
 | `get_application` | read | One application with its generated documents and blocked state |
 | `get_dashboard` | read | Pipeline metrics, top matches, and next actions |
@@ -1297,6 +1316,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `043_llm_cache_owner.sql` | Gives each cached model answer the account it was written for, and deletes the ones from before, whose account is unknown. None can be stored without an account any more |
 | `046_employer_lookup.sql` | Adds `jobs.employer_lookup_after`: when an aggregator that named no employer page may be asked again |
 | `047_profile_facts_corrected.sql` | Records when a correction last replaced facts of the profile (`facts_corrected_at`) and, on a tailored CV, the correction it was written after (`facts_as_of`), so an older one is not picked by itself |
+| `049_external_outcomes.sql` | Later outcomes of imported applications (`external_application_outcomes`), the latest one worked out from them, and the history rule's view of the import reading it |
 
 Core entities:
 

@@ -23,6 +23,50 @@ type ExternalApplication struct {
 	ID string `json:"id"`
 	ExternalApplicationInput
 	ImportedAt time.Time `json:"imported_at"`
+	// Outcomes were added after the import, in the order they were recorded.
+	Outcomes []ExternalOutcome `json:"outcomes,omitempty"`
+	// LatestStatus is worked out from the import and its outcomes, and
+	// OutcomeUnclear says that they do not settle it.
+	LatestStatus    string `json:"latest_status"`
+	LatestOutcomeAt string `json:"latest_outcome_at"`
+	OutcomeUnclear  bool   `json:"outcome_unclear"`
+}
+
+// ExternalOutcomeInput is what later became of an imported application, with
+// its evidence. OccurredAt stays empty when unknown.
+type ExternalOutcomeInput struct {
+	EventKey     string `json:"event_key"`
+	Status       string `json:"status"`
+	OccurredAt   string `json:"occurred_at,omitempty"`
+	Source       string `json:"source"`
+	EvidenceRef  string `json:"evidence_ref"`
+	EvidenceKind string `json:"evidence_kind"`
+}
+
+type ExternalOutcome struct {
+	ID string `json:"id"`
+	ExternalOutcomeInput
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+type OutcomeImport struct {
+	Outcome      ExternalOutcomeInput `json:"outcome"`
+	Mode         string               `json:"mode,omitempty"` // preview or commit
+	PreviewToken string               `json:"preview_token,omitempty"`
+	// Reviewed acknowledges the preview's reasons for a review.
+	Reviewed bool `json:"reviewed,omitempty"`
+}
+
+type OutcomePreview struct {
+	Action       string   `json:"action"` // create, unchanged, conflict, review
+	Reasons      []string `json:"reasons"`
+	PreviewToken string   `json:"preview_token"`
+	// Application is as it is stored, and after a commit with the outcome.
+	Application ExternalApplication `json:"application"`
+	// What the application's latest outcome is with this one added.
+	LatestStatus    string `json:"latest_status"`
+	LatestOutcomeAt string `json:"latest_outcome_at"`
+	OutcomeUnclear  bool   `json:"outcome_unclear"`
 }
 
 type HistoryImport struct {

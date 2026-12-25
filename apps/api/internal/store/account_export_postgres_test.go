@@ -47,7 +47,7 @@ var expectedSections = map[string]string{
 	"projects": "projects", "profile_repairs": "profile_repairs", "cvs": "cv_documents", "excluded_companies": "company_blacklist", "filters": "filter_presets",
 	"pasted_jobs": "jobs", "job_matches": "job_matches", "job_reports": "job_reports", "applications": "applications", "application_documents": "application_documents",
 	"application_events": "application_events", "application_follow_ups": "application_follow_ups", "outbox": "application_outbox", "answers": "answer_bank",
-	"application_history": "external_application_history", "job_links_opened": "outbound_clicks", "notifications": "notifications", "ai_answers": "llm_cache",
+	"application_history": "external_application_history", "application_history_outcomes": "external_application_outcomes", "job_links_opened": "outbound_clicks", "notifications": "notifications", "ai_answers": "llm_cache",
 	"settings": "discovery_settings", "discovery_sources": "discovery_sources", "discovery_runs": "discovery_runs",
 }
 

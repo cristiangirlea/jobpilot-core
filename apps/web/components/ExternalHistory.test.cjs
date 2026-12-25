@@ -80,3 +80,24 @@ test("a failed load shows its reason and leaves Load more usable",async()=>{
   assert.deepEqual(view.items,[]);
   assert.deepEqual(view.busy,[true,false]);
 });
+
+test("later outcomes are listed under the unchanged import, the latest in the heading",()=>{
+  const outcomes=[{id:"o1",event_key:"k1",status:"interview",occurred_at:"",source:"synthetic archive",evidence_kind:"interview",evidence_ref:"archive:<b>i-1</b>",recorded_at:"2026-02-02T00:00:00Z"},
+    {id:"o2",event_key:"k2",status:"rejected",occurred_at:"2024-03-01",source:"synthetic archive",evidence_kind:"rejection",evidence_ref:"archive:r-1",recorded_at:"2026-02-03T00:00:00Z"}];
+  const {html}=mount({items:[{...record,outcomes,latest_status:"rejected",latest_outcome_at:"2024-03-01",outcome_unclear:false}]});
+  const text=html.replace(/<[^>]+>/g," ").replace(/\s+/g," ");
+  assert.match(text,/Role unknown · rejected/);
+  assert.match(text,/The import above is unchanged and says applied\./);
+  assert.match(text,/interview · date unknown/);
+  assert.match(text,/rejected · 2024-03-01/);
+  assert.match(text,/rejection: archive:r-1, from synthetic archive\. Recorded 2026-02-03T00:00:00Z/);
+  assert.doesNotMatch(text,/unclear|does not settle/);
+  assert.ok(html.includes("archive:&lt;b&gt;i-1&lt;/b&gt;"));
+  const long="r".repeat(2000);
+  assert.match(mount({items:[{...record,outcomes:[{...outcomes[0],evidence_ref:long}],latest_status:"interview",latest_outcome_at:"",outcome_unclear:false}]}).html,new RegExp(`<li class="break-words"[^>]*>(?:(?!</li>)[^])*${long}`));
+  for(const markup of ["<b>","<a ","<button"])assert.ok(!html.includes(markup),markup);
+  const unclear=mount({items:[{...record,outcomes,latest_status:"rejected",latest_outcome_at:"",outcome_unclear:true}]}).html.replace(/<[^>]+>/g," ");
+  assert.match(unclear,/rejected\s*\(unclear\)/);
+  assert.match(unclear,/does not settle which outcome is the latest/);
+  assert.doesNotMatch(mount({items:[{...record,latest_status:"applied",latest_outcome_at:"",outcome_unclear:false}]}).html,/Later outcomes/);
+});

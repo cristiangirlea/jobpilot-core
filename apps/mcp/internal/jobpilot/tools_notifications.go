@@ -95,7 +95,7 @@ func addNotificationTools(s *mcp.Server, c *Client) {
 		Description: "Return everything waiting for the user, oldest first: unapproved answers and CVs, and applications to review, approve or finish. " +
 			"Each item has a kind, a title, detail, and how_to_resolve, which says what you may do about it. Ask the user about one item at a time, show unapproved text and blockers in the exact words returned, and never approve anything without the user's explicit word. " +
 			"Items resolve on their own once the underlying thing is approved, cancelled or deleted. When next is set, more items follow: call again with after set to it.",
-		Annotations: readOnly("List what waits for the user"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in pendingDecisionsInput) (*mcp.CallToolResult, PendingDecisions, error) {
 		state := "open"
 		if in.IncludeResolved {

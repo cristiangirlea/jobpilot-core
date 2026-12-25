@@ -22,6 +22,7 @@ export function ApplicationHistory({history}:{history?:History}){
    <p>{relations[entry.relation]}{entry.title_changed&&" - title changed since"}</p>
    <p>Applied: {entry.date_unknown||!entry.applied_at?"Unknown date":entry.applied_at} - {entry.status}</p>
    {entry.outcome_at&&<p>Outcome date: {entry.outcome_at}</p>}
+   {entry.outcome_unclear&&<p>The recorded evidence does not settle the latest outcome. All of it is under External application history on the Applications page.</p>}
    {entry.requisition&&<p>Requisition: {entry.requisition}</p>}
    <p>Source: {entry.source}</p><p>Evidence: {entry.evidence_kind} - {entry.evidence_ref}</p>
    {!entry.in_window&&<p className="muted">Outside the lookback</p>}

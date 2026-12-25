@@ -85,6 +85,10 @@ func TestHistoryAuthorizationPostgres(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	var committed models.HistoryPreview
+	if e = json.Unmarshal(w.Body.Bytes(), &committed); e != nil {
+		t.Fatal(e)
+	}
 	in.Record.EvidenceRef = "changed"
 	w = request("POST", "/api/application-history/import", rw, in)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "reconciliation") {
@@ -92,6 +96,40 @@ func TestHistoryAuthorizationPostgres(t *testing.T) {
 	}
 	w = request("GET", "/api/application-history", read, nil)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "2023-02-01") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	later := models.OutcomeImport{Outcome: models.ExternalOutcomeInput{EventKey: "history-api:2", Status: "interview", OccurredAt: "2023-02-20", Source: "synthetic", EvidenceKind: "interview", EvidenceRef: "archive:2"}}
+	outcomes := "/api/application-history/" + committed.Record.ID + "/outcomes"
+	for _, token := range []string{"", read} {
+		if w = request("POST", outcomes, token, later); w.Code != 401 && w.Code != 403 {
+			t.Fatal("write scope of an outcome", w.Code, w.Body.String())
+		}
+	}
+	for _, target := range []string{outcomes, "/api/application-history/not-an-id/outcomes"} {
+		if w = request("POST", target, bobSession, later); w.Code != 404 || strings.Contains(w.Body.String(), "Synthetic") {
+			t.Fatal("an outcome on another account's application", w.Code, w.Body.String())
+		}
+	}
+	var shown models.OutcomePreview
+	if w = request("POST", outcomes, rw, later); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &shown) != nil || shown.Action != "create" || shown.LatestStatus != "rejected" {
+		t.Fatal("an older outcome previewed", w.Code, w.Body.String())
+	}
+	later.Mode = "commit"
+	if w = request("POST", outcomes, rw, later); w.Code != 409 || !strings.Contains(w.Body.String(), "preview_token") {
+		t.Fatal("committed without its preview", w.Code, w.Body.String())
+	}
+	later.PreviewToken = shown.PreviewToken
+	if w = request("POST", outcomes, rw, later); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	later.Outcome.EvidenceKind = "alert"
+	if w = request("POST", outcomes, rw, later); w.Code != 422 || !strings.Contains(w.Body.String(), "prove no outcome") {
+		t.Fatal("an alert as an outcome", w.Code, w.Body.String())
+	}
+	if w = request("POST", outcomes, rw, map[string]any{"outcome": later.Outcome, "body": "Dear applicant"}); w.Code != 400 {
+		t.Fatal("an unknown field", w.Code, w.Body.String())
+	}
+	if w = request("GET", "/api/application-history", read, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "archive:2") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = request("GET", "/api/application-history?after=not-a-cursor", read, nil)

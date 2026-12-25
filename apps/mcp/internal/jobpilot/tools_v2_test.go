@@ -3,7 +3,9 @@ package jobpilot
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -165,6 +167,7 @@ func TestToolCatalogV2(t *testing.T) {
 		"list_blacklist": true, "add_to_blacklist": false,
 		"get_discovery_settings": true, "set_discovery_settings": false,
 		"update_discovery_source": false, "find_jobs_for_profile": false, "get_catalog_summary": true,
+		"list_external_applications": true, "add_external_outcome": false,
 	}
 	// The core tools and their hints. The apply-engine set, and which tools
 	// must never exist, are covered by TestApplyToolCatalog.
@@ -183,6 +186,9 @@ func TestToolCatalogV2(t *testing.T) {
 		}
 		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != readOnly {
 			t.Errorf("%s: readOnlyHint should be %v", tool.Name, readOnly)
+		}
+		if a := tool.Annotations; tool.Name == "add_external_outcome" && (!a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint || !strings.Contains(tool.Description, "show the user any reasons")) {
+			t.Errorf("%s: a repeatable write that destroys nothing, stays here and is reviewed: %+v %s", tool.Name, a, tool.Description)
 		}
 		if strings.Contains(tool.Name, "outbound") || strings.Contains(tool.Name, "delete") {
 			t.Errorf("%s: attribution and deletes stay out of the tool set", tool.Name)
@@ -381,5 +387,35 @@ func TestBlockedMessageMatchesTheAPIWording(t *testing.T) {
 	const fromAPI = "application actions are blocked for this rejected job"
 	if blockedMessage != fromAPI {
 		t.Fatalf("blockedMessage is %q but apps/api/internal/store.ErrApplicationBlocked says %q; update both together", blockedMessage, fromAPI)
+	}
+}
+
+// The largest pages the API gives, 4 MiB, reach the host whole, one after another.
+func TestLargeHistoryPagesAreRead(t *testing.T) {
+	big := strings.Repeat(`"`, 2<<20) // 4 MiB as JSON
+	pages := map[string]HistoryPage{
+		"":  {Items: []ExternalApplication{{ID: "a"}}, Next: "a"},
+		"a": {Items: []ExternalApplication{{ID: "b"}}},
+	}
+	for _, page := range pages {
+		page.Items[0].EvidenceRef = big
+	}
+	cs := connectTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(pages[r.URL.Query().Get("after")])
+	}))
+	after := ""
+	for _, want := range []struct{ id, next string }{{"a", "a"}, {"b", ""}} {
+		res, text := call(t, cs, "list_external_applications", map[string]any{"after": after, "limit": 100})
+		if res.IsError {
+			t.Fatal(text)
+		}
+		page := res.StructuredContent.(map[string]any)
+		item := page["items"].([]any)[0].(map[string]any)
+		if item["evidence_ref"] != big {
+			t.Errorf("%s came cut or changed", item["id"])
+		}
+		if after, _ = page["next"].(string); item["id"] != want.id || after != want.next {
+			t.Fatalf("read %v, next %q; want %+v", item["id"], after, want)
+		}
 	}
 }
