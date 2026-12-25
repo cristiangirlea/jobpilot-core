@@ -1,7 +1,10 @@
--- Text of an address with plus signs and percent-encoded ASCII decoded.
+-- Text of an address with plus signs and percent-encoded characters decoded: printable ASCII, and the longer sequences
+-- that are well-formed UTF-8. Anything else stays as written.
 CREATE OR REPLACE FUNCTION query_decoded(raw text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-    SELECT coalesce(string_agg(CASE WHEN part[1]='+' THEN ' ' WHEN length(part[1])=3 THEN chr(get_byte(decode(substr(part[1], 2), 'hex'), 0)) ELSE part[1] END, '' ORDER BY n), '')
-    FROM regexp_matches(raw, '%[2-7][0-9A-Fa-f]|.', 'g') WITH ORDINALITY x(part, n)
+    SELECT coalesce(string_agg(CASE WHEN part[1]='+' THEN ' ' WHEN length(part[1])>1 THEN convert_from(decode(replace(part[1], '%', ''), 'hex'), 'UTF8') ELSE part[1] END, '' ORDER BY n), '')
+    FROM regexp_matches(raw, '%[2-7][0-9A-Fa-f]|%(?:C[2-9A-F]|D[0-9A-F])%[89AB][0-9A-F]'
+        || '|%(?:E0%[AB]|E[1-9ABCEF]%[89AB]|ED%[89])[0-9A-F]%[89AB][0-9A-F]'
+        || '|%(?:F0%[9AB]|F[1-3]%[89AB]|F4%8)[0-9A-F](?:%[89AB][0-9A-F]){2}|.', 'gi') WITH ORDINALITY x(part, n)
 $$;
 
 -- The first value of an address's query parameter as the API's form reader finds it: a pair with a semicolon or a

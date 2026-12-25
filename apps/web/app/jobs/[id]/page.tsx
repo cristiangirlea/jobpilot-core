@@ -14,6 +14,9 @@ import {Application,Documents,JobMatch,JobReport} from "@/lib/types";
 
 const labels:Record<string,string>={title_match:"Title",skill_match:"Skills",seniority_match:"Seniority",location_remote_match:"Location / remote",salary_match:"Compensation",domain_industry_match:"Industry",freshness:"Freshness"};
 const maximum=(key:string)=>key==="title_match"?25:key==="skill_match"?30:key==="seniority_match"?15:key==="location_remote_match"||key==="salary_match"?10:5;
+// Some boards' date is the last time they published the posting, and an aggregator's is when it listed it.
+const postedOn=(job:{source_provider?:string;source_name?:string})=>!job.source_provider?"Posted on"
+  :["greenhouse","lever"].includes(job.source_provider)?"First posted on":["ashby","smartrecruiters"].includes(job.source_provider)?"Posted on":`Listed by ${job.source_name||job.source_provider} on`;
 
 export default function JobDetail(){
   // The address holds a slug, or an id from a link made before slugs existed;
@@ -56,6 +59,7 @@ export default function JobDetail(){
     <ApplicationHistory history={job.application_history}/>
     <ClosedPosting job={job}/>
     {data.earlier_application&&!match.rejected&&<section className="mb-5 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900"><strong>Not applying again.</strong> {data.earlier_application}</section>}
+    {!!data.other_listings?.length&&!data.earlier_application&&!match.rejected&&open&&<section className="mb-5 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900"><strong>This posting is listed more than once.</strong> Apply through one listing only; JobPilot refuses the others after that. Also listed as <ul className="mt-1">{data.other_listings.map(x=><li key={x.id}><Link className="font-semibold underline" href={jobHref(x)}>{x.title} at {x.company}</Link>{x.source_name&&` (${x.source_name})`}</li>)}</ul></section>}
     <Notice message={notice}/>
     {outdated&&<section className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><strong>This job could not be read again.</strong> Whether it is still open is not known, so nothing can be done with it here until it is. <button type="button" className="font-semibold underline" disabled={!!busy} onClick={retry}>Try again</button></section>}
     {open&&(data.reported
@@ -63,6 +67,7 @@ export default function JobDetail(){
       :<p className="mb-5 text-sm text-ink/50">Posting gone or already filled? <button type="button" className="font-semibold underline" disabled={busy==="report"} onClick={report}>Report it as no longer available</button></p>)}
     {open&&<p className="mb-2 text-xs text-ink/50"><AvailabilityLine job={job}/></p>}
     <EarlierClosures items={data.earlier_closures}/>
+    {job.posted_at&&<p className="mb-2 text-xs text-ink/50">{postedOn(job)} {new Date(job.posted_at).toLocaleDateString(undefined,{timeZone:"UTC"})}.</p>}
     {job.referral_disclosure&&<div className="mb-4 rounded-xl bg-blue-50 px-4 py-3 text-xs text-blue-800">{job.referral_disclosure}</div>}
     {job.source_name&&<div className="mb-4 text-xs text-ink/50">Discovered via {job.source_provider==="remotive"?<a className="font-semibold text-moss" href="https://remotive.com/remote-jobs" target="_blank" rel="noreferrer">Remotive</a>:job.source_name}.
       {job.employer_url&&open&&<> Applies on the employer's own page at <span className="font-semibold text-ink/70">{hostOf(job.employer_url)}</span>, where the apply button takes you.</>}</div>}

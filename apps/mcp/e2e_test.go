@@ -1666,7 +1666,7 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 		if board == "fair-c" {
 			// One opening listed twice: the second is a repost under a new
 			// link two days later, as Arbeitnow reposts.
-			posting := `{"id":%d,"title":"Backend Engineer fair-c","updated_at":%q,"absolute_url":"https://example.test/fair-c/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`
+			posting := `{"id":%d,"title":"Backend Engineer fair-c","first_published":%q,"absolute_url":"https://example.test/fair-c/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`
 			older, newer := time.Now().Add(-48*time.Hour).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
 			_, _ = w.Write([]byte(`{"jobs":[` + fmt.Sprintf(posting, 301, older, 301) + "," + fmt.Sprintf(posting, 302, newer, 302) + `]}`))
 			return
@@ -1677,7 +1677,7 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 		}
 		var jobs []string
 		for i := 1; i <= 5; i++ {
-			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"%s %s %d","updated_at":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`,
+			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"%s %s %d","first_published":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`,
 				first+i, title, board, i, time.Now().UTC().Format(time.RFC3339), board, i))
 		}
 		_, _ = w.Write([]byte(`{"jobs":[` + strings.Join(jobs, ",") + `]}`))

@@ -247,6 +247,10 @@ type Evaluation struct {
 	MissingSkills    []string       `json:"missing_skills"`
 	RedFlags         []string       `json:"red_flags"`
 	Breakdown        map[string]int `json:"breakdown"`
+	// PostedAt and TextKey are the job's posting date and the MD5 of the
+	// description this evaluation used.
+	PostedAt *time.Time `json:"-"`
+	TextKey  string     `json:"-"`
 }
 
 type JobClosure struct {
@@ -268,6 +272,9 @@ type JobWithMatch struct {
 	// EarlierApplication is set on one job's detail when this user must not
 	// apply to it again, and says why.
 	EarlierApplication string `json:"earlier_application,omitempty"`
+	// OtherListings, on one job's detail, are the user's other open jobs that
+	// lead to the same posting.
+	OtherListings []OtherListing `json:"other_listings,omitempty"`
 	// Extraction is set on one job's detail when the score used the model's
 	// reading of the posting; its entries quote the employer's text.
 	Extraction *Extraction `json:"extraction,omitempty"`
@@ -524,6 +531,15 @@ type OutboxCorrection struct {
 	// which DecidedAt is then the time of.
 	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
 	DecidedAt  *time.Time `json:"decided_at,omitempty"`
+}
+
+// OtherListing is another job of the user's for the same posting.
+type OtherListing struct {
+	ID         string `json:"id"`
+	Slug       string `json:"slug,omitempty"`
+	Title      string `json:"title"`
+	Company    string `json:"company"`
+	SourceName string `json:"source_name,omitempty"`
 }
 
 // SentCV is the CV file an application was sent with; its fields are empty when

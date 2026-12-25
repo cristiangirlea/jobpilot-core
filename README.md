@@ -222,7 +222,7 @@ Jobs are deliberately **not** owned by one user. Two users may match and apply t
 - `jobs`
 - `job_extractions` stores verified readings of discovered postings and records rejected answers.
 
-A SHA-256 fingerprint deduplicates a job using normalized company, normalized title, location, and the apply URL host/path. Boards repost an opening under a new link, which changes the fingerprint, so a discovered posting with an unknown fingerprint is first compared with the same provider's jobs at that company: the same title and location with a description at least 80% alike, by shared words, is the same opening. Its fingerprint is recorded against the stored job (`job_fingerprint_aliases`), and when the repost is dated later its link, external id and date replace the stored ones. Openings stored once per posting before this existed are tidied once at startup: of each opening's open copies, all but the newest posting are closed with the reason "a later posting of the same opening replaces it", except a copy someone has an application or outbox entry for. `jobs.user_id` is nullable and retained only as a legacy creator/import field.
+A SHA-256 fingerprint deduplicates a job using normalized company, normalized title, location, and the apply URL host/path. Boards repost an opening under a new link, which changes the fingerprint, so a discovered posting with an unknown fingerprint is first compared with the same provider's jobs at that company: the same title and location with a description at least 80% alike, by shared words, is the same opening. Its fingerprint is recorded against the stored job (`job_fingerprint_aliases`), and when the repost is dated later, or the stored posting is gone, its link, external id, date and text replace the stored ones. Openings stored once per posting before this existed are tidied once at startup: of each opening's open copies, all but the newest posting are closed with the reason "a later posting of the same opening replaces it", except a copy someone has an application or outbox entry for. `jobs.user_id` is nullable and retained only as a legacy creator/import field.
 
 ### Private per-user data
 
@@ -982,7 +982,7 @@ With `ADMIN_EMAILS` set, these and `/api/ai/status` are for admins (signed in or
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/jobs/find` | Score the catalog's open jobs the caller has no match for yet against their profile and filters; fetches nothing; once per account in 30 seconds, 429 with `Retry-After` inside that window (contract 26) |
+| `POST` | `/api/jobs/find` | Score the catalog's open jobs the caller has no match for yet, or whose posting date or text changed since, against their profile and filters; fetches nothing; once per account in 30 seconds, 429 with `Retry-After` inside that window (contract 26) |
 | `GET` | `/api/catalog/summary` | When jobs last arrived, how many in 24 hours and 7 days, open jobs, and the caller's open matches |
 | `GET` | `/api/me` | Whether the caller is an admin, whether roles are on, the caller's agent token policy, `email`, `email_verified`, and whether this server requires verification |
 | `GET`, `PUT` | `/api/discovery/settings` | Read or save scheduler and auto-prepare settings; a save naming another `version` than the stored one is refused with `409` `discovery_changed` (contract 38) |
@@ -1151,7 +1151,7 @@ claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Aut
 
 On startup the server reads `GET /api/health`, and reads it again before a contract-dependent call once the last read is five minutes old, since one `--http` server outlives upgrades and rollbacks of the API. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the oldest one the server works with safely is also a warning, and the one tool where that would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly. Against an API that is only older than some tools, those tools say so when they are called: that the API must be updated.
 
-The catalog an agent host downloads at the start of every session is 40,953 bytes for 50 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,952 bytes for 50 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1179,7 +1179,7 @@ The catalog an agent host downloads at the start of every session is 40,953 byte
 | `get_discovery_settings` | read | Admin only: discovery schedule, limits and automatic draft settings |
 | `set_discovery_settings` | write | Admin only: change the supplied settings, preserving omitted fields |
 | `update_discovery_source` | write | Admin only: pause, resume, rename or change queries by id, preserving omitted fields |
-| `find_jobs_for_profile` | write | Score open shared-catalog jobs with no match yet for the user's profile; returns scored count and freshness; members need a write token |
+| `find_jobs_for_profile` | write | Score open shared-catalog jobs with no match yet, or a changed posting date or text, for the user's profile; returns scored count and freshness; members need a write token |
 | `get_catalog_summary` | read | Catalog freshness and the user's open-match count without scoring; available to members |
 | `validate_discovery_source` | read | Sample-fetch a provider to check a board token before saving it |
 | `generate_documents` | write | Deterministic documents for a job; refused for rejected jobs |
@@ -1345,6 +1345,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `051_outbox_corrections.sql` | `outbox_corrections`: wording proposed for the cover letter or one answer of a prepared application, what it is based on, and what the user decided |
 | `052_job_availability.sql` | Keeps the last check of a posting that got an answer (`verified_at`), why the latest got none (`check_problem`), and every time a posting closed (`job_closures`) |
 | `053_earlier_application.sql` | Adds `earlier_application(user, job)`, the application already made to a job or to the same posting listed elsewhere, keeps on an outbox entry the posting it was sent to (`attempted_posting`) and on an application the posting it was marked as made to (`applied_postings`; both candidates for one from before), and leaves such a posting out of the notifications to finish an application by hand |
+| `054_greenhouse_posting_dates.sql` | Clears the dates of Greenhouse jobs, which were the postings' last edits. The next discovery run of each board stores the day every listed posting was first published. Keeps on each match the posting date it was scored with (`job_matches.posted_at`) and the digest of the text (`description_key`, beside the one on `jobs`), so a job whose date or text changed is scored again |
 
 Core entities:
 

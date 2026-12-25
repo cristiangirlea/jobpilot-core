@@ -7,9 +7,21 @@ import (
 	"jobpilot/core/api/internal/models"
 )
 
+// outdatedMatch is a match m of a job j scored with another posting date or
+// text than the job has now.
+const outdatedMatch = `(m.posted_at IS DISTINCT FROM j.posted_at OR m.description_key<>'' AND m.description_key<>j.description_key)`
+
+// HasOutdatedMatches reports whether any account has a match UnscoredJobs would
+// return the job of, to be scored again.
+func (s *Store) HasOutdatedMatches(ctx context.Context) (found bool, err error) {
+	err = s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job_matches m JOIN jobs j ON j.id=m.job_id
+		WHERE j.closed_at IS NULL AND j.discovered_at IS NOT NULL AND `+outdatedMatch+`)`).Scan(&found)
+	return found, err
+}
+
 // UnscoredJobs returns up to limit open catalog jobs the user has no match for
-// yet, newest first. A job is global and a match is per user, so these are
-// the jobs someone else's discovery brought in. Only discovered jobs are
+// yet, or one scored with another posting date or text, newest first. A job is global
+// and a match is per user, so these are the jobs someone else's discovery brought in. Only discovered jobs are
 // shared: a job someone pasted in (no discovered_at) stays with them, so one
 // account can neither see another's imports nor plant a posting in their
 // inbox. discovered_at, unlike source_id, survives deleting the source.
@@ -19,10 +31,10 @@ func (s *Store) UnscoredJobs(ctx context.Context, u string, limit int) ([]models
 
 // UnscoredJobsUntil is UnscoredJobs without the jobs added after until, if any.
 func (s *Store) UnscoredJobsUntil(ctx context.Context, u string, until *time.Time, limit int) ([]models.Job, error) {
-	// Only match existence matters here, not effective rejection.
+	// Only the match itself matters here, not effective rejection.
 	rows, err := s.DB.Query(ctx, `SELECT j.id,j.title,j.company,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at
 		FROM jobs j WHERE j.closed_at IS NULL AND j.discovered_at IS NOT NULL
-		AND NOT EXISTS(SELECT 1 FROM job_matches m WHERE m.job_id=j.id AND m.user_id=$1)
+		AND NOT EXISTS(SELECT 1 FROM job_matches m WHERE m.job_id=j.id AND m.user_id=$1 AND NOT `+outdatedMatch+`)
 		AND ($3::timestamptz IS NULL OR j.created_at<=$3)
 		ORDER BY j.created_at DESC,j.id LIMIT $2`, u, limit, until)
 	if err != nil {

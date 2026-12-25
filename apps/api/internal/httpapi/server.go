@@ -268,6 +268,9 @@ import (
 //	   same posting on a known employer board, is not composed, approved or
 //	   sent (409); GET /api/jobs/{id} says why in earlier_application.
 //
+// Additions at contract 47: GET /api/jobs/{id} names the user's other open
+// listings of the same posting in other_listings.
+//
 // Additions at contract 46: jobs carry last_checked_at, verified_at and
 // check_problem: the latest check of the posting's link, the last one that got
 // an answer, and why the latest got none. closed_by_listing marks a job that
@@ -1371,6 +1374,9 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if e == nil {
 		x.EarlierApplication, e = s.Store.EarlierApplication(ctx, uid, x.Job.ID, nil)
+	}
+	if e == nil {
+		x.OtherListings, e = s.Store.OtherListings(ctx, uid, x.Job.ID)
 	}
 	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
 		shown := s.extractionShown

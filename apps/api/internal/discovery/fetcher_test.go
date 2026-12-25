@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestRemotiveFetch(t *testing.T) {
@@ -56,6 +57,28 @@ func TestGreenhouseOriginAlsoMovesBoardListings(t *testing.T) {
 	jobs, err := f.Fetch(context.Background(), models.DiscoverySource{Provider: "greenhouse", Identifier: "fakeco", Name: "Fake Co"})
 	if err != nil || len(jobs) != 1 || jobs[0].Input.Company != "Fake Co" {
 		t.Fatal(jobs, err)
+	}
+}
+
+// The day a posting was edited is not the day it was posted.
+func TestGreenhousePostedAtIsTheFirstPublication(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jobs":[
+			{"id":1,"title":"Backend Engineer","content":"Go.","updated_at":"2026-12-01T10:00:00-05:00","first_published":"2026-06-18T10:00:00-05:00"},
+			{"id":2,"title":"Data Engineer","content":"Go.","updated_at":"2026-12-01T10:00:00-05:00"}]}`))
+	}))
+	defer srv.Close()
+	f := NewFetcher()
+	f.UseGreenhouseOrigin(srv.URL)
+	jobs, err := f.Fetch(context.Background(), models.DiscoverySource{Provider: "greenhouse", Identifier: "fakeco", Name: "Fake Co"})
+	if err != nil || len(jobs) != 2 {
+		t.Fatal(jobs, err)
+	}
+	if got := jobs[0].Input.PostedAt; got == nil || !got.Equal(time.Date(2026, 6, 18, 15, 0, 0, 0, time.UTC)) {
+		t.Errorf("posted at %v", got)
+	}
+	if got := jobs[1].Input.PostedAt; got != nil {
+		t.Errorf("a posting without a first publication is dated %v", got)
 	}
 }
 

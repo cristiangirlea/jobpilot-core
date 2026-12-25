@@ -183,3 +183,27 @@ func TestAnApplicationRecordedWhilePreparingMakesNoOtherPostgres(t *testing.T) {
 		t.Errorf("applications: %+v, %v", applications, err)
 	}
 }
+
+func TestAJobNamesItsOtherListingsPostgres(t *testing.T) {
+	e := newComposeEnv(t, "listings", nil)
+	ana := e.applicant("listings")
+	address := "https://boards.greenhouse.io/listings" + strings.Fields(e.run)[1] + "/jobs/1001"
+	direct, listed := ana.job("direct", "", address), ana.job("listed", "arbeitnow", "https://aggregator.example.test/j/2")
+	read := func(id string) models.JobWithMatch {
+		t.Helper()
+		var got models.JobWithMatch
+		if w := call(t, e.h, http.MethodGet, "/api/jobs/"+id, ana.session, ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("reading the job answered %d: %s", w.Code, w.Body)
+		}
+		return got
+	}
+	if got := read(direct).OtherListings; len(got) != 0 {
+		t.Errorf("other listings before the employer's page is known: %+v", got)
+	}
+	if _, err := e.st.DB.Exec(e.ctx, `UPDATE jobs SET employer_url=$2 WHERE id=$1`, listed, address); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(direct).OtherListings; len(got) != 1 || got[0].ID != listed || got[0].SourceName != "arbeitnow" || got[0].Title != "Backend Engineer" {
+		t.Errorf("other listings: %+v", got)
+	}
+}

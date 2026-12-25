@@ -26,3 +26,32 @@ test("a rejected job says why it is rejected, not that it was applied to",async(
   assert.match(page,/Salary below the minimum\./);
   assert.doesNotMatch(page,/Not applying again/);
 });
+
+test("the posting's other listings are named before the first application, and not after it",async()=>{
+  const other_listings=[{id:"x-2",slug:"engineer-elsewhere",title:"Engineer",company:"Example Works",source_name:"Example feed"},{id:"x-3",title:"Backend Engineer",company:"Example Works"}];
+  const page=(await shown({other_listings})).replace(/\s+/g," ");
+  assert.match(page,/listed more than once\. Apply through one listing only.* Engineer at Example Works \(Example feed\) Backend Engineer at Example Works/);
+  assert.match(page,/Prepare application/);
+  assert.doesNotMatch(await shown({other_listings,earlier_application:why}),/more than once/);
+  assert.doesNotMatch(await shown({other_listings},{rejected:true}),/more than once/);
+  assert.doesNotMatch(await shown({}),/more than once/);
+});
+
+test("the day of a posting is shown when it is known, and whose day it is",async()=>{
+  const job={id:"x-1",title:"Engineer",company:"Example",location:"",remote_type:"",description:"",posted_at:"2026-06-18T00:00:00Z"};
+  const zone=process.env.TZ;
+  process.env.TZ="America/Los_Angeles";
+  try{
+    const day=new Date(Date.UTC(2026,5,18,12)).toLocaleDateString();
+    for(const [source,says] of [[{},"Posted on"],[{source_provider:"greenhouse",source_name:"Example board"},"First posted on"],[{source_provider:"ashby",source_name:"Example board"},"Posted on"],[{source_provider:"smartrecruiters",source_name:"Example board"},"Posted on"],[{source_provider:"arbeitnow",source_name:"Arbeitnow"},"Listed by Arbeitnow on"]]){
+      const page=(await shown({job:{...job,...source}})).replace(/\s+/g," ");
+      assert.ok(page.includes(`${says} ${day}`),`${says} ${day}`);
+    }
+  }finally{if(zone===undefined)delete process.env.TZ;else process.env.TZ=zone}
+  assert.doesNotMatch(await shown({}),/osted on|Listed by/);
+});
+
+test("a closed job names no other listings",async()=>{
+  const job={id:"x-1",title:"Engineer",company:"Example",location:"",remote_type:"",description:"",closed_at:"2026-06-18T00:00:00Z"};
+  assert.doesNotMatch(await shown({job,other_listings:[{id:"x-2",title:"Engineer",company:"Example"}]}),/more than once/);
+});

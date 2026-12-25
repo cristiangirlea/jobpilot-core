@@ -650,6 +650,11 @@ func TestTheAddressesThatNameAPostingPostgres(t *testing.T) {
 		"https://acme.recruitee.com/en/o/engineer":                                     "recruitee:acme.recruitee.com/o/engineer",
 		"https://ana@acme.recruitee.com/o/engineer":                                    "recruitee:acme.recruitee.com/o/engineer",
 		"https://ana@acme.recruitee.com/o/%65ngineer":                                  "recruitee:acme.recruitee.com/o/engineer",
+		"https://acme.recruitee.com/o/caf%C3%A9":                                       "recruitee:acme.recruitee.com/o/café",
+		"https://acme.recruitee.com/o/caf%c3%a9-%E2%82%AC-%F0%9F%98%80":                "recruitee:acme.recruitee.com/o/café-€-😀",
+		"https://acme.recruitee.com/o/caf%25C3%25A9":                                   "recruitee:acme.recruitee.com/o/caf%c3%a9",
+		"https://acme.recruitee.com/o/caf%C3%28":                                       "recruitee:acme.recruitee.com/o/caf%c3(",
+		"https://acme.recruitee.com/o/%C0%AF%ED%A0%80%F4%90%80%80%A9":                  "recruitee:acme.recruitee.com/o/%c0%af%ed%a0%80%f4%90%80%80%a9",
 		"": "",
 	} {
 		var got string
@@ -679,6 +684,17 @@ func TestTheAddressesThatNameAPostingPostgres(t *testing.T) {
 		e.moves(u, e.job(u, "Example Works", site+applied, ""), "applied")
 		for _, other := range []string{"o/engineer", "o/%65ngineer"} {
 			e.refused("applied to at "+applied+", listed at "+other, u, e.job(u, "Example Works", site+other, ""), appliedPosting)
+		}
+	}
+
+	for _, applied := range []string{"o/café", "o/caf%C3%A9"} {
+		u, site := e.user(), "https://"+strings.ToLower(name)+".recruitee.com/"
+		e.moves(u, e.job(u, "Example Works", site+applied, ""), "applied")
+		for _, other := range []string{"o/café", "o/caf%C3%A9", "o/caf%c3%a9"} {
+			e.refused("applied to at "+applied+", listed at "+other, u, e.job(u, "Example Works", site+other, ""), appliedPosting)
+		}
+		for _, other := range []string{"o/caf%C3%A8", "o/cafe", "o/caf%25C3%25A9"} {
+			e.refused("another posting, "+other, u, e.job(u, "Example Works", site+other, ""), "")
 		}
 	}
 
@@ -914,7 +930,7 @@ func TestAnOlderApplicationCountsForItsFormTooPostgres(t *testing.T) {
 func TestAnAddressNamesThePostingTheReaderFindsPostgres(t *testing.T) {
 	e := newEarlierEnv(t)
 	hosts := []string{"boards.greenhouse.io", "Job-Boards.eu.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com", "acme.recruitee.com", "ana@acme.recruitee.com", "ana:x@jobs.lever.co", "careers.example.test", "boards.greenhouse.io.example.test"}
-	pieces := []string{"/", "/acme", "/Ac%6De", "/a%2Fb", "/a%3Fb", "/a%23b", "/", "/%2F", "/12%3Fgh_src=x", "/12%23a", "/en", "/a+b", "/a%2Bb", "/jobs", "/%6Aobs", "/12", "/1%32", "/12%33", "/12-engineer", "/o", "/o/engineer", "/o/engineer", "/embed/job_app", "/embed%2Fjob_app", "/9f%2e", "/1%", "/%zz"}
+	pieces := []string{"/", "/acme", "/Ac%6De", "/a%2Fb", "/a%3Fb", "/a%23b", "/", "/%2F", "/12%3Fgh_src=x", "/12%23a", "/en", "/a+b", "/a%2Bb", "/jobs", "/%6Aobs", "/12", "/1%32", "/12%33", "/12-engineer", "/o", "/o/engineer", "/o/engineer", "/o/caf%C3%A9", "/o/café", "/%E2%82%AC", "/embed/job_app", "/embed%2Fjob_app", "/9f%2e", "/1%", "/%zz"}
 	queries := []string{"", "?gh_jid=5", "#a/jobs/9", "?for=acme&token=7", "?for=acme&token=%37", "?u=https://boards.greenhouse.io/other/jobs/3"}
 	addresses, want := []string{}, []string{}
 	pick := rand.New(rand.NewPCG(3, 4))

@@ -1,6 +1,7 @@
 package matching
 
 import (
+	"crypto/md5"
 	"fmt"
 	"math"
 	"slices"
@@ -69,7 +70,7 @@ func Evaluate(profile models.Profile, blacklist []models.BlacklistEntry, filter 
 }
 
 func EvaluateWith(profile models.Profile, blacklist []models.BlacklistEntry, filter *models.FilterPreset, job models.JobInput, extraction *models.Extraction, now time.Time) models.Evaluation {
-	e := models.Evaluation{Breakdown: map[string]int{}, RejectionReasons: []string{}, Warnings: []string{}, Reasons: []string{}, MatchedSkills: []string{}, MissingSkills: []string{}, RedFlags: []string{}}
+	e := models.Evaluation{Breakdown: map[string]int{}, RejectionReasons: []string{}, Warnings: []string{}, Reasons: []string{}, MatchedSkills: []string{}, MissingSkills: []string{}, RedFlags: []string{}, PostedAt: job.PostedAt, TextKey: fmt.Sprintf("%x", md5.Sum([]byte(job.Description)))}
 	checkCompany(&e, profile, blacklist, job)
 	if filter != nil {
 		applyHardFilters(&e, *filter, job, now)
