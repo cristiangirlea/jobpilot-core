@@ -75,9 +75,11 @@ func TestCatalogScoringAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	started.JobsAdded = 1
-	if _, err := svc.finish(ctx, admin.ID, started, nil); err != nil {
+	finished, err := svc.finish(ctx, admin.ID, started, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	svc.scoreAfter(ctx, finished)
 	if _, ok := matchOf(bea.ID, open.ID); !ok {
 		t.Fatal("a job another account's run stored was not scored for Bea")
 	}
