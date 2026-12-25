@@ -339,6 +339,10 @@ func TestEarlierCVSurvivesToolOutputs(t *testing.T) {
 				_, _ = io.WriteString(w, `[{"id":"x","job":`+job+`}]`)
 				return
 			}
+			if strings.HasSuffix(r.URL.Path, "/timeline") {
+				_, _ = io.WriteString(w, `{"events":[],"total":0}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"id":"x","job":`+job+`,"application":{"id":"x","job":`+job+`}}`)
 		}))
 		for tool, arg := range map[string]string{"get_job": "job_id", "get_application": "application_id", "get_outbox_entry": "outbox_id", "list_outbox": ""} {

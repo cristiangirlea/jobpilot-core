@@ -251,6 +251,9 @@ import (
 //	   itself. POST /api/profile/repairs also takes changes instead of a
 //	   source CV, and a decision to apply may name the fields to apply.
 //
+// Additions at contract 44: GET /api/applications/{id}/timeline lists what
+// happened to an application, the newest limit (1 to 200) events of total.
+//
 // Additions at contract 44: the CV of an application_history entry says in state
 // whether it can be used again, its role_family and a newer version. POST
 // /api/outbox/{id}/cv takes earlier_application, the history entry whose CV to use
@@ -526,6 +529,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /api/applications", w(s.createApplication))
 	m.Handle("GET /api/applications/{id}", p(s.getApplication))
 	m.Handle("GET /api/applications/{id}/interview-prep", p(s.prepareInterview))
+	m.Handle("GET /api/applications/{id}/timeline", p(s.applicationTimeline))
 	m.Handle("PATCH /api/applications/{id}", w(s.updateApplication))
 	m.Handle("POST /api/applications/{id}/follow-up", w(s.requireVerified(s.draftFollowUp)))
 	m.Handle("POST /api/applications/{id}/dismiss-follow-up", w(s.dismissQuietApplication))
@@ -1445,6 +1449,20 @@ func (s *Server) getApplication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 200, map[string]any{"application": a, "documents": d, "follow_ups": followUps, "blocked": job.Match.Rejected, "block_reasons": job.Match.RejectionReasons})
+}
+
+func (s *Server) applicationTimeline(w http.ResponseWriter, r *http.Request) {
+	limit := store.MaxTimeline
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > store.MaxTimeline {
+			problem(w, 400, fmt.Sprintf("limit must be 1 to %d.", store.MaxTimeline))
+			return
+		}
+		limit = n
+	}
+	timeline, err := s.Store.ApplicationTimeline(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), limit)
+	respond(w, timeline, err)
 }
 
 type applicationUpdate struct {

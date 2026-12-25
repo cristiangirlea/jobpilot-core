@@ -1085,19 +1085,29 @@ func scanApplication(row scanner) (models.Application, error) {
 }
 func (s *Store) CreateApplication(ctx context.Context, u, jobID string) (models.Application, error) {
 	var a models.Application
-	err := s.DB.QueryRow(ctx, `INSERT INTO applications(user_id,job_id,status) SELECT $1,$2,'draft' WHERE EXISTS(SELECT 1 FROM effective_job_matches WHERE job_id=$2 AND user_id=$1 AND rejected=false) ON CONFLICT(user_id,job_id) DO UPDATE SET updated_at=applications.updated_at RETURNING id,job_id,status,notes,created_at,updated_at`, u, jobID).Scan(&a.ID, &a.JobID, &a.Status, &a.Notes, &a.CreatedAt, &a.UpdatedAt)
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return a, err
+	}
+	defer tx.Rollback(ctx)
+	var added bool
+	err = tx.QueryRow(ctx, `INSERT INTO applications(user_id,job_id,status) SELECT $1,$2,'draft' WHERE EXISTS(SELECT 1 FROM effective_job_matches WHERE job_id=$2 AND user_id=$1 AND rejected=false) ON CONFLICT(user_id,job_id) DO UPDATE SET updated_at=applications.updated_at RETURNING id,job_id,status,notes,created_at,updated_at,xmax=0`, u, jobID).Scan(&a.ID, &a.JobID, &a.Status, &a.Notes, &a.CreatedAt, &a.UpdatedAt, &added)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var rejected bool
-		checkErr := s.DB.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, u, jobID).Scan(&rejected)
+		checkErr := tx.QueryRow(ctx, `SELECT rejected FROM effective_job_matches WHERE user_id=$1 AND job_id=$2`, u, jobID).Scan(&rejected)
 		if checkErr == nil && rejected {
 			return a, ErrApplicationBlocked
 		}
 		return a, pgx.ErrNoRows
 	}
-	if err == nil {
-		_, _ = s.DB.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,to_status) VALUES($1,$2,'created','draft')`, u, a.ID)
+	if err == nil && added {
+		_, err = tx.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,to_status,metadata)
+			VALUES($1,$2,'created','draft',jsonb_strip_nulls(jsonb_build_object('actor',nullif($3::text,''))))`, u, a.ID, actorOf(ctx))
 	}
-	return a, err
+	if err != nil {
+		return models.Application{}, err
+	}
+	return a, tx.Commit(ctx)
 }
 
 // UpdateApplication changes an application's status and, when notes is
@@ -1131,7 +1141,8 @@ func (s *Store) UpdateApplication(ctx context.Context, u, id, status string, not
 		return a, err
 	}
 	if old != status {
-		_, err = tx.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status) VALUES($1,$2,'status_changed',$3,$4)`, u, id, old, status)
+		_, err = tx.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status,metadata)
+			VALUES($1,$2,'status_changed',$3,$4,jsonb_strip_nulls(jsonb_build_object('actor',nullif($5::text,''))))`, u, id, old, status, actorOf(ctx))
 	}
 	if err != nil {
 		return a, err

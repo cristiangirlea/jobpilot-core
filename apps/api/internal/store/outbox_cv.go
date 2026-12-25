@@ -214,6 +214,13 @@ func (s *Store) chooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	if err != nil {
 		return models.OutboxEntry{}, err
 	}
+	cv, err := carriedFile(ctx, tx, userID, cvID)
+	if err != nil {
+		return models.OutboxEntry{}, err
+	}
+	if err := recordEvent(ctx, tx, userID, saved.ApplicationID, eventCVChosen, eventData{Actor: "user", CV: cv}); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return models.OutboxEntry{}, err
 	}

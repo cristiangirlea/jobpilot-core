@@ -122,6 +122,7 @@ func (s *Service) send(ctx context.Context, claim store.OutboxClaim) {
 	}
 	// Finish on a fresh context, so a shutdown mid-send still records what
 	// happened; if even that fails, the entry is written off as interrupted.
+	claim.NotReceived = errors.As(err, &handBack)
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := s.Store.FinishOutboxSend(finish, claim, sent, reason); errors.Is(err, store.ErrSendStopped) && !sent {

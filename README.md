@@ -864,7 +864,9 @@ Application statuses are:
 - `offer`
 - `withdrawn`
 
-Every status change creates an `application_events` history row.
+Every status change creates an `application_events` history row, and so does every other step of an application: prepared (with its CV), another CV chosen, held back by a corrected fact, approved, an approval withdrawn (with the reason), removed, an attempt to send, and how it ended. `GET /api/applications/{id}/timeline` puts them in order together with the imported records of the same posting, their outcomes, and the profile corrections proposed while the application was being prepared, with what was decided about them. It shows no text from outside, since an import, a file name or a form's question may hold a sign-in link or a code: a CV is named by its id and fingerprint, the evidence of an imported record by its kind, and a reason only in JobPilot's own words. The rest stays on the CV, the imported record and the outbox entry. The application page and the outbox show it, and MCP's `get_application` returns its newest events.
+
+An event has the time it happened, `occurred_at`, and the time it was recorded, `recorded_at`. A date nobody knows stays empty and such an event comes first; a date without a time stands at the end of its day. `actor` is `user`, `agent`, `sender`, `jobpilot` or `external`, or empty when it was not recorded. `certainty` says what the event proves: `recorded` (done here), `reported` (someone said so: an import, or a status set by hand), `attempted`, `accepted` (the employer's form took it), `unconfirmed` (no answer settled it, so it may have reached the employer) or `failed` (it did not). An unconfirmed attempt is never sent again. Migration 050 gave older applications events for the times that were stored, and for nothing else.
 
 `GET /api/applications/{id}/interview-prep` (MCP: `prepare_interview`) reads a deterministic preparation pack for an application in `interview` status; every other status gets 409, and another user's application gets 404. It returns the stored posting and match (strengths, gaps and warnings), available sent CV text, cover letter and form answers, STAR prompts mapped to relevant profile experiences and projects, an honest bridge prompt per gap, and questions grounded in the posting. The user fills in situation, task, action and result with real examples; results and missing skills are never invented. It works with `LLM_PROVIDER=none`, writes nothing and fetches nothing from the web.
 
@@ -1051,6 +1053,7 @@ go run ./cmd/extract --dry-run
 | `POST` | `/api/application-history/{id}/outcomes` | Preview or commit a later outcome of an imported application, which stays as it is; write scope required |
 | `GET`, `POST` | `/api/applications` | List or create applications |
 | `GET` | `/api/applications/{id}` | Application, documents, and follow-up drafts |
+| `GET` | `/api/applications/{id}/timeline` | What happened to the application: the newest `limit` (1–200, default 200) `events`, oldest first, and the `total` |
 | `POST` | `/api/applications/{id}/follow-up` | Save a follow-up draft, never send; at most two (409 after two) |
 | `GET`, `PUT` | `/api/account/settings` | Read or save the account's quiet-application reminder threshold |
 | `POST` | `/api/applications/{id}/dismiss-follow-up` | Dismiss the quiet reminder for the current status period |
@@ -1131,7 +1134,7 @@ claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Aut
 
 On startup the server reads `GET /api/health`, and reads it again before a contract-dependent call once the last read is five minutes old, since one `--http` server outlives upgrades and rollbacks of the API. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the oldest one the server works with safely is also a warning, and the one tool where that would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly. Against an API that is only older than some tools, those tools say so when they are called: that the API must be updated.
 
-The catalog an agent host downloads at the start of every session is 40,726 bytes for 49 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,854 bytes for 49 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1152,7 +1155,7 @@ The catalog an agent host downloads at the start of every session is 40,726 byte
 | `add_external_outcome` | write | Preview, then commit, what later became of an imported application; the import and earlier outcomes stay |
 | `list_external_applications` | read | Private external history with original dates, evidence and CV reference, later outcomes and the latest one; paginated |
 | `list_applications` | read | Applications with their job, optionally filtered by status |
-| `get_application` | read | One application with its generated documents and blocked state |
+| `get_application` | read | One application with its generated documents, blocked state and the newest events of its timeline (`timeline`, default 20) |
 | `get_dashboard` | read | Pipeline metrics, top matches, and next actions |
 | `list_discovery_runs` | read | Recent run history |
 | `list_discovery_sources` | read | Configured sources with their queries and last crawl error |
@@ -1319,6 +1322,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `046_employer_lookup.sql` | Adds `jobs.employer_lookup_after`: when an aggregator that named no employer page may be asked again |
 | `047_profile_facts_corrected.sql` | Records when a correction last replaced facts of the profile (`facts_corrected_at`) and, on a tailored CV, the correction it was written after (`facts_as_of`), so an older one is not picked by itself |
 | `049_external_outcomes.sql` | Later outcomes of imported applications (`external_application_outcomes`), the latest one worked out from them, and the history rule's view of the import reading it |
+| `050_application_timeline.sql` | The times stored on `application_outbox` as `application_events`, a trigger that records every withdrawn approval with its reason, and when a proposed profile correction was decided (`applied_at`, `closed_at`). Stop an older API first: what it does after this migration is not on the timeline |
 
 Core entities:
 
