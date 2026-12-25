@@ -13,7 +13,8 @@ import (
 )
 
 type repairSourceInput struct {
-	SourceCVID string `json:"source_cv_id"`
+	SourceCVID string         `json:"source_cv_id,omitempty"`
+	Changes    map[string]any `json:"changes,omitempty"`
 }
 type repairReadInput struct {
 	ProposalID string `json:"proposal_id,omitempty"`
@@ -34,6 +35,7 @@ type repairView struct {
 	Source   repairSourceView   `json:"source"`
 	Warnings []string           `json:"warnings"`
 	Changes  []repairChangeView `json:"changes"`
+	Applied  []string           `json:"applied_fields,omitempty"`
 	ReviewAt string             `json:"review_at"`
 }
 type repairSourceView struct {
@@ -66,6 +68,7 @@ type repairRecord struct {
 	} `json:"source"`
 	SourceSHA256 string   `json:"source_sha256"`
 	Warnings     []string `json:"warnings"`
+	Applied      []string `json:"applied_fields"` // absent when all were
 	Changes      []struct {
 		Field  string          `json:"field"`
 		Before json.RawMessage `json:"before"`
@@ -80,7 +83,7 @@ func viewRepair(raw json.RawMessage) (*repairView, error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, fmt.Errorf("the API returned a repair this server cannot read: %w", err)
 	}
-	v := &repairView{ID: r.ID, Status: r.Status, Created: r.Created, Warnings: r.Warnings, Changes: []repairChangeView{}, ReviewAt: "/profile/repairs"}
+	v := &repairView{ID: r.ID, Status: r.Status, Created: r.Created, Warnings: r.Warnings, Changes: []repairChangeView{}, Applied: r.Applied, ReviewAt: "/profile/repairs"}
 	v.Source = repairSourceView{ID: r.Source.ID, Filename: r.Source.Filename, Label: r.Source.Label, SHA256: r.SourceSHA256}
 	if v.Warnings == nil {
 		v.Warnings = []string{}
@@ -124,8 +127,15 @@ func repairRows(raw json.RawMessage) ([]string, bool) {
 				name += " (" + start + " to " + end + ")"
 			}
 		case name != "":
+			var says []string
+			if level := text(row, "level"); level != "" {
+				says = append(says, level)
+			}
 			if years, _ := row["years"].(float64); years > 0 {
-				name += fmt.Sprintf(" (%g years)", years)
+				says = append(says, fmt.Sprintf("%g years", years))
+			}
+			if len(says) > 0 {
+				name += " (" + strings.Join(says, ", ") + ")"
 			}
 		default:
 			name = text(row, "company_name")
@@ -171,9 +181,9 @@ func clip(s string) string {
 }
 
 func addProfileRepairTools(s *mcp.Server, c *Client) {
-	addTool(s, &mcp.Tool{Name: "propose_profile_repair", Title: "Propose profile repair", Description: "Propose refreshing the profile from one stored base CV's parsed facts (source_cv_id from list_cvs). Changes nothing: the user reviews and applies, rejects or later restores it only in the web app at /profile/repairs, so never say the profile was updated. Returns the proposal id, the parser's warnings and what would change: text fields before and after, roles, skills and excluded companies as added and removed names. Show the warnings in the exact words returned. Applying replaces the role and skill lists with the CV's; facts the CV lacks are kept, and pay, preferences, authorization, notice and projects are never touched.", Annotations: writeTool("Propose profile repair", false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairSourceInput) (*mcp.CallToolResult, repairResult, error) {
-		if strings.TrimSpace(in.SourceCVID) == "" {
-			return nil, repairResult{}, errors.New("source_cv_id is required")
+	addTool(s, &mcp.Tool{Name: "propose_profile_repair", Title: "Propose profile repair", Description: "Propose a profile correction, from one stored base CV (source_cv_id) or as changes: get_profile fields with new values the user gave you; for experiences, skills and projects a list of rows, each a stored id with the values to change or remove:true, or a new row. Changes nothing: the user reviews each change in the web app at /profile/repairs, so never say the profile was updated. Returns the proposal id, warnings to show in their exact words, and what would change. Applying a CV replaces the role and skill lists; pay, preferences, authorization, notice and projects stay.", Annotations: writeTool("Propose profile repair", false)}, func(ctx context.Context, _ *mcp.CallToolRequest, in repairSourceInput) (*mcp.CallToolResult, repairResult, error) {
+		if (strings.TrimSpace(in.SourceCVID) == "") == (len(in.Changes) == 0) {
+			return nil, repairResult{}, errors.New("either source_cv_id or changes is required")
 		}
 		var raw json.RawMessage
 		if err := c.do(ctx, http.MethodPost, "/api/profile/repairs", in, &raw, c.timeout); err != nil {

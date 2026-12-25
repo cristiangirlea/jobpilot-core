@@ -14,7 +14,9 @@ func (f *fakeAPI) repairHandlers(m *http.ServeMux) {
 	m.HandleFunc("POST /api/profile/repairs", func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		d := json.NewDecoder(r.Body)
-		if d.Decode(&in) != nil || len(in) != 1 || in["source_cv_id"] != "cv-synthetic" {
+		bad := d.Decode(&in) != nil
+		changes, _ := in["changes"].(map[string]any)
+		if bad || len(in) != 1 || in["source_cv_id"] != "cv-synthetic" && changes["summary"] != "A private correction" {
 			http.Error(w, "strict source payload", 400)
 			return
 		}
@@ -74,6 +76,10 @@ func TestProfileRepairView(t *testing.T) {
 	if after, _ := long.Changes[0].After.(string); len([]rune(after)) > repairTextLimit+60 || !strings.Contains(after, "review page") {
 		t.Errorf("long text not cut: %d runes", len([]rune(after)))
 	}
+	partly, err := viewRepair(json.RawMessage(`{"id":"r","status":"applied","applied_fields":["skills"],"changes":[{"field":"phone","before":"1","after":"2"},{"field":"skills","before":[{"name":"Go","level":"beginner","years":4}],"after":[{"name":"Go","level":"expert","years":4}]}]}`))
+	if err != nil || strings.Join(partly.Applied, ",") != "skills" || strings.Join(partly.Changes[1].Added, ",") != "Go (expert, 4 years)" || strings.Join(partly.Changes[1].Removed, ",") != "Go (beginner, 4 years)" {
+		t.Errorf("a proposal applied in part: %+v, %v", partly, err)
+	}
 	if _, err = viewRepair(json.RawMessage(`[]`)); err == nil {
 		t.Error("an unreadable record must be an error")
 	}
@@ -83,6 +89,12 @@ func TestProfileRepairTools(t *testing.T) {
 	var logs bytes.Buffer
 	cs, _ := sessionWithLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	if r, text := call(t, cs, "propose_profile_repair", map[string]any{"source_cv_id": ""}); !r.IsError || !strings.Contains(text, "required") {
+		t.Fatal(text)
+	}
+	if r, text := call(t, cs, "propose_profile_repair", map[string]any{"source_cv_id": "cv-synthetic", "changes": map[string]any{"summary": "x"}}); !r.IsError || !strings.Contains(text, "either") {
+		t.Fatal(text)
+	}
+	if r, text := call(t, cs, "propose_profile_repair", map[string]any{"changes": map[string]any{"summary": "A private correction", "skills": []any{map[string]any{"name": "Go", "years": 5}}}}); r.IsError || !strings.Contains(text, "repair-1") {
 		t.Fatal(text)
 	}
 	if r, text := call(t, cs, "propose_profile_repair", map[string]any{"source_cv_id": "cv-synthetic"}); r.IsError || !strings.Contains(text, "Private synthetic source") || !strings.Contains(text, "Role 2 has unknown dates") || strings.Contains(text, "SNAPSHOT-ONLY") {
@@ -112,7 +124,7 @@ func TestProfileRepairTools(t *testing.T) {
 			t.Fatal("proposal marked read")
 		}
 	}
-	if strings.Contains(logs.String(), "Private synthetic") || strings.Contains(logs.String(), "cv-synthetic") || strings.Contains(logs.String(), "synthetic-hash") {
+	if strings.Contains(logs.String(), "Private synthetic") || strings.Contains(logs.String(), "cv-synthetic") || strings.Contains(logs.String(), "synthetic-hash") || strings.Contains(logs.String(), "A private correction") {
 		t.Fatal("profile facts in logs")
 	}
 }

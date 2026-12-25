@@ -7,12 +7,12 @@ const React=require("react");
 const {renderToStaticMarkup}=require("react-dom/server");
 
 // Server rendering of invented data only: no browser, API or account.
-function review(proposal){
+function review(proposal,props={}){
   const source=fs.readFileSync(`${__dirname}/ProfileRepairReview.tsx`,"utf8");
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
   vm.runInNewContext(code,{exports,require});
-  return renderToStaticMarkup(React.createElement(exports.ProfileRepairReview,{proposal}));
+  return renderToStaticMarkup(React.createElement(exports.ProfileRepairReview,{proposal,...props}));
 }
 
 const proposal={id:"synthetic-proposal",status:"pending",proposed_by:"browser",
@@ -39,6 +39,11 @@ test("the review shows the source, warnings, every change and both role lists",(
   }
 });
 
+test("a skill whose level alone changes shows both levels",()=>{
+  const html=review({...proposal,changes:[{field:"skills",before:[{name:"Go",level:"beginner",years:4},{name:"SQL"}],after:[{name:"Go",level:"expert",years:4},{name:"SQL",level:"expert"}]}]});
+  for(const text of ["Go (beginner, 4 years)","Go (expert, 4 years)","SQL (expert)",">SQL<"])assert.ok(html.includes(text),text);
+});
+
 test("text from the CV and the profile is shown as text, never as markup",()=>{
   const html=review(proposal);
   assert.ok(!html.includes("<script>")&&!html.includes("<b>skill</b>"),"CV text rendered as markup");
@@ -57,4 +62,25 @@ test("a proposal without warnings or changes says so",()=>{
   const html=review({...proposal,warnings:[],changes:[]});
   assert.ok(html.includes("No parse warnings recorded"));
   assert.ok(html.includes("No field changes"));
+});
+
+test("changes proposed field by field name no CV and warn to check the values",()=>{
+  const html=review({...proposal,proposed_by:"agent",source:{id:"",kind:"",filename:""},source_sha256:"",warnings:[]});
+  assert.ok(html.includes("proposed field by field, not from a CV")&&html.includes("Check that every proposed value is true"));
+  for(const text of ["Source CV","Parse warnings","Stored source facts","Source SHA-256","Only present CV facts"])assert.ok(!html.includes(text),text);
+  assert.ok(html.includes("exact-profile-hash")&&html.includes("held back until you prepare them again"));
+});
+
+test("each change has its own tick while a choice can be made, the exclusions none",()=>{
+  assert.ok(!review(proposal).includes("checkbox"));
+  const html=review(proposal,{skipped:["summary"],onSkip(){}});
+  assert.equal(html.split('type="checkbox"').length-1,3);
+  assert.equal(html.split('checked=""').length-1,2);
+  assert.ok(html.includes("Applied together with the work experience."));
+});
+
+test("a repair applied in part says which changes were applied",()=>{
+  const html=review({...proposal,status:"applied",applied_fields:["summary","languages"]});
+  assert.ok(html.includes("Only these changes were applied: <b>Professional summary, languages</b>"));
+  assert.ok(!review({...proposal,status:"applied"}).includes("Only these changes"));
 });

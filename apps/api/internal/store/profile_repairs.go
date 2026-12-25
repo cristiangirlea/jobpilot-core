@@ -61,6 +61,7 @@ type ProfileRepair struct {
 	// ProposedBy is RepairByBrowser or RepairByAgent: who asked for the proposal.
 	ProposedBy string `json:"proposed_by"`
 	// Source is the CV's record and parsed facts as they were, without its text.
+	// It has no ID when the changes were proposed field by field, from no CV.
 	Source             models.CVDocument `json:"source"`
 	SourceSHA256       string            `json:"source_sha256"`
 	SourceFingerprint  string            `json:"source_fingerprint"`
@@ -69,6 +70,7 @@ type ProfileRepair struct {
 	Before             ProfileSnapshot   `json:"before"`
 	After              ProfileSnapshot   `json:"after"`
 	Changes            []RepairChange    `json:"changes"`
+	AppliedFields      []string          `json:"applied_fields,omitempty"`
 	Warnings           []string          `json:"warnings"`
 	CreatedAt          time.Time         `json:"created_at"`
 }
@@ -276,7 +278,16 @@ func sourceFingerprint(d models.CVDocument) string {
 }
 
 func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedBy string) (ProfileRepair, error) {
-	r := ProfileRepair{ProposedBy: proposedBy}
+	return s.proposeRepair(ctx, u, sourceID, proposedBy, func(r *ProfileRepair) (e error) {
+		r.After, r.Warnings, e = repairCandidate(r.Before, r.Source)
+		return e
+	})
+}
+
+// proposeRepair stores a proposal whose After candidate sets, from the profile
+// and, when one is named, the source CV.
+func (s *Store) proposeRepair(ctx context.Context, u, sourceID, proposedBy string, candidate func(*ProfileRepair) error) (ProfileRepair, error) {
+	r := ProfileRepair{ProposedBy: proposedBy, Warnings: []string{}}
 	ctx, tx, cleanup, e := repairTx(ctx, s, u)
 	if e != nil {
 		return r, e
@@ -293,19 +304,26 @@ func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedB
 	}
 	// Cheap bounds refuse an oversized CV or profile before it is loaded. The
 	// check of the finished record below is the one that decides.
-	var fits, counted bool
-	e = tx.QueryRow(ctx, `SELECT
+	var source any
+	if sourceID != "" {
+		source = sourceID
+	}
+	var fits, counted, found bool
+	e = tx.QueryRow(ctx, `SELECT $2::uuid IS NULL OR c.id IS NOT NULL,
   (SELECT count(*) FROM work_experiences WHERE user_id=$1) <= $3
   AND (SELECT count(*) FROM skills WHERE user_id=$1) <= $4,
-  octet_length(extracted_text)+octet_length(parsed::text) <= $5
+  coalesce(octet_length(c.extracted_text)+octet_length(c.parsed::text),0) <= $5
   AND coalesce((SELECT octet_length(to_jsonb(p)::text) FROM user_profiles p WHERE user_id=$1),0)
     + coalesce((SELECT sum(octet_length(to_jsonb(x)::text)) FROM work_experiences x WHERE user_id=$1),0)
     + coalesce((SELECT sum(octet_length(to_jsonb(x)::text)) FROM skills x WHERE user_id=$1),0)
     + coalesce((SELECT sum(octet_length(to_jsonb(x)::text)) FROM projects x WHERE user_id=$1),0)
     + coalesce((SELECT sum(octet_length(to_jsonb(x)::text)) FROM company_blacklist x WHERE user_id=$1),0) <= $5
-  FROM cv_documents WHERE user_id=$1 AND id=$2 FOR UPDATE`, u, sourceID, repairMaxRoles, repairMaxSkills, repairMaxBytes).Scan(&counted, &fits)
+  FROM (SELECT 1) one LEFT JOIN cv_documents c ON c.user_id=$1 AND c.id=$2`, u, source, repairMaxRoles, repairMaxSkills, repairMaxBytes).Scan(&found, &counted, &fits)
 	if e != nil {
 		return r, e
+	}
+	if !found {
+		return r, pgx.ErrNoRows
 	}
 	if !counted {
 		return r, repairTooMany
@@ -313,9 +331,11 @@ func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedB
 	if !fits {
 		return r, repairTooLarge
 	}
-	r.Source, r.SourceSHA256, e = repairSource(ctx, tx, u, sourceID)
-	if e != nil {
-		return r, e
+	if sourceID != "" {
+		if r.Source, r.SourceSHA256, e = repairSource(ctx, tx, u, sourceID); e != nil {
+			return r, e
+		}
+		r.SourceFingerprint = sourceFingerprint(r.Source)
 	}
 	r.Before, e = snapshot(ctx, tx, u)
 	if e != nil {
@@ -324,8 +344,7 @@ func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedB
 	if len(r.Before.Profile.Experiences) > repairMaxRoles || len(r.Before.Profile.Skills) > repairMaxSkills {
 		return r, repairTooMany
 	}
-	r.After, r.Warnings, e = repairCandidate(r.Before, r.Source)
-	if e != nil {
+	if e = candidate(&r); e != nil {
 		return r, e
 	}
 	// New IDs are allocated in the proposal, so the exact reviewed state can be
@@ -339,6 +358,11 @@ func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedB
 	for i := range r.After.Profile.Skills {
 		if r.After.Profile.Skills[i].ID == "" {
 			ids = append(ids, &r.After.Profile.Skills[i].ID)
+		}
+	}
+	for i := range r.After.Profile.Projects {
+		if r.After.Profile.Projects[i].ID == "" {
+			ids = append(ids, &r.After.Profile.Projects[i].ID)
 		}
 	}
 	r.After.Blacklist = append(r.After.Blacklist, retainedExclusions(r.Before, r.After, time.Now().UTC().Truncate(time.Microsecond))...)
@@ -362,29 +386,19 @@ func (s *Store) ProposeProfileRepair(ctx context.Context, u, sourceID, proposedB
 		}
 	}
 	// A field diff plus complete before/after lists exposes removed/corrupt rows.
-	var b, a map[string]any
-	raw, _ := json.Marshal(r.Before.Profile)
-	_ = json.Unmarshal(raw, &b)
-	raw, _ = json.Marshal(r.After.Profile)
-	_ = json.Unmarshal(raw, &a)
-	r.Changes = []RepairChange{}
-	for k, v := range a {
-		if repairHash(v) != repairHash(b[k]) {
-			r.Changes = append(r.Changes, RepairChange{k, b[k], v})
-		}
+	if r.Changes, e = repairChanges(r.Before, r.After); e != nil {
+		return r, e
 	}
-	if repairHash(r.Before.Blacklist) != repairHash(r.After.Blacklist) {
-		r.Changes = append(r.Changes, RepairChange{"blacklist", r.Before.Blacklist, r.After.Blacklist})
+	if sourceID == "" && len(r.Changes) == 0 {
+		return r, updateNone
 	}
-	sort.Slice(r.Changes, func(i, j int) bool { return r.Changes[i].Field < r.Changes[j].Field })
 	r.BeforeFingerprint = repairHash(r.Before)
-	r.SourceFingerprint = sourceFingerprint(r.Source)
 	// The record outlives the CV, so it keeps the parsed facts and not the text.
 	r.Source.ExtractedText = ""
 	delete(r.Source.Parsed, "text")
 	r.Status = "pending"
 	r.CreatedAt = time.Now().UTC()
-	raw, e = json.Marshal(r)
+	raw, e := json.Marshal(r)
 	if e != nil {
 		return r, e
 	}
@@ -458,8 +472,9 @@ func (s *Store) DeleteProfileRepair(ctx context.Context, u, id string) error {
 }
 
 // All writes and the decision are committed together. The snapshots are never
-// updated or deleted; only status and the fingerprint of the applied state change.
-func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expected string) (ProfileRepair, error) {
+// updated or deleted; only status, the fields applied and the fingerprint of
+// the applied state change. accepted names the fields to apply, all when nil.
+func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expected string, accepted ...string) (ProfileRepair, error) {
 	var r ProfileRepair
 	ctx, tx, cleanup, e := repairTx(ctx, s, u)
 	if e != nil {
@@ -494,7 +509,12 @@ func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expect
 		if expected == "" || expected != wanted || repairHash(current) != wanted {
 			return r, ErrRepairConflict
 		}
-		if decision == "apply" {
+		if decision == "apply" && accepted != nil {
+			if target, err = acceptedSnapshot(r, accepted); err != nil {
+				return r, err
+			}
+		}
+		if decision == "apply" && r.Source.ID != "" {
 			source, hash, err := repairSource(ctx, tx, u, r.Source.ID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return r, ErrRepairConflict
@@ -509,12 +529,22 @@ func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expect
 		if e = writeRepairSnapshot(ctx, tx, u, target); e != nil {
 			return r, e
 		}
-		if decision == "apply" {
-			actual, err := snapshot(ctx, tx, u)
-			if err != nil {
+		actual, err := snapshot(ctx, tx, u)
+		if err != nil {
+			return r, err
+		}
+		facts, err := replacedFacts(current.Profile, actual.Profile)
+		if err != nil {
+			return r, err
+		}
+		if len(facts) > 0 {
+			if err = holdBackCorrected(ctx, tx, u, facts); err != nil {
 				return r, err
 			}
+		}
+		if decision == "apply" {
 			r.AppliedFingerprint = repairHash(actual)
+			r.AppliedFields = accepted
 			r.Status = "applied"
 		} else {
 			r.Status = "restored"
@@ -531,14 +561,14 @@ func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expect
 	return r, tx.Commit(ctx)
 }
 
-// writeRepairSnapshot replaces the profile's fields, roles, skills and excluded
-// companies with the snapshot's, ids included. Each list is one statement, so a
+// writeRepairSnapshot replaces the profile's fields, roles, skills, projects and
+// excluded companies with the snapshot's, ids included. Each list is one statement, so a
 // long list costs one round trip, not one per row.
 func writeRepairSnapshot(ctx context.Context, tx pgx.Tx, u string, target ProfileSnapshot) error {
 	if e := (&profileStore{tx}).SaveProfile(ctx, u, target.Profile); e != nil {
 		return e
 	}
-	for _, table := range []string{"work_experiences", "skills", "company_blacklist"} {
+	for _, table := range []string{"work_experiences", "skills", "projects", "company_blacklist"} {
 		if _, e := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id=$1`, u); e != nil {
 			return e
 		}
@@ -564,13 +594,22 @@ FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8
 SELECT id,$1,name,level,years FROM unnest($2::uuid[],$3::text[],$4::text[],$5::numeric[]) AS t(id,name,level,years)`, u, ids, a, b, years); e != nil {
 		return e
 	}
+	projects, e := json.Marshal(target.Profile.Projects)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO projects(id,user_id,name,description,url,skills)
+SELECT (x->>'id')::uuid,$1,x->>'name',x->>'description',coalesce(x->>'url',''),ARRAY(SELECT jsonb_array_elements_text(x->'skills'))
+FROM jsonb_array_elements($2::jsonb) x`, u, projects); e != nil {
+		return e
+	}
 	list := target.Blacklist
 	ids, a, b, c, d = make([]string, len(list)), make([]string, len(list)), make([]string, len(list)), make([]string, len(list)), make([]string, len(list))
 	created := make([]time.Time, len(list))
 	for i, x := range list {
 		ids[i], a[i], b[i], c[i], d[i], created[i] = x.ID, x.CompanyName, x.CompanyDomain, x.NormalizedName, x.Reason, x.CreatedAt
 	}
-	_, e := tx.Exec(ctx, `INSERT INTO company_blacklist(id,user_id,company_name,company_domain,normalized_name,reason,created_at)
+	_, e = tx.Exec(ctx, `INSERT INTO company_blacklist(id,user_id,company_name,company_domain,normalized_name,reason,created_at)
 SELECT id,$1,company_name,company_domain,normalized_name,reason,created_at
 FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::text[],$7::timestamptz[]) AS t(id,company_name,company_domain,normalized_name,reason,created_at)`, u, ids, a, b, c, d, created)
 	if e != nil {

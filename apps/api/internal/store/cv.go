@@ -22,7 +22,7 @@ func cvReviewBlockers(doc models.CVDocument) []string {
 
 // cvColumns deliberately omits the file bytes: listings and detail views never
 // need them, and loading megabytes per row to render a list would be wasteful.
-const cvColumns = `id,kind,label,filename,format,content_type,size_bytes,extracted_text,parsed,role_family,technologies,approved,approved_at,parent_id,fingerprint,created_at,updated_at`
+const cvColumns = `id,kind,label,filename,format,content_type,size_bytes,extracted_text,parsed,role_family,technologies,approved,approved_at,parent_id,fingerprint,created_at,updated_at,facts_as_of`
 
 func scanCV(row pgx.Row) (models.CVDocument, error) {
 	var doc models.CVDocument
@@ -30,7 +30,7 @@ func scanCV(row pgx.Row) (models.CVDocument, error) {
 	var parent *string
 	err := row.Scan(&doc.ID, &doc.Kind, &doc.Label, &doc.Filename, &doc.Format, &doc.ContentType,
 		&doc.SizeBytes, &doc.ExtractedText, &parsed, &doc.RoleFamily, &doc.Technologies,
-		&doc.Approved, &doc.ApprovedAt, &parent, &doc.Fingerprint, &doc.CreatedAt, &doc.UpdatedAt)
+		&doc.Approved, &doc.ApprovedAt, &parent, &doc.Fingerprint, &doc.CreatedAt, &doc.UpdatedAt, &doc.FactsAsOf)
 	if err != nil {
 		return doc, err
 	}
@@ -85,19 +85,19 @@ func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument
 	}
 	defer tx.Rollback(ctx)
 	saved, err := scanCV(tx.QueryRow(ctx, `INSERT INTO cv_documents
-		(user_id,kind,label,filename,format,content_type,size_bytes,data,extracted_text,parsed,role_family,technologies,parent_id,fingerprint,approved)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		(user_id,kind,label,filename,format,content_type,size_bytes,data,extracted_text,parsed,role_family,technologies,parent_id,fingerprint,approved,facts_as_of)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17)
 		ON CONFLICT (user_id,fingerprint) WHERE fingerprint <> '' DO UPDATE SET
 			label=EXCLUDED.label, filename=EXCLUDED.filename, format=EXCLUDED.format,
 			content_type=EXCLUDED.content_type, size_bytes=EXCLUDED.size_bytes, data=EXCLUDED.data,
 			extracted_text=EXCLUDED.extracted_text,
 			parsed=CASE WHEN cv_documents.kind='tailored' AND EXCLUDED.kind<>'tailored' THEN cv_documents.parsed ELSE EXCLUDED.parsed END,
 			role_family=EXCLUDED.role_family, technologies=EXCLUDED.technologies,
-			approved=false, approved_at=NULL, updated_at=now()
+			approved=false, approved_at=NULL, updated_at=now(), facts_as_of=greatest(cv_documents.facts_as_of,EXCLUDED.facts_as_of)
 		WHERE NOT (cv_documents.approved AND ($16 OR cv_documents.kind='tailored' AND EXCLUDED.kind='tailored'))
 		RETURNING `+cvColumns,
 		userID, doc.Kind, doc.Label, doc.Filename, doc.Format, doc.ContentType, doc.SizeBytes,
-		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved, keepApproved))
+		data, doc.ExtractedText, parsed, doc.RoleFamily, doc.Technologies, parent, doc.Fingerprint, doc.Approved, keepApproved, doc.FactsAsOf))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The conflict row is locked but unchanged: reuse it without moving
 		// its outbox entries or rewriting the original posting's review.
@@ -216,8 +216,9 @@ func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.C
 		return models.CVDocument{}, err
 	}
 	defer tx.Rollback(ctx)
-	current, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents
-		WHERE user_id=$1 AND id=$2 AND fingerprint=$3 FOR UPDATE`, userID, doc.ID, doc.Fingerprint))
+	// The same file written from the profile again states the facts of then.
+	current, err := scanCV(tx.QueryRow(ctx, `UPDATE cv_documents SET facts_as_of=greatest(facts_as_of,$4)
+		WHERE user_id=$1 AND id=$2 AND fingerprint=$3 RETURNING `+cvColumns, userID, doc.ID, doc.Fingerprint, doc.FactsAsOf))
 	if err != nil {
 		return models.CVDocument{}, err
 	}
@@ -274,13 +275,15 @@ func (s *Store) LatestBaseCV(ctx context.Context, userID string) (models.CVDocum
 
 // ApprovedTailoredCVs returns approved tailored CVs for reuse, the ones written
 // for the same kind of role first. Only approved rows are returned, so an
-// unreviewed draft can never be attached to an application.
+// unreviewed draft can never be attached to an application, and none from
+// before the last correction of the profile's facts.
 func (s *Store) ApprovedTailoredCVs(ctx context.Context, userID, roleFamily string, limit int) ([]models.CVDocument, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
 	rows, err := s.DB.Query(ctx, `SELECT `+cvColumns+` FROM cv_documents
 		WHERE user_id=$1 AND kind='tailored' AND approved
+			AND facts_as_of IS NOT DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1)
 		ORDER BY (role_family=$2) DESC, approved_at DESC NULLS LAST LIMIT $3`, userID, roleFamily, limit)
 	if err != nil {
 		return nil, err

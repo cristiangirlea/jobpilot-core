@@ -11,11 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"jobpilot/core/api/internal/auth"
+	"jobpilot/core/api/internal/models"
 	"jobpilot/core/api/internal/store"
 )
 
-// repairBody reads one small JSON object and nothing after it. A repair request
-// carries an id or a decision, never profile facts, so unknown fields are refused.
+// repairBody reads one small JSON object and nothing after it. Unknown fields
+// are refused: profile facts belong only in a proposal's changes.
 func repairBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	d.DisallowUnknownFields()
@@ -67,20 +68,47 @@ func respondRepair(w http.ResponseWriter, v any, e error) {
 
 func (s *Server) proposeProfileRepair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SourceCVID string `json:"source_cv_id"`
+		SourceCVID string                     `json:"source_cv_id"`
+		Changes    map[string]json.RawMessage `json:"changes"`
 	}
 	if !repairBody(w, r, &body) {
 		return
 	}
-	if !validUUID(body.SourceCVID) {
+	if body.Changes == nil && !validUUID(body.SourceCVID) {
 		problem(w, 400, "A source CV ID is required.")
+		return
+	}
+	if body.Changes != nil && body.SourceCVID != "" {
+		problem(w, 400, "Propose a source CV or changes, not both.")
 		return
 	}
 	by := store.RepairByBrowser
 	if !auth.IsSession(r.Context()) {
 		by = store.RepairByAgent
 	}
-	v, e := s.Store.ProposeProfileRepair(r.Context(), auth.UserID(r.Context()), body.SourceCVID, by)
+	if body.Changes == nil {
+		v, e := s.Store.ProposeProfileRepair(r.Context(), auth.UserID(r.Context()), body.SourceCVID, by)
+		respondRepair(w, v, e)
+		return
+	}
+	v, e := s.Store.ProposeProfileUpdate(r.Context(), auth.UserID(r.Context()), body.Changes, by, func(p *models.Profile) error {
+		if _, given := body.Changes["email"]; given {
+			if e := validEmail(p.Email); e != nil {
+				return e
+			}
+		}
+		if _, given := body.Changes["seniorities"]; given {
+			if e := normalizeSeniorities(p); e != nil {
+				return e
+			}
+		}
+		return validNumbers(p)
+	})
+	var invalid profileInvalid
+	if errors.As(e, &invalid) {
+		problem(w, 400, string(invalid))
+		return
+	}
 	respondRepair(w, v, e)
 }
 
@@ -110,8 +138,15 @@ func (s *Server) decideProfileRepair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Decision            string `json:"decision"`
 		ExpectedFingerprint string `json:"expected_fingerprint"`
+		// Fields are the changes to apply; without them all are applied.
+		Fields json.RawMessage `json:"fields"`
 	}
 	if !repairBody(w, r, &body) {
+		return
+	}
+	var fields []string
+	if body.Fields != nil && (body.Decision != "apply" || json.Unmarshal(body.Fields, &fields) != nil || fields == nil) {
+		problem(w, 400, "Name the changes to apply as a list of fields.")
 		return
 	}
 	if body.Decision != "apply" && body.Decision != "reject" && body.Decision != "restore" {
@@ -124,7 +159,7 @@ func (s *Server) decideProfileRepair(w http.ResponseWriter, r *http.Request) {
 	}
 	var v store.ProfileRepair
 	decide := func(ctx context.Context, uid string) (e error) {
-		v, e = s.Store.DecideProfileRepair(ctx, uid, r.PathValue("id"), body.Decision, body.ExpectedFingerprint)
+		v, e = s.Store.DecideProfileRepair(ctx, uid, r.PathValue("id"), body.Decision, body.ExpectedFingerprint, fields...)
 		return e
 	}
 	var e error

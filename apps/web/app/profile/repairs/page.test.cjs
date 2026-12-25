@@ -6,7 +6,7 @@ const ts=require("typescript");
 
 // The page is called as a function with its state supplied, and its buttons are
 // found in the element tree it returns: no browser, API or account.
-// State order in the page: items, cvs, source, open, busy, error, notice, reviewed.
+// State order in the page: items, cvs, source, open, busy, error, notice, reviewed, skipped.
 function page(state,respond){
   const calls=[],sets=[],effects=[];
   let slot=0;
@@ -21,19 +21,21 @@ function page(state,respond){
   vm.runInNewContext(code,{exports,JSON,Promise,Date,require(name){
     if(name==="react")return react;
     if(name==="@/lib/api")return {api};
+    if(name==="@/components/ProfileRepairReview")return {ProfileRepairReview:"ProfileRepairReview",chosenChanges:r=>r.changes.map(c=>c.field).filter(f=>f!=="blacklist")};
     if(name.startsWith("@/"))return new Proxy({},{get:(_,key)=>key});
     return require(name);
   }});
   const tree=exports.default();
   const text=node=>node==null||node===false?"":typeof node==="string"||typeof node==="number"?String(node):Array.isArray(node)?node.map(text).join(""):text(node.props?.children);
-  const buttons=[];
+  const buttons=[];let review;
   (function walk(node){
     if(Array.isArray(node))return node.forEach(walk);
     if(!node||typeof node!=="object")return;
+    if(node.type==="ProfileRepairReview")review=node.props;
     if(node.type==="button")buttons.push({label:text(node),disabled:!!node.props.disabled,click:node.props.onClick});
     walk(node.props?.children);
   })(tree);
-  return {calls,sets,effects,buttons,text:text(tree),button:label=>buttons.find(b=>b.label.includes(label))};
+  return {calls,sets,effects,buttons,review,text:text(tree),button:label=>buttons.find(b=>b.label.includes(label))};
 }
 
 const pending={id:"repair-1",status:"pending",before_fingerprint:"fp-before"};
@@ -95,4 +97,23 @@ test("only base CVs are offered as a source, and agent proposals are marked in t
   await settle();
   const cvs=p.sets.find(([i])=>i===1);
   assert.deepEqual(cvs[1].map(c=>c.id),["a"]);
+});
+
+test("only the ticked changes are applied, and at least one",async()=>{
+  const open={...pending,changes:[{field:"blacklist"},{field:"experiences"},{field:"summary"}]};
+  const some=page({3:open,7:true,8:["summary"]},()=>applied);
+  some.button("Apply 1 of 2 changes").click();
+  await settle();
+  assert.deepEqual(some.calls[0].body,{decision:"apply",expected_fingerprint:"fp-before",fields:["experiences"]});
+  assert.equal(page({3:open,7:true,8:["summary","experiences"]}).button("Apply 0 of 2 changes").disabled,true);
+  some.review.onSkip("experiences");
+  const set=some.sets.findLast(([i])=>i===8)[1];
+  assert.deepEqual([...set(["summary"])],["summary","experiences"]);
+  assert.deepEqual([...set(["experiences"])],[]);
+  assert.ok(some.sets.some(([i,value])=>i===7&&value===false),"another choice must be reviewed again");
+  const rejected=page({3:open,8:["summary"]});
+  rejected.button("Reject proposal").click();
+  await settle();
+  assert.deepEqual(rejected.calls[0].body,{decision:"reject",expected_fingerprint:"fp-before"});
+  assert.equal(page({3:{...open,status:"applied"}}).review.onSkip,undefined);
 });

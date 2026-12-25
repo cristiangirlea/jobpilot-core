@@ -404,7 +404,7 @@ func TestComposeKeepsApprovedTailoredCVPostgres(t *testing.T) {
 	// kept asks keptCV itself; it returns the CV it would keep, or "".
 	kept := func(a applicant, jobID string) string {
 		t.Helper()
-		decision, ok, err := e.s.keptCV(e.ctx, a.user.ID, jobID)
+		decision, ok, err := e.s.keptCV(e.ctx, a.user.ID, jobID, models.Profile{})
 		if err != nil {
 			t.Fatal(err)
 		}

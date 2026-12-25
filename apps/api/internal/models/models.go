@@ -72,6 +72,8 @@ type Profile struct {
 	Experiences         []WorkExperience `json:"experiences"`
 	Skills              []Skill          `json:"skills"`
 	Projects            []Project        `json:"projects"`
+	// FactsAsOf is the correction these facts were read after, nil before any.
+	FactsAsOf *time.Time `json:"-"`
 }
 
 type BlacklistEntry struct {
@@ -375,6 +377,8 @@ type CVDocument struct {
 	Fingerprint   string         `json:"fingerprint,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
+	// FactsAsOf is Profile.FactsAsOf of the profile a tailored CV was written from.
+	FactsAsOf *time.Time `json:"-"`
 }
 
 // Outbox statuses. Composition never sends: an entry waits at ready until the
@@ -439,6 +443,8 @@ type OutboxEntry struct {
 	Job               *Job           `json:"job,omitempty"`
 	CV                *OutboxCV      `json:"cv,omitempty"`
 	SentCV            *SentCV        `json:"sent_cv,omitempty"` // of a sent entry only
+	// FactsAsOf is Profile.FactsAsOf of the profile an entry being stored was written from.
+	FactsAsOf *time.Time `json:"-"`
 }
 
 // SentCV is the CV file an application was sent with; its fields are empty when

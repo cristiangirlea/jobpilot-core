@@ -89,10 +89,10 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entry := models.OutboxEntry{JobID: job.Job.ID, Channel: models.ChannelManual, Blockers: []string{}, Notices: []string{}}
+	entry := models.OutboxEntry{JobID: job.Job.ID, Channel: models.ChannelManual, Blockers: []string{}, Notices: []string{}, FactsAsOf: profile.FactsAsOf}
 
 	// The CV. A generated one arrives unapproved, which is itself a blocker.
-	decision, kept, err := s.keptCV(ctx, uid, job.Job.ID)
+	decision, kept, err := s.keptCV(ctx, uid, job.Job.ID, profile)
 	if err != nil {
 		internal(w, err)
 		return
@@ -107,6 +107,9 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	entry.CVDocumentID, entry.CVDecision = decision.CV.ID, decision.Decision
 	if !decision.Approved {
 		entry.Blockers = append(entry.Blockers, store.CVBlockerFor(decision.CV.Kind))
+	}
+	if decision.Decision == store.CVDecisionChosen && oldFacts(decision.CV, profile) {
+		entry.Notices = append(entry.Notices, store.CVOldFactsNotice)
 	}
 	if store.RoleUnclear(job.Job.Title, decision.Decision) {
 		entry.Blockers = append(entry.Blockers, store.RoleBlocker)
@@ -401,9 +404,10 @@ func respondOutbox(w http.ResponseWriter, entry models.OutboxEntry, err error) {
 // a new draft would undo the approval the user just gave.
 //
 // A tailored CV the user did not choose is kept only while it was built from
-// the CV they uploaded last, so a newer upload still reaches the application.
+// the CV they uploaded last, so a newer upload still reaches the application,
+// and only if it is newer than the last correction of the profile.
 // Withdrawing the approval is the way to ask for a fresh one.
-func (s *Server) keptCV(ctx context.Context, uid, jobID string) (cvDecision, bool, error) {
+func (s *Server) keptCV(ctx context.Context, uid, jobID string, profile models.Profile) (cvDecision, bool, error) {
 	previous, err := s.Store.OutboxEntryForJob(ctx, uid, jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cvDecision{}, false, nil
@@ -418,7 +422,7 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string) (cvDecision, boo
 	if err == nil && previous.CVDecision == store.CVDecisionChosen {
 		return cvDecision{Decision: store.CVDecisionChosen, Reason: "Keeping the CV you chose for this application.", CV: doc, Approved: doc.Approved}, true, nil
 	}
-	if err != nil || !doc.Approved || doc.Kind != "tailored" {
+	if err != nil || !doc.Approved || doc.Kind != "tailored" || oldFacts(doc, profile) {
 		return cvDecision{}, false, err
 	}
 	baseID := ""
@@ -433,6 +437,12 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string) (cvDecision, boo
 		return cvDecision{}, false, nil
 	}
 	return cvDecision{Decision: "reused", Reason: "Keeping the CV you approved for this application.", CV: doc, Approved: true}, true, nil
+}
+
+// oldFacts reports a tailored CV written before the profile was last corrected.
+func oldFacts(doc models.CVDocument, profile models.Profile) bool {
+	was, is := doc.FactsAsOf, profile.FactsAsOf
+	return doc.Kind == "tailored" && is != nil && (was == nil || !was.Equal(*is))
 }
 
 // closedMessage is the refusal for a posting that has closed.

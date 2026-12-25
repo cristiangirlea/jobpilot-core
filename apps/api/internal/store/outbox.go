@@ -193,7 +193,8 @@ func syncCVBlocker(ctx context.Context, tx pgx.Tx, userID string, doc models.CVD
 // The read and the write share a transaction, and the read locks the row, so
 // a sender marking the entry sent cannot slip between them and turn a clear
 // conflict back into an unexplained failure. An entry another preparation
-// stored since a read that found none is read again before it is replaced.
+// stored since a read that found none is read again before it is replaced. One
+// written from a profile corrected since is stored held back.
 func (s *Store) SaveOutboxEntry(ctx context.Context, userID string, entry models.OutboxEntry) (models.OutboxEntry, error) {
 	saved, err := s.saveOutboxEntry(ctx, userID, entry)
 	if errors.Is(err, errOutboxAppeared) {
@@ -225,6 +226,20 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 		return models.OutboxEntry{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	// A correction either comes first and is seen here, or waits and holds
+	// back the entry stored.
+	if _, err = tx.Exec(ctx, profileReadLockSQL, userID); err != nil {
+		return models.OutboxEntry{}, err
+	}
+	var corrected bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_profiles WHERE user_id=$1 AND facts_corrected_at IS DISTINCT FROM $2)`, userID, entry.FactsAsOf).Scan(&corrected); err != nil {
+		return models.OutboxEntry{}, err
+	}
+	if corrected {
+		entry.Status = models.OutboxNeedsReview
+		entry.Blockers, entry.Notices = append(entry.Blockers, FactsBlocker), append(entry.Notices, factsDuringNotice)
+	}
 
 	// Rebuilding clears approved_at. Say so on the new entry rather than
 	// letting an approval disappear without a word.

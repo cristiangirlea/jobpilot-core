@@ -1054,6 +1054,15 @@ func profileRepairFromTheAgent(t *testing.T, ctx context.Context, cs *mcp.Client
 		t.Fatalf("get_profile_repairs by id: %s", text)
 	}
 
+	// A correction without a CV is a proposal of its own, with only what it names.
+	text, isErr = tool("propose_profile_repair", map[string]any{"changes": map[string]any{"notice_period": "An invented notice"}})
+	if isErr || !strings.Contains(text, "notice_period") || strings.Contains(text, `"skills"`) || strings.Contains(text, proposed.Proposal.ID) {
+		t.Fatalf("propose_profile_repair with changes: %s", text)
+	}
+	if text, isErr = tool("propose_profile_repair", map[string]any{"changes": map[string]any{"user_id": "x"}}); !isErr {
+		t.Fatalf("an unknown profile field was proposed: %s", text)
+	}
+
 	// The decision belongs to the browser session: the agent's token is refused.
 	var full struct {
 		BeforeFingerprint string `json:"before_fingerprint"`
