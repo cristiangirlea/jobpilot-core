@@ -1,4 +1,14 @@
-"use client";import {useEffect,useRef,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,api,token} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import {YourData} from "@/components/YourData";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
+"use client";import {useEffect,useRef,useState} from "react";import {useRouter} from "next/navigation";import {Shell} from "@/components/Shell";import {Header,Field,ErrorMessage,CopyButton} from "@/components/UI";import {API,LOCAL_SERVER,api,token} from "@/lib/api";import {useMe} from "@/components/useMe";import {memberDraftsText} from "@/components/MemberDrafts";import {YourData} from "@/components/YourData";import type {AccountSettings,AgentToken,AgentTokenCreated,Invite,InviteCreated,Me} from "@/lib/types";
+
+// The address the connector must be given: the API's, from the browser's view of
+// it. None for the connector's own default. The connector drops one final /api,
+// so that stays where the path before it ends in /api too.
+function connectorAddress(){
+  const base=new URL(API,window.location.origin).href.replace(/\/$/,""),server=base.replace(/\/api$/,"");
+  return server===LOCAL_SERVER?"":server.endsWith("/api")?base:server;
+}
+// No shell reads any of these characters as anything but text.
+const plain=(address:string)=>/^[A-Za-z0-9.:\/_-]+$/.test(address);
 
 function when(value?:string){return value?new Date(value).toLocaleDateString():"—"}
 
@@ -44,6 +54,7 @@ function Tokens({policy}:{policy:Me["agent_tokens"]}){
     try{await api(`/tokens/${t.id}`,{method:"DELETE"});load()}catch(e){setError((e as Error).message)}
   };
   const live=tokens.filter(t=>!t.revoked_at);
+  const address=created?connectorAddress():"";
   if(off&&!live.length&&!error)return null;
   return <section className="card md:col-span-2">
     <h2 className="font-semibold">Agent tokens</h2>
@@ -52,10 +63,10 @@ function Tokens({policy}:{policy:Me["agent_tokens"]}){
     {created&&<div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
       <p className="text-sm font-semibold text-amber-900">Copy this now. It is not stored and cannot be shown again.</p>
       <div className="mt-2 flex items-center gap-2"><code className="flex-1 overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">{created.token}</code><CopyButton text={created.token}/></div>
-      <p className="muted mt-3 text-xs">For your first connector in Claude Code, build the MCP server, then fill in both marked parts of this template:</p>
+      <p className="muted mt-3 text-xs">For your first connector in Claude Code, build the MCP server, then fill in the marked parts of this template:</p>
       {/* It ends in a placeholder: a shell refuses the line until the path is filled in. */}
-      <code className="mt-1 block overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<mark>{"<token>"}</mark> -- <mark>{"<path to jobpilot-mcp>"}</mark></code>
-      <p className="muted mt-2 text-xs">With a <code>jobpilot</code> connector already registered, replace the token in it instead. A script needs no connector: save the token to a file and name that file in <code>JOBPILOT_TOKEN_FILE</code>.</p>
+      <code className="mt-1 block overflow-x-auto rounded-lg bg-white px-3 py-2 text-xs">claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<mark>{"<token>"}</mark>{address&&<> -e JOBPILOT_API_URL={plain(address)?address:<mark>{"<this server's address>"}</mark>}</>} -- <mark>{"<path to jobpilot-mcp>"}</mark></code>
+      <p className="muted mt-2 text-xs">With a <code>jobpilot</code> connector already registered, replace the token in it instead. A script needs no connector: save the token to a file and name that file in <code>JOBPILOT_TOKEN_FILE</code>{address&&<>, with this server's address, <code>{address}</code>, in <code>JOBPILOT_API_URL</code></>}.</p>
       <button className="btn-secondary mt-3 !px-3 !py-1.5 text-xs" onClick={()=>setCreated(null)}>Done</button>
     </div>}
     {!off&&<div className="grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">

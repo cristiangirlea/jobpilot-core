@@ -1061,6 +1061,8 @@ For your first connector in Claude Code, fill in both parts in angle brackets, t
 claude mcp add --scope user jobpilot -e JOBPILOT_TOKEN=<token> -- <path to jobpilot-mcp>
 ```
 
+For a server that is not at `http://localhost:8080`, add `-e JOBPILOT_API_URL=<its address>` before the `--`; the command the web app shows for a new token has it already.
+
 `--scope user` makes the connector available in every folder; without it, it exists only in the folder the terminal is in, where it also hides a user-scoped one of the same name. With a `jobpilot` connector already registered, replace the token in it instead: `claude mcp get jobpilot` shows its scope, command and variables and the command that removes it; then add it again with the line above, those values and the new token.
 
 Register the built binary with `claude mcp add`, as above, for day-to-day use. The repository does not ship a project-scoped `.mcp.json`, because a project server overrides a user's server of the same name: a checked-in `jobpilot` entry replaced the registered binary, and its token, in every session opened in the repository, and every tool answered "not configured". To run the server straight from source instead, with `go run` and no build step, copy `.mcp.json.example` to `.mcp.json`, which git ignores, and set `JOBPILOT_TOKEN` in your environment; the host expands it. It runs from whichever checkout the session is in, so a worktree on an older branch runs older code. Either way the server starts without credentials rather than exiting, and every tool answers with what is missing and how to fix it, instead of the host reporting only a closed connection.

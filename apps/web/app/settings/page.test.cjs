@@ -11,10 +11,10 @@ function page({react={useState:initial=>[initial,()=>{}],useEffect:()=>{}},lib={
   const source=fs.readFileSync(`${__dirname}/page.tsx`,"utf8")+"\nexport {Tokens,Safety,SafetyBoundaries,healthSending,GenerationMode,GenerationModeCard};";
   const code=ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};
-  vm.runInNewContext(code,{exports,process,URLSearchParams,confirm,window:{location:{origin:"http://localhost",search:""}},require(name){
+  vm.runInNewContext(code,{exports,process,URLSearchParams,confirm,URL,window:{location:{origin:"https://jobs.example.test",search:""}},require(name){
     if(name in modules)return modules[name];
     if(name==="react")return react;
-    if(name==="@/lib/api")return {api:()=>Promise.reject(new Error("no api")),token:()=>"session",...lib};
+    if(name==="@/lib/api")return {API:"http://localhost:8080/api",LOCAL_SERVER:"http://localhost:8080",api:()=>Promise.reject(new Error("no api")),token:()=>"session",...lib};
     if(name==="next/navigation"||name.startsWith("@/"))return new Proxy({},{get:()=>()=>null});
     return require(name);
   }});
@@ -155,6 +155,45 @@ test("a new token is shown once to copy, with a connector template no shell runs
   assert.match(text,/JOBPILOT_TOKEN_FILE/);
   view.render();view.click("Done");
   assert.ok(!view.render().includes(token));
+});
+
+const template=async API=>{
+  const view=mount("Tokens",{API,api:(path,options)=>Promise.resolve(options?{token:"jpat_example",agent_token:{}}:[])},{"@/components/UI":new Proxy({},{get:()=>()=>null})},{policy:"write"});
+  await settle();
+  view.find(n=>n.type==="input").props.onChange({target:{value:"Example"}});view.render();
+  view.click("Create token");await settle();
+  return view.render().replace(/<[^>]*>/g,"");
+};
+
+test("the connector template names this server's address unless it is the connector's own default",async()=>{
+  for(const [API,want] of [
+    ["http://localhost:8080/api",""],["http://localhost:8080/api/",""],["http://localhost:8080",""],
+    ["/api","https://jobs.example.test"],
+    ["https://api.example.test/api","https://api.example.test"],
+    ["https://jobs.example.test:8443/pilot/api","https://jobs.example.test:8443/pilot"],
+    ["https://jobs.example.test/team/api/api","https://jobs.example.test/team/api/api"],
+  ]){
+    const text=await template(API);
+    assert.ok(text.includes(`-e JOBPILOT_TOKEN=&lt;token&gt;${want&&` -e JOBPILOT_API_URL=${want}`} -- &lt;path to jobpilot-mcp&gt;`),`${API}: ${text}`);
+    assert.equal(text.includes(`address, ${want}, in JOBPILOT_API_URL`),want!=="",API);
+  }
+});
+
+test("an address a shell could read as more than text stays out of the command",async()=>{
+  for(const path of ["research&development","a$HOME","it's","a;b","a(b)","a%20b","a`b"]){
+    const text=await template(`https://jobs.example.test/${path}/api`);
+    const command=text.slice(text.indexOf("claude mcp add"),text.indexOf("jobpilot-mcp&gt;"));
+    assert.match(command,/ -e JOBPILOT_API_URL=&lt;this server(&#x27;|')s address&gt; -- /,path);
+    assert.ok(!command.includes("jobs.example.test"),path);
+    assert.match(text,/address, https:\/\/jobs\.example\.test\/.+, in JOBPILOT_API_URL/,path);
+  }
+});
+
+test("the web app's default address is the connector's",()=>{
+  const exports={};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(`${__dirname}/../../lib/api.ts`,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports,process:{env:{}}});
+  assert.equal(exports.API,`${exports.LOCAL_SERVER}/api`);
+  assert.match(fs.readFileSync(`${__dirname}/../../../mcp/main.go`,"utf8"),new RegExp(`^\\s*BaseURL:\\s+env\\("JOBPILOT_API_URL", "${exports.LOCAL_SERVER}"\\),$`,"m"));
 });
 
 const ui=new Proxy({ErrorMessage:({message})=>message,Field:({label,children})=>[label,children]},{get:(known,name)=>known[name]||(()=>null)});
