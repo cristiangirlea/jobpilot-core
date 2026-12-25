@@ -138,15 +138,21 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if !kept {
+	switch {
+	case !kept:
 		decision, err = s.decideCV(ctx, uid, job, profile)
-		if err != nil {
-			internal(w, err)
-			return
-		}
+	case decision.CV.Kind == "tailored" && !store.HasParts(decision.CV):
+		decision, err = s.restoreParts(ctx, uid, decision, job, profile)
+	}
+	if err != nil {
+		internal(w, err)
+		return
 	}
 	entry.CVDocumentID, entry.CVDecision = decision.CV.ID, decision.Decision
-	if !decision.Approved {
+	switch {
+	case decision.Refusal != "":
+		entry.Blockers = append(entry.Blockers, decision.Refusal)
+	case !decision.Approved:
 		entry.Blockers = append(entry.Blockers, store.CVBlockerFor(decision.CV.Kind))
 	}
 	if decision.Decision == store.CVDecisionChosen && oldFacts(decision.CV, profile) {
@@ -474,6 +480,9 @@ func respondOutbox(w http.ResponseWriter, entry models.OutboxEntry, err error) {
 	respond(w, entry, err)
 }
 
+// keptChoice is the reason of a decision that keeps the CV the user chose.
+const keptChoice = "Keeping the CV you chose for this application."
+
 // keptCV is the CV the user chose for an application, as it is and approved or
 // not, or else the tailored CV it already carries, once the user has approved
 // it. Preparing the application again keeps either: tailoring afresh can
@@ -482,7 +491,8 @@ func respondOutbox(w http.ResponseWriter, entry models.OutboxEntry, err error) {
 //
 // A tailored CV the user did not choose is kept only while it was built from
 // the CV they uploaded last, so a newer upload still reaches the application,
-// and only if it is newer than the last correction of the profile.
+// and only if it is newer than the last correction of the profile and says
+// nothing that the profile and that CV do not back.
 // Withdrawing the approval is the way to ask for a fresh one.
 func (s *Server) keptCV(ctx context.Context, uid, jobID string, profile models.Profile) (cvDecision, bool, error) {
 	previous, err := s.Store.OutboxEntryForJob(ctx, uid, jobID)
@@ -497,7 +507,8 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string, profile models.P
 		return cvDecision{}, false, nil
 	}
 	if err == nil && previous.CVDecision == store.CVDecisionChosen {
-		return cvDecision{Decision: store.CVDecisionChosen, Reason: "Keeping the CV you chose for this application.", CV: doc, Approved: doc.Approved}, true, nil
+		decision, err := s.refuseUnbacked(ctx, uid, cvDecision{Decision: store.CVDecisionChosen, Reason: keptChoice, CV: doc, Approved: doc.Approved})
+		return decision, err == nil, err
 	}
 	if err != nil || !doc.Approved || doc.Kind != "tailored" || oldFacts(doc, profile) {
 		return cvDecision{}, false, err
@@ -513,7 +524,11 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string, profile models.P
 	if doc.ParentID != baseID {
 		return cvDecision{}, false, nil
 	}
-	return cvDecision{Decision: "reused", Reason: "Keeping the CV you approved for this application.", CV: doc, Approved: true}, true, nil
+	decision, err := s.refuseUnbacked(ctx, uid, cvDecision{Decision: "reused", Reason: "Keeping the CV you approved for this application.", CV: doc, Approved: true})
+	if err != nil || !decision.Approved {
+		return cvDecision{}, false, err
+	}
+	return decision, true, nil
 }
 
 // oldFacts reports a tailored CV written before the profile was last corrected.

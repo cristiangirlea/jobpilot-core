@@ -560,17 +560,20 @@ func cvRefusal(ctx context.Context, tx pgx.Tx, userID, id string) (refusal Outbo
 	if id == "" {
 		return CVDeletedNotice, CVDeletedNotice, nil
 	}
-	var kind string
-	var approved bool
-	err = tx.QueryRow(ctx, `SELECT kind, approved FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id).Scan(&kind, &approved)
+	doc, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CVDeletedNotice, CVDeletedNotice, nil
 	}
 	if err != nil {
 		return "", "", err
 	}
-	if !approved {
-		return OutboxRefusal(cvBlocker(kind)), CVWithdrawnNotice, nil
+	if !doc.Approved {
+		return OutboxRefusal(cvBlocker(doc.Kind)), CVWithdrawnNotice, nil
+	}
+	if unbacked, err := (&cvSources{db: tx, userID: userID}).blocker(ctx, doc); err != nil {
+		return "", "", err
+	} else if unbacked != "" {
+		return OutboxRefusal(unbacked), CVUnbackedNotice, nil
 	}
 	return "", "", nil
 }

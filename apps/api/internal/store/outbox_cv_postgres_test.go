@@ -47,7 +47,7 @@ func newCVChoiceEnv(t *testing.T, tag string) *cvChoiceEnv {
 
 func (e *cvChoiceEnv) cv(name string, approved bool) models.CVDocument {
 	e.t.Helper()
-	doc, err := e.st.SaveCV(e.ctx, e.user.ID, models.CVDocument{Kind: "tailored", Filename: name + ".pdf", Format: "pdf", Approved: approved, Fingerprint: name + e.run}, []byte("%PDF "+name))
+	doc, err := e.st.SaveCV(e.ctx, e.user.ID, models.CVDocument{Kind: "tailored", Filename: name + ".pdf", Format: "pdf", Approved: approved, Fingerprint: name + e.run, Parsed: map[string]any{"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}}}}, []byte("%PDF "+name))
 	if err != nil {
 		e.t.Fatal(err)
 	}

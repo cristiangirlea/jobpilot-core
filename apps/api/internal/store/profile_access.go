@@ -21,7 +21,7 @@ type profileDB interface {
 type profileStore struct{ DB profileDB }
 
 // Every write to one user's profile (fields, roles, skills, projects, excluded
-// companies) holds that user's advisory lock for its transaction, so a repair or
+// companies), and to the CVs beside it, holds that user's advisory lock for its transaction, so a repair or
 // an import can compare the profile and then write it with nothing in between.
 // The lock is per user: one account's writes never wait for another's.
 const profileLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('profile:' || $1::text, 0))`
@@ -76,6 +76,12 @@ func enterProfileGate(ctx context.Context, u string) (leave func(), err error) {
 
 // writeProfile runs one ordinary profile write under the user's lock.
 func (s *Store) writeProfile(ctx context.Context, u string, write func(*profileStore) error) error {
+	return s.withProfileLock(ctx, u, func(tx pgx.Tx) error { return write(&profileStore{tx}) })
+}
+
+// withProfileLock runs change in a transaction that holds the user's lock, and
+// commits it unless it fails.
+func (s *Store) withProfileLock(ctx context.Context, u string, change func(pgx.Tx) error) error {
 	leave, err := enterProfileGate(ctx, u)
 	if err != nil {
 		return err
@@ -89,7 +95,7 @@ func (s *Store) writeProfile(ctx context.Context, u string, write func(*profileS
 	if _, err = tx.Exec(ctx, profileLockSQL, u); err != nil {
 		return err
 	}
-	if err = write(&profileStore{tx}); err != nil {
+	if err = change(tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -68,6 +68,9 @@ func TestDecideCVPreservesApprovalPostgres(t *testing.T) {
 			}
 			t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE id=$1", owner.ID) })
 			profile := models.Profile{Name: "Ana Example", Email: "ana@example.test", Phone: "+40 712 345 678", Summary: "Build reliable services."}
+			if err := st.SaveProfile(ctx, owner.ID, profile); err != nil {
+				t.Fatal(err)
+			}
 			job := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Title: "Backend Engineer", Company: "Example", Description: "Rust"}}}
 			first, err := (&Server{Store: st}).decideCV(ctx, owner.ID, job, profile)
 			if err != nil {
@@ -174,6 +177,9 @@ func TestDecideCVTextLayerReusePostgres(t *testing.T) {
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE id=$1", owner.ID) })
 	profile := models.Profile{Name: "Ana Example", Email: "ana@example.test", Phone: strings.Repeat("+40 712 345 678 ", 10), Summary: "Build reliable services."}
 	job := models.JobWithMatch{Job: models.Job{JobInput: models.JobInput{Title: "Backend Engineer", Company: "Example", Description: "Rust"}}}
+	if err := st.SaveProfile(ctx, owner.ID, profile); err != nil {
+		t.Fatal(err)
+	}
 	s := &Server{Store: st}
 	first, err := s.decideCV(ctx, owner.ID, job, profile)
 	if err != nil {
@@ -182,7 +188,7 @@ func TestDecideCVTextLayerReusePostgres(t *testing.T) {
 	if first.Decision != decisionGenerated || len(first.CV.Parsed["blockers"].([]any)) == 0 {
 		t.Fatalf("fixture needs an unapproved blocked CV: %+v", first)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE cv_documents SET approved=true,approved_at=now(),parsed='{"tailored":{"name":"Original review"}}',role_family='other',label='Original job' WHERE id=$1`, first.CV.ID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE cv_documents SET approved=true,approved_at=now(),parsed=jsonb_build_object('tailored',parsed->'tailored' || '{"role_family":"Original review"}'),role_family='other',label='Original job' WHERE id=$1`, first.CV.ID); err != nil {
 		t.Fatal(err)
 	}
 	before, err := st.CV(ctx, owner.ID, first.CV.ID)
