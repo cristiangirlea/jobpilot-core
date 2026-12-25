@@ -250,6 +250,12 @@ import (
 // DELETE /api/account (a browser session only) download everything stored for
 // the account and delete it, the latter once the body repeats its email (422).
 //
+// Additions at contract 43: GET /api/cv/{id}/import lists what importing the CV
+// would write, each item new, a change, likely a duplicate or there already,
+// with a fingerprint. POST takes the keys of the chosen items with it, writes
+// only those, and is a 409 when the profile or the CV changed since (400 for a
+// key the review does not have). Without items it works as before.
+//
 // Additions at contract 40: the notification feed also carries the kind
 // handed_back, an application the sender gave back to the user; and GET
 // /api/answers names the job (id, slug, title, company) a job-only answer is
@@ -453,6 +459,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/cv/{id}", p(s.getCV))
 	m.Handle("GET /api/cv/{id}/file", p(s.downloadCV))
 	m.Handle("POST /api/cv/{id}/approve", w(s.approveCV))
+	m.Handle("GET /api/cv/{id}/import", p(s.reviewCVImport))
 	m.Handle("POST /api/cv/{id}/import", w(s.importCV))
 	m.Handle("DELETE /api/cv/{id}", w(s.deleteCV))
 	m.Handle("POST /api/jobs/{id}/cv", w(s.requireVerified(s.cvForJob)))

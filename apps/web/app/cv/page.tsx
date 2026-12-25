@@ -6,6 +6,7 @@ import {CVDocument,CVImportResult} from "@/lib/types";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
 import {useMe} from "@/components/useMe";
+import {CVImport} from "@/components/CVImport";
 import {TailoredPreview} from "@/components/TailoredPreview";
 import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
@@ -84,14 +85,12 @@ export default function CVPage(){
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
 
-  const importToProfile=async(item:CVDocument)=>{
-    setBusy(true);setError("");
-    try{
-      const result=await api<CVImportResult>(`/cv/${item.id}/import`,{method:"POST",
-        body:JSON.stringify({import_experiences:true,import_skills:true})});
-      const employers=result.excluded_employers.length?` ${new Set(result.excluded_employers).size} employers are now excluded from matches.`:"";
-      setNotice(`Imported ${result.imported_fields.length} fields, ${result.added_experiences} roles and ${result.added_skills} skills.${employers}`);
-    }catch(e){setError((e as Error).message)}finally{setBusy(false)}
+  const imported=(result:CVImportResult)=>{
+    const count=(n:number,one:string,verb:string)=>n?[`${verb} ${n} ${one}${n===1?"":"s"}`]:[];
+    const done=[...count(result.imported_fields.length,"field","wrote"),...count(result.added_experiences,"role","added"),...count(result.updated_experiences,"role","changed"),
+      ...count(result.added_skills,"skill","added"),...count(result.updated_skills,"skill","changed")].join(", ");
+    const employers=new Set(result.excluded_employers).size;
+    setNotice(`Imported into your profile: ${done}.${employers?` ${employers} ${employers===1?"employer is":"employers are"} now excluded from matches.`:""}`);
   };
 
   const remove=async(item:CVDocument)=>{
@@ -129,15 +128,16 @@ export default function CVPage(){
                   className="my-2 mr-3 shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{deleting===item.id?"Deleting…":"Delete"}</button>
               </div>)}
           </div>
-          {open&&<CVDetail item={open} known={linked} busy={busy} onApprove={approve} onImport={importToProfile} onDelete={remove}/>}
+          {open&&<CVDetail key={open.id} item={open} known={linked} busy={busy} onApprove={approve} onImported={imported} onDelete={remove}/>}
         </div>}
   </Shell>;
 }
 
-function CVDetail({item,known=null,busy,onApprove,onImport,onDelete}:{item:CVDocument;known?:CVDocument|null;busy:boolean;
-  onApprove:(item:CVDocument,approved:boolean)=>void;onImport:(item:CVDocument)=>void;onDelete:(item:CVDocument)=>void}){
+function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVDocument;known?:CVDocument|null;busy:boolean;
+  onApprove:(item:CVDocument,approved:boolean)=>void;onImported:(result:CVImportResult)=>void;onDelete:(item:CVDocument)=>void}){
   const [full,setFull]=useState<CVDocument|null>(null);
   const [error,setError]=useState("");
+  const [importing,setImporting]=useState(false);
   // A tailored CV opens on its preview; a base CV on what was read from it.
   const [tab,setTab]=useState<"preview"|"parsed"|"text">(item.kind==="tailored"?"preview":"parsed");
   useEffect(()=>{
@@ -164,13 +164,14 @@ function CVDetail({item,known=null,busy,onApprove,onImport,onDelete}:{item:CVDoc
       <div className="flex flex-wrap gap-2">
         <a className="btn-secondary !py-2" href={`${API}/cv/${item.id}/file`} target="_blank" rel="noreferrer"
           onClick={e=>{e.preventDefault();downloadCV(item)}}>Download</a>
-        {item.kind==="base"&&<button className="btn-secondary !py-2" disabled={busy} onClick={()=>onImport(item)}>Import into profile</button>}
+        {item.kind==="base"&&<button className="btn-secondary !py-2" disabled={busy||importing} onClick={()=>setImporting(true)}>Import into profile</button>}
         <button className={item.approved?"btn-secondary !py-2":"btn-primary !py-2"} disabled={busy}
           onClick={()=>onApprove(item,!item.approved)}>{item.approved?"Withdraw approval":"Approve for sending"}</button>
         <button className="btn-secondary !py-2 !text-red-700" disabled={busy} onClick={()=>onDelete(item)}>Delete</button>
       </div>
     </div>
 
+    {importing&&<CVImport key={item.id} id={item.id} onCancel={()=>setImporting(false)} onDone={result=>{setImporting(false);onImported(result)}}/>}
     {error?<div className="mt-6"><ErrorMessage message={error}/></div>:!full&&<p className="muted mt-6 text-sm">Loading…</p>}
     {!!parsed?.blockers?.length&&
       <div className="mt-5 rounded-xl bg-red-50 px-4 py-3 text-red-800">

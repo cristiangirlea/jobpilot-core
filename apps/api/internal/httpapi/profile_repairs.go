@@ -54,11 +54,11 @@ func respondRepair(w http.ResponseWriter, v any, e error) {
 		problem(w, 503, ProfileBusy)
 		return
 	}
-	if errors.Is(e, store.ErrRepairConflict) || errors.Is(e, store.ErrRepairKept) {
+	if errors.Is(e, store.ErrRepairConflict) || errors.Is(e, store.ErrRepairKept) || errors.Is(e, store.ErrImportChanged) {
 		problem(w, 409, e.Error())
 		return
 	}
-	if errors.Is(e, store.ErrRepairInvalid) {
+	if errors.Is(e, store.ErrRepairInvalid) || errors.Is(e, store.ErrImportUnknown) {
 		problem(w, 400, e.Error())
 		return
 	}
