@@ -3,9 +3,10 @@
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {api,jobHref} from "@/lib/api";
+import {JobPicker,PickedJob} from "@/components/JobPicker";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {useMe} from "@/components/useMe";
-import {AnswerEntry,AnswerScope,backupDraftLabel} from "@/lib/types";
+import {AnswerEntry,AnswerScope,backupDraftLabel,JobMatch} from "@/lib/types";
 import {Shell} from "@/components/Shell";
 import {Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
@@ -30,6 +31,8 @@ export default function AnswersPage(){
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [adding,setAdding]=useState(false);
+  const [forJob,setForJob]=useState<PickedJob|null>(null);
+  const [opening,setOpening]=useState(false);
 
   const load=async(status=filter)=>{
     try{setItems(await api<AnswerEntry[]>(`/answers?status=${status==="all"?"":status}`))}
@@ -37,6 +40,20 @@ export default function AnswersPage(){
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- load is made anew on every render; the list follows the filter
   useEffect(()=>{load(filter)},[filter]);
+  // /answers?job=<slug or id> opens a new answer for that job. The parameter
+  // is dropped once used, so a reload does not open it again.
+  useEffect(()=>{
+    const ref=new URLSearchParams(window.location.search).get("job");
+    if(!ref)return;
+    let current=true;
+    setOpening(true);
+    api<JobMatch>(`/jobs/${encodeURIComponent(ref)}`).then(({job})=>{
+      if(!current)return;
+      setForJob({id:job.id,title:job.title,company:job.company});setAdding(true);
+      window.history.replaceState(null,"",window.location.pathname);
+    }).catch(e=>{if(current)setError((e as Error).message)}).finally(()=>{if(current)setOpening(false)});
+    return ()=>{current=false};
+  },[]);
 
   const pendingCount=items.filter(item=>!item.approved).length;
   const me=useMe();
@@ -44,7 +61,7 @@ export default function AnswersPage(){
   return <Shell>
     <Header eyebrow="Applications" title="Answers"
       description="Answers you approve here are reused automatically for the same question on similar roles, so each one is only ever written once."
-      action={<button className="btn-primary" onClick={()=>setAdding(true)}>Add an answer</button>}/>
+      action={<button className="btn-primary" disabled={opening} onClick={()=>setAdding(true)}>Add an answer</button>}/>
     <ErrorMessage message={error}/><Notice message={notice}/><MemberDraftsNote me={me}/>
 
     <div className="mb-4 flex gap-2">
@@ -56,8 +73,8 @@ export default function AnswersPage(){
         </button>)}
     </div>
 
-    {adding&&<Editor onCancel={()=>setAdding(false)}
-      onSaved={message=>{setAdding(false);setNotice(message);load()}}
+    {adding&&<Editor job={forJob} onCancel={()=>{setAdding(false);setForJob(null)}}
+      onSaved={message=>{setAdding(false);setForJob(null);setNotice(message);load()}}
       onError={setError}/>}
 
     {items.length===0&&!adding
@@ -75,15 +92,19 @@ function Row({item,onChanged,onError}:{item:AnswerEntry;onChanged:(message:strin
   const [draft,setDraft]=useState(item.answer);
   const [scope,setScope]=useState<AnswerScope>(item.scope||"role_family");
   const [busy,setBusy]=useState(false);
-  // "This job only" needs the job the answer was written for.
-  const scopes:AnswerScope[]=item.job_id?["job","role_family","global"]:["role_family","global"];
+  // "This job only" needs a job: the one the answer was written for, or one picked here.
+  const [job,setJob]=useState<PickedJob|null>(null);
+  const picking=scope==="job"&&!item.job_id;
+  // One whose job was deleted starts there; it searches only when asked.
+  const [choosing,setChoosing]=useState(item.scope!=="job");
+  const incomplete=busy||(picking&&!job);
 
   const save=async(approved:boolean)=>{
     setBusy(true);
     try{
-      await api(`/answers/${item.id}`,{method:"PATCH",body:JSON.stringify({answer:draft,approved,scope})});
+      await api(`/answers/${item.id}`,{method:"PATCH",body:JSON.stringify({answer:draft,approved,scope,...(picking&&job?{job_id:job.id}:{})})});
       setEditing(false);
-      onChanged(approved?`Approved. It will be reused for this question on ${scopeLabel(item,scope)}.`:"Saved without approving.");
+      onChanged(approved?`Approved. It will be reused for this question on ${picking&&job?`${job.title} at ${job.company} only`:scopeLabel(item,scope)}.`:"Saved without approving.");
     }catch(e){onError((e as Error).message)}finally{setBusy(false)}
   };
 
@@ -110,41 +131,44 @@ function Row({item,onChanged,onError}:{item:AnswerEntry;onChanged:(message:strin
 
     {(editing||!item.approved)&&<label className="mt-2 flex items-center gap-2 text-xs">Reuse for
       <select className="!w-auto !py-1 text-xs" value={scope} onChange={e=>setScope(e.target.value as AnswerScope)}>
-        {scopes.map(name=><option key={name} value={name}>{scopeLabel(item,name)}</option>)}
+        {(["job","role_family","global"] as const).map(name=><option key={name} value={name}>{name==="job"&&!item.job_id?"one job only":scopeLabel(item,name)}</option>)}
       </select></label>}
+    {(editing||!item.approved)&&picking&&<div className="mt-2 max-w-lg">{choosing?<JobPicker picked={job} onPick={setJob}/>
+      :<button type="button" className="btn-secondary !py-1.5 text-xs" onClick={()=>setChoosing(true)}>Choose another job</button>}</div>}
 
     {editing
       ? <div className="mt-3">
           <textarea rows={5} value={draft} onChange={e=>setDraft(e.target.value)}/>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button className="btn-primary !py-2" disabled={busy} onClick={()=>save(true)}>Save and approve</button>
-            <button className="btn-secondary !py-2" disabled={busy} onClick={()=>save(false)}>Save only</button>
-            <button className="btn-secondary !py-2" disabled={busy} onClick={()=>{setDraft(item.answer);setScope(item.scope||"role_family");setEditing(false)}}>Cancel</button>
+            <button className="btn-primary !py-2" disabled={incomplete} onClick={()=>save(true)}>Save and approve</button>
+            <button className="btn-secondary !py-2" disabled={incomplete} onClick={()=>save(false)}>Save only</button>
+            <button className="btn-secondary !py-2" disabled={busy} onClick={()=>{setDraft(item.answer);setScope(item.scope||"role_family");setJob(null);setEditing(false)}}>Cancel</button>
           </div>
         </div>
       : <div className="mt-2">
           <p className="whitespace-pre-wrap text-sm leading-relaxed">{item.answer}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button className="btn-secondary !py-1.5 text-xs" onClick={()=>setEditing(true)}>Edit</button>
-            {!item.approved&&<button className="btn-primary !py-1.5 text-xs" disabled={busy} onClick={()=>save(true)}>Approve</button>}
+            {!item.approved&&<button className="btn-primary !py-1.5 text-xs" disabled={incomplete} onClick={()=>save(true)}>Approve</button>}
             <button className="btn-secondary !py-1.5 text-xs !text-red-700" onClick={remove}>Delete</button>
           </div>
         </div>}
   </div>;
 }
 
-function Editor({onSaved,onCancel,onError}:{onSaved:(message:string)=>void;onCancel:()=>void;onError:(message:string)=>void}){
+function Editor({job:given,onSaved,onCancel,onError}:{job:PickedJob|null;onSaved:(message:string)=>void;onCancel:()=>void;onError:(message:string)=>void}){
   const [question,setQuestion]=useState("");
   const [answer,setAnswer]=useState("");
   // No role family: a hand-written answer is filed under "general", which
   // serves any role after the role's own answers; "every job" comes last.
-  const [scope,setScope]=useState<AnswerScope>("role_family");
+  const [scope,setScope]=useState<AnswerScope>(given?"job":"role_family");
+  const [job,setJob]=useState(given);
   const [busy,setBusy]=useState(false);
 
   const save=async()=>{
     setBusy(true);
     try{
-      await api("/answers",{method:"POST",body:JSON.stringify({question_text:question,answer,approved:true,scope})});
+      await api("/answers",{method:"POST",body:JSON.stringify({question_text:question,answer,approved:true,scope,...(scope==="job"&&job?{job_id:job.id}:{})})});
       onSaved("Saved and approved.");
     }catch(e){onError((e as Error).message)}finally{setBusy(false)}
   };
@@ -161,9 +185,11 @@ function Editor({onSaved,onCancel,onError}:{onSaved:(message:string)=>void;onCan
         <select value={scope} onChange={e=>setScope(e.target.value as AnswerScope)}>
           <option value="role_family">any role, after answers for that kind of role</option>
           <option value="global">every job</option>
+          <option value="job">one job only</option>
         </select></div>
+      {scope==="job"&&<JobPicker picked={job} onPick={setJob}/>}
       <div className="flex gap-2">
-        <button className="btn-primary !py-2" disabled={busy||!question.trim()||!answer.trim()} onClick={save}>Save and approve</button>
+        <button className="btn-primary !py-2" disabled={busy||!question.trim()||!answer.trim()||(scope==="job"&&!job)} onClick={save}>Save and approve</button>
         <button className="btn-secondary !py-2" onClick={onCancel}>Cancel</button>
       </div>
     </div>
