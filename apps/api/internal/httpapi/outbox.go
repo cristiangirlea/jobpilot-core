@@ -364,6 +364,8 @@ func (s *Server) chooseOutboxCV(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		CVDocumentID string `json:"cv_document_id"`
 		Version      int64  `json:"version"`
+		// EarlierApplication is the entry of the job's application history whose CV is used again.
+		EarlierApplication string `json:"earlier_application"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
 	d.DisallowUnknownFields()
@@ -375,7 +377,7 @@ func (s *Server) chooseOutboxCV(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "Name the CV to attach and the version of the application you saw.")
 		return
 	}
-	entry, err := s.Store.ChooseOutboxCV(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), body.CVDocumentID, body.Version)
+	entry, err := s.Store.ReuseSentCV(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), body.CVDocumentID, body.Version, body.EarlierApplication)
 	switch {
 	case errors.Is(err, store.ErrOutboxCVStale):
 		write(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": OutboxChangedCode})

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {api,token} from "@/lib/api";
-import {backupDraftLabel,CVDocument,OutboxEntry} from "@/lib/types";
+import {backupDraftLabel,CVDocument,HistoryCV,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
@@ -109,10 +109,11 @@ export default function OutboxPage(){
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
 
-  const chooseCV=async(entry:OutboxEntry,id:string)=>{
+  // earlier is the application whose CV is used again; the server checks it is the file sent then.
+  const chooseCV=async(entry:OutboxEntry,id:string,earlier?:string)=>{
     setBusy(true);setError("");setNotice("");
     try{
-      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/cv`,{method:"POST",body:JSON.stringify({cv_document_id:id,version:entry.version})});
+      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/cv`,{method:"POST",body:JSON.stringify({cv_document_id:id,version:entry.version,...(earlier?{earlier_application:earlier}:{})})});
       setOpen(updated);await load();
       say("CV chosen. This application keeps it until you choose another.");
     }catch(e){
@@ -177,7 +178,7 @@ export default function OutboxPage(){
 }
 
 function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{entry:OutboxEntry;busy:boolean;sending:boolean;
-  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string)=>void;onApplied:(entry:OutboxEntry)=>void}){
+  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string,earlier?:string)=>void;onApplied:(entry:OutboxEntry)=>void}){
   const blocked=entry.blockers.length>0;
   // Sent, cancelled and in-flight entries take no action; a failed one is
   // prepared again from its job.
@@ -199,7 +200,8 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{ent
     </div>
 
     <JobPosting key={`job-${entry.id}`} job={entry.job}/>
-    <ApplicationHistory history={entry.job?.application_history}/>
+    <ApplicationHistory history={entry.job?.application_history}
+      reuse={done||entry.status==="failed"?undefined:{carried:entry.cv_document_id,chosen:entry.cv_decision==="chosen",busy,onUse:(cv:HistoryCV,earlier:string)=>onChooseCV(entry,cv.document_id!,earlier)}}/>
 
     {blocked&&<div className="rounded-xl bg-amber-50 px-4 py-3">
       <p className="text-sm font-semibold text-amber-900">Needs you before this can be approved</p>

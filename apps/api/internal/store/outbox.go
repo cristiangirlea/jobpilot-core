@@ -330,9 +330,12 @@ func (s *Store) OutboxEntries(ctx context.Context, userID, status string) ([]mod
 		return nil, err
 	}
 	// A queue is unreadable without knowing which job each row is for.
+	jobs := []*models.Job{}
 	for i := range out {
 		out[i].Job = s.outboxJob(ctx, userID, out[i].JobID)
+		jobs = append(jobs, out[i].Job)
 	}
+	s.describeOutboxCVs(ctx, userID, jobs...)
 	return out, nil
 }
 
@@ -354,12 +357,20 @@ func (s *Store) outboxJob(ctx context.Context, userID, jobID string) *models.Job
 	return nil
 }
 
+// describeOutboxCVs leaves the entries readable when the earlier CVs are not.
+func (s *Store) describeOutboxCVs(ctx context.Context, userID string, jobs ...*models.Job) {
+	if err := s.DescribeSentCVs(ctx, userID, jobs...); err != nil {
+		slog.Warn("could not read the CVs sent with earlier applications", "error", err)
+	}
+}
+
 func (s *Store) OutboxEntry(ctx context.Context, userID, id string) (models.OutboxEntry, error) {
 	entry, err := scanOutboxWithCV(s.DB.QueryRow(ctx, outboxSelect+` WHERE o.user_id=$1 AND o.id=$2`, userID, id))
 	if err != nil {
 		return entry, err
 	}
 	entry.Job = s.outboxJob(ctx, userID, entry.JobID)
+	s.describeOutboxCVs(ctx, userID, entry.Job)
 	return entry, nil
 }
 
@@ -914,6 +925,7 @@ func (s *Store) CancelOutboxEntry(ctx context.Context, userID, id string) (model
 // without it, and the summary of the CV it carries, as OutboxEntry reads them.
 func (s *Store) withJob(ctx context.Context, userID string, entry models.OutboxEntry) models.OutboxEntry {
 	entry.Job = s.outboxJob(ctx, userID, entry.JobID)
+	s.describeOutboxCVs(ctx, userID, entry.Job)
 	return s.withCV(ctx, userID, entry)
 }
 

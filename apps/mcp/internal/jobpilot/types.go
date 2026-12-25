@@ -43,6 +43,19 @@ type HistoryCV struct {
 	Filename    string `json:"filename"`
 	VersionAt   string `json:"version_at"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// State: available, withdrawn, changed, deleted or unverified. Only the
+	// user can use an earlier CV again, in the web app's outbox.
+	State      string   `json:"state,omitempty"`
+	RoleFamily string   `json:"role_family,omitempty"`
+	Newer      *NewerCV `json:"newer,omitempty"`
+}
+
+type NewerCV struct {
+	DocumentID string    `json:"document_id"`
+	Filename   string    `json:"filename"`
+	RoleFamily string    `json:"role_family,omitempty"`
+	Approved   bool      `json:"approved"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type Job struct {

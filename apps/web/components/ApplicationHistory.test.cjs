@@ -16,7 +16,7 @@ function load(){
  }});
  return exports;
 }
-const mount=history=>renderToStaticMarkup(load().ApplicationHistory({history}));
+const mount=(history,reuse)=>renderToStaticMarkup(load().ApplicationHistory({history,reuse}));
 const entry={id:"history-1",employer:"Example Ltd",title:"Engineer",requisition:"REQ-1",applied_at:"2026-08-10",outcome_at:"2026-09-01",status:"rejected",source:"synthetic archive",evidence_kind:"rejection",evidence_ref:"archive:1",relation:"same_role",title_changed:false,in_window:true,date_unknown:false};
 const history={mode:"warn",lookback:"all",blocked:false,entries:[entry]};
 
@@ -65,6 +65,32 @@ test("recorded jobs link internally while imported URLs and hostile strings rema
  assert.ok(html.includes(url));
  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
  assert.doesNotMatch(html,/<script/);
+});
+test("an earlier CV is offered only while it is the approved file that was sent",()=>{
+ const cv={document_id:"cv-1",filename:"resume.pdf",fingerprint:"0123abcdef",state:"available",role_family:"backend"};
+ const at=(extra,reuse)=>mount({...history,entries:[{...entry,cv:{...cv,...extra}}]},reuse);
+ const reuse={busy:false,onUse(){}};
+ assert.match(at({}),/href="\/cv\?open=cv-1"[^>]*>Preview previous CV/);
+ assert.doesNotMatch(at({}),/Use this CV/,"outside a review there is nothing to give it to");
+ assert.match(at({},reuse),/<button class="[^"]*">Use this CV<\/button>/);
+ assert.match(at({},{...reuse,busy:true}),/<button class="[^"]*" disabled="">Use this CV/);
+ assert.match(at({},{...reuse,carried:"cv-1",chosen:true}),/This application carries it\./);
+ assert.doesNotMatch(at({},{...reuse,carried:"cv-1",chosen:true}),/Use this CV/);
+ // One JobPilot picked can still be made the user's choice.
+ assert.match(at({},{...reuse,carried:"cv-1"}),/Use this CV.*This application carries it already\./);
+ for(const [state,why] of [["withdrawn",/withdrew this CV&#x27;s approval/],["changed",/no longer the file that was sent/],["deleted",/no longer stored/],["unverified",/did not record which file/]]){
+  const html=at({state},reuse);
+  assert.match(html,why);
+  assert.match(html,/CV used: resume\.pdf/);
+  assert.doesNotMatch(html,/Preview previous CV|Use this CV/,state);
+ }
+ assert.doesNotMatch(at({state:undefined},reuse),/Preview previous CV|Use this CV|information only/);
+});
+test("a newer CV is named with the kind of role it is for",()=>{
+ const cv={document_id:"cv-1",filename:"resume.pdf",fingerprint:"0123abcdef",state:"available",role_family:"backend",newer:{document_id:"cv-2",filename:"<b>newer</b>.pdf",role_family:"backend",approved:false,created_at:"2026-10-01T00:00:00Z"}};
+ const text=mount({...history,entries:[{...entry,cv}]});
+ assert.match(text,/You have a newer CV: &lt;b&gt;newer&lt;\/b&gt;\.pdf for backend roles, stored 2026-10-01, not approved\. The one sent then was written for backend roles\./);
+ assert.match(mount({...history,entries:[{...entry,cv:{...cv,role_family:"general",newer:{...cv.newer,role_family:"",approved:true}}}]}),/pdf, stored 2026-10-01\. The one sent then was written for no particular kind of role\./);
 });
 test("an outcome the evidence does not settle says so",()=>{
  assert.match(mount({...history,entries:[{...entry,outcome_unclear:true}]}),/does not settle the latest outcome/);

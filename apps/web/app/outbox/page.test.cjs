@@ -7,7 +7,7 @@ const ts=require("typescript");
 // The page with the real API client over a fake fetch, and state that keeps
 // what the handlers set: enough to run an approval to its end.
 // State order in the page: items, open, error, notice, busy, sending.
-function page(state,respond){
+function page(state,respond,real=[]){
   const compile=file=>ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   const values={...state},sent=[];
   const client={};
@@ -28,6 +28,7 @@ function page(state,respond){
     if(name==="react")return react;
     if(name==="@/lib/api")return client;
     if(name==="@/components/useMe")return {useMe:()=>null};
+    if(real.includes(name)){const shown={};vm.runInNewContext(compile(`${__dirname}/../../${name.slice(2)}.tsx`),{exports:shown,require});return shown}
     if(name.startsWith("@/"))return new Proxy({},{get:(_,key)=>key});
     return require(name);
   }});
@@ -38,7 +39,7 @@ function page(state,respond){
   const text=node=>node===null||node===undefined||typeof node==="boolean"?"":typeof node!=="object"?String(node):Array.isArray(node)?node.map(text).join(" ")
     :typeof node.type==="function"?text(node.type(node.props)):text(node.props?.children);
   return {
-    text:()=>text(render()),button,
+    text:()=>text(render()),button,find:match=>find(render(),match),
     // As in a browser: only an option that is there can be picked, and only an enabled button pressed.
     pick:value=>{const select=find(render(),n=>n.type==="select");assert.ok(find(select,n=>n.type==="option"&&n.props.value===value),`no option ${value}`);select.props.onChange({target:{value}})},
     click:async label=>{const pressed=button(label);assert.ok(pressed&&!pressed.props.disabled,`${label} cannot be pressed`);pressed.props.onClick();for(let i=0;i<20;i++)await new Promise(setImmediate)},
@@ -112,6 +113,26 @@ test("the review names the exact CV, and choosing another names the version show
   assert.deepEqual({...p.sent[1].body},{cv_document_id:second.id,version:3});
   assert.match(p.text(),/The CV you chose · cv\.pdf · version bbbbbbbb/);
   assert.match(p.values[3],/^CV chosen\./);
+});
+
+test("each earlier application offers its own CV, while the application waits",async()=>{
+  const earlier=(id,cv)=>({id,employer:"Example",title:id,status:"applied",relation:"same_role",in_window:true,cv:{document_id:cv.id,filename:cv.filename,fingerprint:cv.fingerprint,state:"available"}});
+  const reviewed={...carrying,job:{...carrying.job,application_history:{entries:[earlier("app-1",first),earlier("app-2",second),earlier("app-3",second)]}}};
+  const buttons=p=>{const all=[];p.find(n=>{if(n.type==="button"&&n.props.children==="Use this CV")all.push(n);return false});return all};
+  for(const [at,cv,id] of [[0,first,"app-1"],[1,second,"app-2"],[2,second,"app-3"]]){
+    const p=page({0:[reviewed],1:reviewed},request=>({status:200,body:request.method==="POST"?{...reviewed,cv_document_id:cv.id,cv_decision:"chosen",version:4}:[reviewed]}),["@/components/ApplicationHistory"]);
+    assert.equal(buttons(p).length,3);
+    assert.ok(buttons(p).every(b=>!b.props.disabled));
+    buttons(p)[at].props.onClick();
+    for(let i=0;i<20;i++)await new Promise(setImmediate);
+    assert.equal(`${p.sent[0].method} ${p.sent[0].path}`,"POST /outbox/o-1/cv");
+    assert.deepEqual({...p.sent[0].body},{cv_document_id:cv.id,version:3,earlier_application:id});
+    assert.equal(buttons(p).length,cv===first?2:1,"the chosen one is not offered again");
+  }
+  for(const status of ["sending","sent","cancelled","failed"]){
+    const over=page({0:[{...carrying,status}],1:{...carrying,status}},()=>({status:200,body:[]}));
+    assert.equal(over.find(n=>n.type==="ApplicationHistory").props.reuse,undefined,status);
+  }
 });
 
 test("the CV already attached can be confirmed as the choice",async()=>{

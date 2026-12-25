@@ -116,6 +116,18 @@ func (c carriedCV) changeNotice(now string) string {
 // withdraws an approval, as preparing the entry again does; an unapproved one
 // blocks it.
 func (s *Store) ChooseOutboxCV(ctx context.Context, userID, id, cvID string, version int64) (models.OutboxEntry, error) {
+	return s.chooseOutboxCV(ctx, userID, id, cvID, version, "")
+}
+
+// ReuseSentCV is ChooseOutboxCV for the CV of an earlier application, named as
+// the history of the entry's job names it. It is refused unless that
+// application was sent with this document, which still holds the same file and
+// is approved: reusing never approves anything.
+func (s *Store) ReuseSentCV(ctx context.Context, userID, id, cvID string, version int64, earlier string) (models.OutboxEntry, error) {
+	return s.chooseOutboxCV(ctx, userID, id, cvID, version, earlier)
+}
+
+func (s *Store) chooseOutboxCV(ctx context.Context, userID, id, cvID string, version int64, earlier string) (models.OutboxEntry, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -127,11 +139,12 @@ func (s *Store) ChooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	}
 	// The CV first, as an approval change and a deletion lock it, so its
 	// approval cannot change between this read and the commit.
-	var kind string
+	var kind, file string
 	var cvApproved, oldFacts bool
 	cvErr := tx.QueryRow(ctx, `SELECT kind, approved,
-			kind='tailored' AND facts_as_of IS DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1)
-		FROM cv_documents WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, cvID).Scan(&kind, &cvApproved, &oldFacts)
+			kind='tailored' AND facts_as_of IS DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1),
+			CASE WHEN $3 THEN encode(sha256(data),'hex') ELSE '' END
+		FROM cv_documents WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, cvID, earlier != "").Scan(&kind, &cvApproved, &oldFacts, &file)
 	if cvErr != nil && !errors.Is(cvErr, pgx.ErrNoRows) {
 		return models.OutboxEntry{}, cvErr
 	}
@@ -153,6 +166,20 @@ func (s *Store) ChooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	}
 	if cvErr != nil {
 		return models.OutboxEntry{}, ErrCVNotFound
+	}
+	if earlier != "" {
+		var sent bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM effective_job_matches m, jsonb_array_elements(m.application_history->'entries') e
+			WHERE m.user_id=$1 AND m.job_id=$2 AND e->>'id'=$3 AND e->'cv'->>'document_id'=$4 AND e->'cv'->>'fingerprint'=$5)`,
+			userID, entry.JobID, earlier, cvID, file).Scan(&sent); err != nil {
+			return models.OutboxEntry{}, err
+		}
+		if !sent {
+			return models.OutboxEntry{}, OutboxRefusal("That CV is not the file the earlier application was sent with, so it was not attached.")
+		}
+		if !cvApproved {
+			return models.OutboxEntry{}, OutboxRefusal("That CV is no longer approved, so it was not attached. Approve it on the CV page first if you still want to use it.")
+		}
 	}
 	blockers := slices.DeleteFunc(slices.Clone(entry.Blockers), func(b string) bool {
 		return b == CVBlocker || b == BaseCVBlocker || b == RoleBlocker
