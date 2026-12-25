@@ -486,10 +486,13 @@ const (
 	// linkCheckTimeout bounds one check, so a batch of slow sites holds the
 	// discovery loop for at most about five minutes.
 	linkCheckTimeout = 10 * time.Second
+	// employerLookupAgain is how long an aggregator's answer that it names no
+	// employer page counts. A lookup that failed is made again with the next check.
+	employerLookupAgain = 30 * 24 * time.Hour
 )
 
 func (s *Service) checkLinks(ctx context.Context) {
-	due, err := s.Store.LinksToCheck(ctx, linkCheckAgain, linkCheckBatch)
+	due, err := s.Store.LinksToCheck(ctx, linkCheckAgain, linkCheckBatch, redirecting())
 	if err != nil {
 		slog.Error("list links to check", "error", err)
 		return
@@ -527,9 +530,11 @@ type LinkResult struct {
 // A posting found through an aggregator is closed by either page: the
 // aggregator removing it, or the employer, where the application would go.
 // While the employer's page is not known, an open posting from an aggregator
-// that hands over by redirect asks where it is, once.
+// that hands over by redirect asks where it is; an answer naming none counts
+// for employerLookupAgain.
 func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout time.Duration) LinkResult {
 	var result LinkResult
+	var askAgain *time.Duration
 	for _, link := range []string{job.ApplyURL, job.EmployerURL} {
 		if link == "" || result.Closed {
 			continue
@@ -541,16 +546,25 @@ func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout t
 			result.Closed, result.Reason = closed, reason
 		}
 	}
-	if !result.Closed && job.EmployerURL == "" && RedirectsToEmployer(job.SourceProvider) {
+	if !result.Closed && job.EmployerURL == "" && !job.EmployerAsked && RedirectsToEmployer(job.SourceProvider) {
 		lookupCtx, cancel := context.WithTimeout(ctx, timeout)
 		employer, err := s.Links.EmployerURL(lookupCtx, job.SourceProvider, job.ApplyURL)
 		cancel()
-		if err == nil {
-			result.EmployerURL = employer
+		result.EmployerURL = employer
+		if employer == "" {
+			again := employerLookupAgain
+			if err != nil {
+				again = 0
+			}
+			askAgain = &again
 		}
 	}
-	if recordErr := s.Store.RecordLinkCheck(ctx, job.ID, result.Closed, result.Reason, result.EmployerURL); recordErr != nil {
-		slog.Error("record link check", "job_id", job.ID, "error", recordErr)
+	current, err := s.Store.RecordLinkResult(ctx, job, result.Closed, result.Reason, result.EmployerURL, askAgain)
+	if err != nil {
+		slog.Error("record link check", "job_id", job.ID, "error", err)
+	} else if !current {
+		// What the replaced links say is nothing about the posting there now.
+		return LinkResult{}
 	}
 	return result
 }
