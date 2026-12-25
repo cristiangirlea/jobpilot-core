@@ -79,7 +79,10 @@ func (s *Store) ApprovedAnswers(ctx context.Context, userID, normalized, roleFam
 // approved rows are returned, so an unreviewed draft can never be reused, and
 // an answer for one job only is returned for that job alone. The limit applies
 // to each scope separately, the role family's own answers first, so many
-// answers in one scope cannot crowd out another.
+// answers in one scope cannot crowd out another. An answer to a German question
+// about how the candidate found the employer may have been saved without a key,
+// before such wordings were read; those all come along, outside the limit, since
+// the resolver decides from their text.
 func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error) {
 	if questionKey == "" {
 		return nil, nil
@@ -88,10 +91,10 @@ func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleF
 		limit = 25
 	}
 	rows, err := s.DB.Query(ctx, `SELECT `+answerColumns+` FROM (
-			SELECT *, row_number() OVER (PARTITION BY scope ORDER BY role_family=$5 DESC, usage_count DESC, updated_at DESC) AS n
+			SELECT *, row_number() OVER (PARTITION BY scope, question_key='' ORDER BY role_family=$5 DESC, usage_count DESC, updated_at DESC) AS n
 			FROM answer_bank
-			WHERE user_id=$1 AND question_key=$2 AND approved AND (scope<>'job' OR job_id::text=$4)) candidates
-		WHERE n <= $3 ORDER BY usage_count DESC, updated_at DESC`, userID, questionKey, limit, jobID, roleFamily)
+			WHERE user_id=$1 AND (question_key=$2 OR question_key='' AND $2='referral_source' AND question_normalized ~ '^(wo|wie|wodurch|woher) (bist|sind|hast|haben|kennst|kennen) (du|sie) .*(uns|geworden|erfahren|geh.{0,2}rt)$') AND approved AND (scope<>'job' OR job_id::text=$4)) candidates
+		WHERE n <= $3 OR question_key='' ORDER BY usage_count DESC, updated_at DESC`, userID, questionKey, limit, jobID, roleFamily)
 	if err != nil {
 		return nil, err
 	}

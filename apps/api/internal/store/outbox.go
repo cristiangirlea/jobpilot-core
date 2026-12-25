@@ -683,7 +683,7 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 			}
 			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
 		}
-		if (exact || answers.EmployerQuestion(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+		if (exact || ownTextOnly(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
 			return otherQuestionRefusal(answer.Label), nil
 		}
 		// Drafts for several jobs can share one bank entry; approving it for
@@ -698,6 +698,9 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		}
 		if !sameSent(fitted, selected, answer) {
 			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
+		}
+		if kind, _ := answers.Carries(banked.QuestionText, answer.Label, banked.Answer, fitted, answer.Options); !kind {
+			return otherQuestionRefusal(answer.Label), nil
 		}
 	}
 	return "", nil
@@ -768,14 +771,23 @@ func reusedRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	if !ok || !sameSent(fitted, selected, answer) {
 		return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you saved.", answer.Label)), nil
 	}
-	if (exact || answers.EmployerQuestion(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+	if (exact || ownTextOnly(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
 		return otherQuestionRefusal(answer.Label), nil
 	}
-	if exact && !answers.SameAnswer(fitted, banked.Answer) ||
+	kind, says := answers.Carries(banked.QuestionText, answer.Label, banked.Answer, fitted, answer.Options)
+	if !kind {
+		return otherQuestionRefusal(answer.Label), nil
+	}
+	if !says || exact && !answers.SaysSaved(fitted, banked.Answer) ||
 		answers.NamesEmployer(answer.Label) && !answers.FitsEmployer(fitted, banked.Answer, answer.Options) {
 		return lessSaid, nil
 	}
 	return "", nil
+}
+
+// ownTextOnly reports a question whose saved answer is for that very text only.
+func ownTextOnly(question string) bool {
+	return answers.EmployerQuestion(question) || !answers.TakesSimilar(question)
 }
 
 // otherQuestionRefusal says the bank answer carried for label was saved for a

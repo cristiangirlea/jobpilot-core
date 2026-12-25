@@ -372,3 +372,89 @@ func TestAnswerScopeBackfillPostgres(t *testing.T) {
 		t.Fatalf("a second backend answer to the same question must collide, got %v", err)
 	}
 }
+
+// An answer of a narrower scope whose question only compares alike hides none
+// saved for the very text.
+func TestAnAlikeGermanQuestionHidesNoAnswerPostgres(t *testing.T) {
+	ctx, _, f := newAnswerScopeFixture(t)
+	const asked, narrower = "Wie hast du von uns erfahren? <!-- Quelle -->", "Wie hast du von uns erfahren? (optional)"
+	save := func(user models.User, question, answer, scope, jobID string) models.AnswerEntry {
+		return f.save(t, ctx, user, models.AnswerEntry{QuestionText: question, QuestionNormalized: answers.Normalize(question), Answer: answer,
+			JobID: jobID, Scope: scope, Source: "human", Approved: true})
+	}
+	global := save(f.ana, asked, "LinkedIn", models.AnswerScopeGlobal, "")
+	job := save(f.ana, narrower, "Messe", models.AnswerScopeJob, f.backendA.ID)
+	save(f.bob, asked, "Zeitung", models.AnswerScopeGlobal, "")
+	for question, want := range map[string]models.AnswerEntry{asked: global, narrower: job} {
+		got, err := (&answers.Service{Bank: f.st}).Resolve(ctx, f.ana.ID, answers.Question{Text: question}, answers.Subject{Job: f.backendA})
+		if err != nil || got.EntryID != want.ID || got.Answer != want.Answer || !got.Approved {
+			t.Errorf("%q: %q from entry %s, %v; want %q", question, got.Answer, got.EntryID, err, want.Answer)
+		}
+	}
+}
+
+// Answers to German wordings were saved without a key before those were read.
+func TestAKeylessGermanSourceAnswerIsFoundPostgres(t *testing.T) {
+	ctx, _, f := newAnswerScopeFixture(t)
+	save := func(question, answer string) {
+		f.save(t, ctx, f.ana, models.AnswerEntry{QuestionText: question, QuestionNormalized: answers.Normalize(question), Answer: answer,
+			RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true})
+	}
+	save("Wie haben Sie von der Konkurrenz erfahren?", "Aus der Presse")
+	const asked = "Wo bist du auf uns aufmerksam geworden?"
+	ask := func(user models.User, question string) answers.Resolution {
+		t.Helper()
+		got, err := (&answers.Service{Bank: f.st}).Resolve(ctx, user.ID, answers.Question{Text: question}, answers.Subject{Job: f.backendA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := ask(f.ana, asked); got.Answer != "" {
+		t.Errorf("another German question answered it: %q", got.Answer)
+	}
+	save("Wie haben Sie von uns erfahren?", "Über eine Jobbörse")
+	if got := ask(f.ana, asked); got.Answer != "Über eine Jobbörse" || got.Source != answers.SourceBankSimilar {
+		t.Errorf("got %q from %s", got.Answer, got.Source)
+	}
+	// Newer German answers without a key take no place from this one, nor from
+	// those that have a key.
+	for i := range 30 {
+		save(fmt.Sprintf("Wie haben Sie die Aufgabe %d gelöst?", i), "Mit Geduld")
+		save(fmt.Sprintf("Wie haben Sie von Projekt %d erfahren?", i), "Im Team")
+	}
+	for i := range 3 {
+		if _, err := f.st.DB.Exec(ctx, `UPDATE answer_bank SET usage_count=$3 WHERE user_id=$1 AND question_text LIKE $2`, f.ana.ID, []string{"%Aufgabe%", "%Projekt%", "%von uns%"}[i], []int{9, 0, 1}[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ask(f.ana, asked); got.Answer != "Über eine Jobbörse" {
+		t.Errorf("after other German answers: %q from %s", got.Answer, got.Source)
+	}
+	if got := ask(f.ana, "How did you hear about us?"); got.Answer != "" {
+		t.Errorf("an English question took %q", got.Answer)
+	}
+	if got := ask(f.bob, asked); got.Answer != "" {
+		t.Errorf("Bob got Ana's answer %q", got.Answer)
+	}
+	// Thirty better-used ones without a key hide no answer that has one.
+	f.save(t, ctx, f.ana, models.AnswerEntry{QuestionKey: answers.KeyReferralSource, QuestionText: "Where did you hear about this role?", QuestionNormalized: "where did you hear about this role",
+		Answer: "A job board", RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Source: "human", Approved: true})
+	if _, err := f.st.DB.Exec(ctx, `UPDATE answer_bank SET usage_count=5 WHERE user_id=$1 AND question_text LIKE '%Projekt%'`, f.ana.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask(f.ana, "How did you hear about us?"); got.Answer != "A job board" {
+		t.Errorf("got %q from %s", got.Answer, got.Source)
+	}
+	if got := ask(f.ana, asked); got.Answer != "Über eine Jobbörse" {
+		t.Errorf("after better-used German answers: %q from %s", got.Answer, got.Source)
+	}
+	// Some forms write the mark of an umlaut apart from its letter.
+	save("Wie hast du von uns geho\u0308rt?", "Auf einer Messe")
+	if _, err := f.st.DB.Exec(ctx, `UPDATE answer_bank SET approved=false WHERE user_id=$1 AND answer='Über eine Jobbörse'`, f.ana.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask(f.ana, asked); got.Answer != "Auf einer Messe" {
+		t.Errorf("saved with a mark apart: %q from %s", got.Answer, got.Source)
+	}
+}

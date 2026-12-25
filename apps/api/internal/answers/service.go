@@ -138,21 +138,26 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	approvedUnfit := false
 	if s.Bank != nil {
 		if entry, found, err := s.Bank.FindAnswer(ctx, userID, normalized, family, subject.Job.ID); err == nil && found && entry.Approved {
-			// An answer about the current employer is for its very question. One
-			// that only compares alike hides no answer saved for this text.
-			alike := (EmployerQuestion(entry.QuestionText) || EmployerQuestion(text)) && !SameQuestion(entry.QuestionText, text)
-			if alike {
-				entry, found = s.answerTo(ctx, userID, text, normalized, family, subject.Job.ID)
+			// An answer about the current employer is for its very question. Where
+			// only the very question's answer will do, one that only compares alike
+			// hides none.
+			another := !SameQuestion(entry.QuestionText, text)
+			alike := another && (EmployerQuestion(entry.QuestionText) || EmployerQuestion(text))
+			veryText := gated || !TakesSimilar(text) || !TakesSimilar(entry.QuestionText)
+			if another && (alike || veryText) {
+				if own, ok := s.answerTo(ctx, userID, text, normalized, family, subject.Job.ID); ok || alike {
+					entry, found = own, ok
+				}
 			}
 			approvedUnfit = true
 			answer, selected, usable := fitAnswer(key, entry.Answer, question.Options, question.Kind)
-			if gated || alike || !TakesSimilar(text) {
-				usable = usable && SameQuestion(entry.QuestionText, text) && SameAnswer(answer, entry.Answer)
+			if alike || veryText {
+				usable = usable && SameQuestion(entry.QuestionText, text) && SaysSaved(answer, entry.Answer)
 			}
 			if key == KeyCurrentEmployer {
 				usable = usable && FitsEmployer(answer, entry.Answer, question.Options)
 			}
-			if usable && found {
+			if usable && found && carries(entry, text, answer, question.Options) {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Selections, resolution.Source = answer, selected, SourceBank
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
@@ -176,8 +181,14 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// 3. The same kind of question, answered for a sufficiently similar stack.
 	// An answer about one country is no answer about another.
 	if s.Bank != nil && key != "" && TakesSimilar(text) && !skillScoped && !gated {
-		if entry, ok := s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature); ok {
-			if answer, selected, usable := fitAnswer(key, entry.Answer, question.Options, question.Kind); usable && (key != KeyCurrentEmployer || FitsEmployer(answer, entry.Answer, question.Options)) {
+		entry, ok := s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature, germanKey(text) != "")
+		if !ok && len(question.Options) > 0 {
+			// An option is the form's own text, whatever the language of the answer
+			// that names it; free text in another language is no answer here.
+			entry, ok = s.bestSimilar(ctx, userID, key, family, subject.Job.ID, signature, germanKey(text) == "")
+		}
+		if ok {
+			if answer, selected, usable := fitAnswer(key, entry.Answer, question.Options, question.Kind); usable && (key != KeyCurrentEmployer || FitsEmployer(answer, entry.Answer, question.Options)) && carries(entry, text, answer, question.Options) {
 				_ = s.Bank.TouchAnswer(ctx, userID, entry.ID)
 				resolution.Answer, resolution.Selections, resolution.Source = answer, selected, SourceBankSimilar
 				resolution.Approved, resolution.EntryID, resolution.Reused = true, entry.ID, true
@@ -268,12 +279,18 @@ func (s *Service) ResolveAll(ctx context.Context, userID string, questions []Que
 	return out
 }
 
+func carries(entry models.AnswerEntry, asked, fitted string, options []string) bool {
+	kind, says := Carries(entry.QuestionText, asked, entry.Answer, fitted, options)
+	return kind && says
+}
+
 // bestSimilar picks the best approved answer for the same canonical question,
 // narrowest scope first: an answer for this job only, then the role-family
 // answers, then one for every job, which needs no overlap. Within a scope, same
 // role family is worth more than stack overlap alone, and ties break towards
-// the answer that has already served well.
-func (s *Service) bestSimilar(ctx context.Context, userID, key, family, jobID string, signature []string) (models.AnswerEntry, bool) {
+// the answer that has already served well. german picks between the answers to
+// questions in one of the German wordings and all others.
+func (s *Service) bestSimilar(ctx context.Context, userID, key, family, jobID string, signature []string, german bool) (models.AnswerEntry, bool) {
 	candidates, err := s.Bank.CandidateAnswers(ctx, userID, key, family, jobID, 25)
 	if err != nil || len(candidates) == 0 {
 		return models.AnswerEntry{}, false
@@ -286,6 +303,10 @@ func (s *Service) bestSimilar(ctx context.Context, userID, key, family, jobID st
 	var ranked []scored
 	for _, entry := range candidates {
 		if !entry.Approved || strings.TrimSpace(entry.Answer) == "" {
+			continue
+		}
+		// An entry saved before the German wordings were read has no key.
+		if inGerman := germanKey(entry.QuestionText); (inGerman != "") != german || german && inGerman != key || !german && entry.QuestionKey == "" || germanInPart(entry.QuestionText) {
 			continue
 		}
 		overlap := Overlap(signature, entry.Technologies)
@@ -722,10 +743,12 @@ func subjectAnswer(key string, subject Subject) (string, bool) {
 		return nonEmpty(current)
 	case KeyLocatedIn:
 		if yes, ok := LocationGate(subject.Question, subject.Profile.Location); ok {
-			if yes {
-				return "Yes", true
-			}
-			return "No", true
+			return decision(subject.Question, yes), true
+		}
+		return "", false
+	case KeyLanguageLevel:
+		if yes, ok := speaksAt(subject.Question, subject.Profile.Languages); ok {
+			return decision(subject.Question, yes), true
 		}
 		return "", false
 	case KeyWorkedHere:
@@ -756,18 +779,29 @@ func subjectAnswer(key string, subject Subject) (string, bool) {
 	return "", false
 }
 
-// fitFact fits a profile fact onto a question's options. A located-in answer
-// takes only an option that says yes or no and nothing more, and the current
-// employer's name only an option with the same text.
+// fitFact fits a profile fact onto a question's options. A located-in or
+// language level answer takes only an option that says yes or no and nothing
+// more, and the current employer's name only an option with the same text.
 func fitFact(key, answer string, question Question, p models.Profile) (string, []string, bool) {
 	fitted, selected, usable := fitProfile(key, answer, question, p)
-	if key == KeyLocatedIn && len(question.Options) > 0 {
+	if key == KeyLanguageLevel && len(question.Options) > 0 {
+		usable = usable && yesOrNo(question.Options)
+	}
+	if (key == KeyLocatedIn || key == KeyLanguageLevel) && len(question.Options) > 0 {
 		usable = usable && plainDecision(fitted)
 	}
 	if key == KeyCurrentEmployer {
 		usable = usable && FitsEmployer(fitted, answer, question.Options)
 	}
 	return fitted, selected, usable
+}
+
+// yesOrNo reports options that are a yes and a no and nothing else. "None" is a
+// no elsewhere, but beside "A1" and "A2" it is a level.
+func yesOrNo(options []string) bool {
+	return len(options) == 2 && !slices.ContainsFunc(options, func(option string) bool {
+		return !plainDecision(option) || normalizeOption(option) == "none"
+	}) && optionGroup(options[0]) != optionGroup(options[1])
 }
 
 // profileFact is the resolver's profile step: what the stored profile answers
@@ -846,8 +880,10 @@ func ProfileGives(label string, options []string, kind, answer string, subject S
 // is dropped before the rules read the question. Nor does a question a rule
 // reads only in part: the profile no longer answers it first, and an answer
 // saved for other words, or fitted to a longer option, is not the user's.
+// Nor does a question about one language at one level.
 func TakesSimilar(label string) bool {
-	return !locatedInStart.MatchString(strings.Join(strings.Fields(label), " ")) && Classify(strings.TrimSpace(label)) != KeyLocatedIn && !ReadInPart(label)
+	key := Classify(strings.TrimSpace(label))
+	return !locatedInStart.MatchString(strings.Join(strings.Fields(label), " ")) && key != KeyLocatedIn && key != KeyLanguageLevel && !ReadInPart(label)
 }
 
 // answerTo is the approved answer of the narrowest scope saved for this very

@@ -113,6 +113,7 @@ var alternativeSplitter = regexp.MustCompile(`(?i)\s*(?:/|\bor\b)\s*`)
 // places named one by one, the other reads the whole question as a list of
 // alternatives. Either alone answers questions the other shows it should not.
 func LocationGate(question, location string) (yes bool, ok bool) {
+	question, location = englishGate(question, location)
 	yes, ok = listedPlaces(question, location)
 	if one, answered := anyPlace(question, location); !ok || !answered || one != yes {
 		return false, false
@@ -519,6 +520,22 @@ func SameQuestion(stored, asked string) bool {
 // SameAnswer reports whether two answers are the same text, whatever their
 // case and spacing: an option that adds a word to the answer says more.
 func SameAnswer(a, b string) bool { return sameText(a, b) }
+
+// SaysSaved reports whether what a saved answer was fitted to says that answer
+// and no more: the same text, or "Ja" for a saved "Yes". It is for decisions; a
+// name takes SameAnswer, since "Ja" may be a company.
+func SaysSaved(fitted, saved string) bool {
+	english := func(text string) string {
+		switch text = strings.ToLower(strings.TrimSpace(text)); text {
+		case "ja":
+			return "yes"
+		case "nein":
+			return "no"
+		}
+		return text
+	}
+	return sameText(english(fitted), english(saved))
+}
 
 func sameText(a, b string) bool {
 	fold := func(text string) string { return strings.ToLower(strings.Join(strings.Fields(text), " ")) }

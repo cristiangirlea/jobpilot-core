@@ -259,6 +259,16 @@ import (
 //	   outbox_changed when it changed since), and changes nothing else; only
 //	   a browser session accepts or declines it. Entries carry corrections,
 //	   and correction as the source of a letter or an answer.
+//	46: a question in one of a closed set of German wordings has a key: a
+//	   language at a level (language_level, "Sprichst du Deutsch auf B2/C1
+//	   Niveau?"), a location gate (located_in, "Hast du einen festen
+//	   Wohnsitz in Deutschland?") and how the user found the employer
+//	   (referral_source). The first is answered yes or no from a level the
+//	   profile states for that language, or from the answer approved for its
+//	   very text. A stored yes or no to a German question is worded "Ja" or
+//	   "Nein", and an approved "Yes" or "No" takes the option "Ja" or "Nein",
+//	   and the other way round. An answer reused by kind for free text comes
+//	   from a question in the same language, English or German.
 //
 // Additions at contract 44: GET /api/applications/{id}/timeline lists what
 // happened to an application, the newest limit (1 to 200) events of total.
@@ -298,7 +308,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 45
+const Contract = 46
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

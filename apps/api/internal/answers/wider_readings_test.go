@@ -382,7 +382,8 @@ func TestClassifyReadsNoQuestionAnotherWayThanTheWideRules(t *testing.T) {
 		}
 	}
 	sideBySide(t, variants, func(t *testing.T, asked string) {
-		if got, wide := Classify(asked), oracleClassify(asked); got != "" && got != wide {
+		// The wide rules are English and know no German question.
+		if got, wide := Classify(asked), oracleClassify(asked); got != "" && got != wide && got != germanAsked[asked] && got != germanAsked[strings.TrimSuffix(asked, "?")] {
 			t.Errorf("Classify(%q) = %q; the wide rules read it as %q", asked, got, wide)
 		}
 	})

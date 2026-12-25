@@ -132,6 +132,20 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 	firstSaved, secondSaved := own(t, first, "Yes"), own(t, second, "Yes")
 	lisbon, bangalore := own(t, "Are you based in Lisbon?", "Yes"), own(t, "Are you based in Bangalore?", "No")
 	nippon := own(t, "Are you based in 日本?", "Yes")
+	const wohnsitz, deutsch = "Haben Sie Ihren Wohnsitz in Österreich?", "Sprichst du Deutsch auf B2 Niveau?"
+	wohnsitzSaved, deutschSaved := own(t, wohnsitz, "No"), own(t, deutsch, "Yes")
+	jaNein := []string{"Ja", "Nein"}
+	const quelle = "Wo bist du auf uns aufmerksam geworden?"
+	heard := own(t, "How did you hear about us?", "LinkedIn")
+	const erfahren = "Wie haben Sie von uns erfahren?"
+	gehoert, compound := own(t, erfahren, "LinkedIn"), own(t, "Wie haben Sie von uns <und der Konkurrenz> erfahren?", "LinkedIn")
+	platforms, withGo := own(t, "Woher kennst du uns?", "LinkedIn, Messe"), own(t, "Describe your experience with Go", "LinkedIn")
+	const stelle = "1. Wie bist du auf die Stelle „Go – Experience with Go“ aufmerksam geworden?"
+	numbered := own(t, stelle, "LinkedIn")
+	const spaced = "1. Wie&nbsp;bist du auf die Stelle „Go – Experience with Go“ aufmerksam geworden?"
+	spacedSaved := own(t, spaced, "Messe")
+	const formatted = "2. Wie bist du auf die Stelle „Go – Experience with Go“ aufmerksam <b>geworden</b>?"
+	formattedSaved := own(t, formatted, "Zeitung")
 	// Questions a rule reads only in part: the profile answers none of them.
 	hybridOptional, hybrid := own(t, "Do you work in a hybrid setup? (optional)", "Yes"), own(t, "Do you work in a hybrid setup?", "Yes")
 	hybridOptions := []string{"Yes, four days on site", "No, fully remote"}
@@ -305,6 +319,32 @@ func TestOldAnswersAreCheckedAgainstTheOwnAnswerRulesAgainstPostgres(t *testing.
 		{"a location gate with a second question in capitals", given("Are you based in Portugal and A US Citizen?", "profile", "Yes", "", yesNo...), "yours to answer"},
 		{"a location gate with a second sentence", given("Are you based in Portugal? You Must Hold A Passport", "profile", "Yes", "", yesNo...), "no longer"},
 		{"a location gate naming the candidate's country", given("Are you based in Portugal?", "profile", "Yes", "", yesNo...), ""},
+		{"a German location gate naming the candidate's country", given("Haben Sie Ihren Wohnsitz in Portugal?", "profile", "Ja", "", jaNein...), ""},
+		{"a German location gate the stored location answers otherwise", given("Haben Sie Ihren Wohnsitz in Portugal?", "profile", "Nein", "", jaNein...), "no longer"},
+		{"a saved No as the Nein of a German form", given(wohnsitz, "bank", "Nein", wohnsitzSaved.ID, jaNein...), ""},
+		{"a German level saved for another level", given("Sprichst du Deutsch auf C1 Niveau?", "bank", "Ja", deutschSaved.ID, jaNein...), "worded differently"},
+		{"a German level reused by kind", given("Sprichst du Deutsch auf C1 Niveau?", "bank_similar", "Ja", deutschSaved.ID, jaNein...), "very question"},
+		{"a German level saved for a question that only compares alike", given(deutsch[:len(deutsch)-1]+" <oder Polnisch>?", "bank", "Ja", deutschSaved.ID, jaNein...), "worded differently"},
+		{"an English answer that is a German form's option", given(quelle, "bank_similar", "LinkedIn", heard.ID, "LinkedIn", "Jobbörse"), ""},
+		{"an English answer in a German option that says more", given(quelle, "bank_similar", "LinkedIn – Nachricht vom Recruiter", heard.ID, "LinkedIn – Nachricht vom Recruiter", "Jobbörse"), "says less"},
+		{"a German answer in an option that says more", given(quelle, "bank_similar", "LinkedIn – Nachricht vom Recruiter", gehoert.ID, "LinkedIn – Nachricht vom Recruiter", "Jobbörse"), "says less"},
+		{"the very question's answer in an option that says more", given(erfahren, "bank", "LinkedIn – Nachricht vom Recruiter", gehoert.ID, "LinkedIn – Nachricht vom Recruiter", "Jobbörse"), "says less"},
+		{"a German answer to another German wording", given(quelle, "bank_similar", "LinkedIn", gehoert.ID), ""},
+		{"a German answer to a question that asks more", given("Wie haben Sie von uns <und der Konkurrenz> erfahren?", "bank", "LinkedIn", gehoert.ID), "worded differently"},
+		{"an answer to a question that asks more", given(erfahren, "bank", "LinkedIn", compound.ID), "worded differently"},
+		{"an English answer as free text on a German form", given(quelle, "bank_similar", "LinkedIn", heard.ID), "worded differently"},
+		{"an answer about a skill to a German question with a comment", given(quelle+" <!-- <b>Experience with Go</b> -->", "bank_similar", "LinkedIn", withGo.ID), "asks more"},
+		{"an answer about a skill to a German question naming a posting", given("Wie bist du auf die Stelle „Go – Experience with Go“ aufmerksam geworden?", "bank_similar", "LinkedIn", withGo.ID), "asks more"},
+		{"an answer about a skill to such a question with a number", given(stelle, "bank_similar", "LinkedIn", withGo.ID), "asks more"},
+		{"an answer about a skill to such a question with a written-out space", given(spaced, "bank_similar", "LinkedIn", withGo.ID), "asks more"},
+		{"the answer to such a question to one about the skill", given("Describe your experience with Go", "bank_similar", "Messe", spacedSaved.ID), "worded differently"},
+		{"an answer about a skill to such a question with a tag", given(formatted, "bank_similar", "LinkedIn", withGo.ID), "asks more"},
+		{"the answer to a question with a tag to one about the skill", given("Describe your experience with Go", "bank_similar", "Zeitung", formattedSaved.ID), "worded differently"},
+		{"the answer saved for the very question with a tag", given(formatted, "bank", "Zeitung", formattedSaved.ID), ""},
+		{"the answer saved for that very question", given(stelle, "bank", "LinkedIn", numbered.ID), ""},
+		{"that answer to a question about the skill", given("Describe your experience with Go", "bank_similar", "LinkedIn", numbered.ID), "worded differently"},
+		{"several options of a German form", several(quelle, "bank_similar", platforms.ID, []string{"LinkedIn", "Jobbörse", "Messe"}, "LinkedIn", "Messe"), ""},
+		{"a level the profile does not state", given(deutsch, "profile", "Ja", "", jaNein...), "no longer"},
 		{"a location gate naming the candidate's city in small letters", given("are you based in lisbon?", "profile", "Yes", "", yesNo...), ""},
 		{"a required draft approved under a question that only compares alike",
 			models.OutboxAnswer{Field: "draft", Label: "Are you authorized to work in 中国?", Type: "text", Required: true, Answer: "yes", Source: "ai", NeedsReview: true, EntryID: japan.ID}, "worded differently"},
