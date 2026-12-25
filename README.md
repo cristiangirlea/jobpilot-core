@@ -344,13 +344,17 @@ Filter presets support:
 - Required skills.
 - Included technologies: **OR** semantics; any listed technology is enough.
 - Excluded technologies: **NOT** semantics; any match rejects.
-- Multiple seniorities through the profile.
 - Allowed locations.
 - Allowed remote types.
 - Minimum known salary/rate and currency.
 - Allowed employment types.
 - Excluded industries.
 - Maximum posting age.
+
+Two rules that look like filters are deliberately not in presets, so switching presets leaves them alone:
+
+- **Seniority** belongs to the profile (**Profile > Setup**, several levels allowed). It adds to the score and never rejects a job.
+- **A minimum score** is chosen where it is used: `min_score` on the job lists and in `list_jobs`, and the discovery setting that decides which jobs get automatic drafts. No job is rejected for a low score.
 
 | Opt-in filter rule | Default | Rejection |
 |---|---|---|
@@ -724,7 +728,7 @@ Five rules earn their own note, because the failure modes are not symmetric:
 
 A background check revisits the links of jobs somebody still matches, at most once a day each, 25 every five minutes with a pause between requests. Only 404, 410, Greenhouse's `error=true` redirect to a named board and Personio's redirect to its home page close a job. A Personio career site is asked as the form reader asks it, so a redirect to any other site is not followed and closes nothing. The check goes by the posting's own page; preparing an application goes by the form, which is read first and proves the posting open. Timeouts, 403 and 5xx leave it open. The checker refuses loopback, private and link-local addresses (checked after DNS), since the links come from feeds and users. A Greenhouse, Lever or Ashby job that its board's full feed stops listing is closed too, and reopened if the board lists it again.
 
-An Arbeitnow posting links to Arbeitnow's own page, whose `<posting>/apply` redirects to the employer's application page. The check reads that redirect once, without following it, and stores the target as `employer_url` when it is an http or https page off the aggregator. Composing reads the form there, so a posting Arbeitnow found on Greenhouse is answered like any Greenhouse job, and the job page's apply button opens the employer's page directly. The redirect still answers after a posting closes, so it never decides liveness itself; once the employer's page is known, the check visits both, and either one removing the posting closes the job. Remotive has no such redirect and keeps its own link.
+An Arbeitnow posting links to Arbeitnow's own page, whose `<posting>/apply` redirects to the employer's application page. The check reads that redirect once, without following it, and stores the target as `employer_url` when it is an http or https page off the aggregator. Composing reads the form there, so a posting Arbeitnow found on Greenhouse is answered like any Greenhouse job, and the job page's apply button opens the employer's page directly. The redirect still answers after a posting closes, so it never decides liveness itself; once the employer's page is known, the check visits both, and either one removing the posting closes the job. A Remotive posting is checked for being open like any other, but JobPilot never looks for the employer's page behind it: Remotive's API names none, `<posting>/apply` answers 404, and its terms ask for links to go to Remotive. It keeps Remotive's link, and such an application is made by hand.
 
 Which CV goes out is shown and stays put. An entry names its CV by file: `cv` carries the id, label, filename, role family and `fingerprint`, the file's SHA-256, whose first eight characters the page shows as the version. A stored CV's file never changes; a new file is a new CV. `POST /api/outbox/{id}/cv` attaches the CV the user chooses, from a browser session only, and `cv_decision` is then `chosen`: preparing the application again keeps that CV, approved or not, until the user chooses another or deletes it. Choosing another CV withdraws an approval of the application. Without a choice, preparing again picks as described under tailoring, keeps an approved tailored CV built from the latest upload, and leaves a notice naming the earlier CV whenever the pick is another one. When the job's title fits no known kind of role, the application is blocked until the user chooses its CV, whichever one was picked or written for it; at start-up the API puts the same blocker on unsent applications prepared before contract 40. Once sent, `sent_cv` (document id, filename, fingerprint) records the file the employer got, and the application history shows it, also after the CV is deleted. The three are empty when the employer's form took no CV, and `sent_cv` is absent for an application sent before contract 40.
 

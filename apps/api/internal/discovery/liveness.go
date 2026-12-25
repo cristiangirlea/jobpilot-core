@@ -98,7 +98,9 @@ func closedBy(status int, final *url.URL) (bool, string) {
 // employer through a redirect, and the path on the posting that does it.
 // Arbeitnow's "<posting>/apply" answers 302 with the employer's application
 // page. It still does after the posting closes, so the redirect says where to
-// apply, never whether the job is open: liveness stays with Check.
+// apply, never whether the job is open: liveness stays with Check. Remotive
+// has no such address or API field, and its terms ask to link to its own page,
+// so the employer behind one is never looked for.
 var employerRedirects = map[string]string{"arbeitnow": "/apply"}
 
 // RedirectsToEmployer reports whether a provider's postings can be followed to
