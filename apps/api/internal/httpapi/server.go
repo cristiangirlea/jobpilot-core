@@ -244,6 +244,12 @@ import (
 //	   An outbox entry prepared earlier that keeps such an answer only
 //	   as text is refused (409) as at 36. The current employer's name is
 //	   always one option, so neither rule touches it.
+//	44: applying or restoring a profile repair that replaces facts holds back
+//	   the applications not sent yet: they go back to needs_review with a
+//	   blocker until they are prepared again, and an approval is withdrawn.
+//	   A tailored CV from before it is not picked for an application by
+//	   itself. POST /api/profile/repairs also takes changes instead of a
+//	   source CV, and a decision to apply may name the fields to apply.
 //
 // Additions at contract 43: GET /api/privacy (no sign-in) says who runs the
 // server, what it stores and who receives it; GET /api/account/export and
@@ -270,7 +276,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 43
+const Contract = 44
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -677,6 +683,48 @@ type profileInvalid string
 
 func (e profileInvalid) Error() string { return string(e) }
 
+func validEmail(email string) error {
+	if email == "" {
+		return nil
+	}
+	if _, err := mail.ParseAddress(email); err != nil {
+		return profileInvalid("Profile email is invalid.")
+	}
+	return nil
+}
+
+func validNumbers(x *models.Profile) error {
+	if x.YearsExperience < 0 || x.SalaryExpectation < 0 || x.RateExpectation < 0 {
+		return profileInvalid("Experience and compensation values cannot be negative.")
+	}
+	return nil
+}
+
+func normalizeSeniorities(x *models.Profile) error {
+	if len(x.Seniorities) == 0 && strings.TrimSpace(x.Seniority) != "" {
+		x.Seniorities = []string{x.Seniority}
+	}
+	allowedSeniorities := map[string]bool{"intern": true, "junior": true, "mid": true, "senior": true, "lead": true, "staff": true, "principal": true, "manager": true, "director": true}
+	seenSeniorities := map[string]bool{}
+	normalizedSeniorities := make([]string, 0, len(x.Seniorities))
+	for _, value := range x.Seniorities {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if !allowedSeniorities[value] {
+			return profileInvalid("Choose one or more valid seniority levels.")
+		}
+		if !seenSeniorities[value] {
+			seenSeniorities[value] = true
+			normalizedSeniorities = append(normalizedSeniorities, value)
+		}
+	}
+	x.Seniorities = normalizedSeniorities
+	x.Seniority = ""
+	if len(x.Seniorities) > 0 {
+		x.Seniority = x.Seniorities[0]
+	}
+	return nil
+}
+
 // decodeProfile reads a profile body the way decode does: one JSON value of
 // known fields, decoded onto whatever v already holds.
 func decodeProfile(body []byte, v any) error {
@@ -714,12 +762,12 @@ func (s *Server) putProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		// Checked when sent or changed: a repeated key can change it and still end in null.
 		if x.Email != "" && (given(sent.Email) || x.Email != email) {
-			if _, err := mail.ParseAddress(x.Email); err != nil {
-				return profileInvalid("Profile email is invalid.")
+			if err := validEmail(x.Email); err != nil {
+				return err
 			}
 		}
-		if x.YearsExperience < 0 || x.SalaryExpectation < 0 || x.RateExpectation < 0 {
-			return profileInvalid("Experience and compensation values cannot be negative.")
+		if err := validNumbers(x); err != nil {
+			return err
 		}
 		x.DesiredTitles = nonNil(x.DesiredTitles)
 		switch {
@@ -728,26 +776,8 @@ func (s *Server) putProfile(w http.ResponseWriter, r *http.Request) {
 		case len(sent.Seniorities) == 0 && given(sent.Seniority):
 			x.Seniorities = nil // a single level alone replaces the list
 		}
-		if len(x.Seniorities) == 0 && strings.TrimSpace(x.Seniority) != "" {
-			x.Seniorities = []string{x.Seniority}
-		}
-		allowedSeniorities := map[string]bool{"intern": true, "junior": true, "mid": true, "senior": true, "lead": true, "staff": true, "principal": true, "manager": true, "director": true}
-		seenSeniorities := map[string]bool{}
-		normalizedSeniorities := make([]string, 0, len(x.Seniorities))
-		for _, value := range x.Seniorities {
-			value = strings.ToLower(strings.TrimSpace(value))
-			if !allowedSeniorities[value] {
-				return profileInvalid("Choose one or more valid seniority levels.")
-			}
-			if !seenSeniorities[value] {
-				seenSeniorities[value] = true
-				normalizedSeniorities = append(normalizedSeniorities, value)
-			}
-		}
-		x.Seniorities = normalizedSeniorities
-		x.Seniority = ""
-		if len(x.Seniorities) > 0 {
-			x.Seniority = x.Seniorities[0]
+		if err := normalizeSeniorities(x); err != nil {
+			return err
 		}
 		x.Certifications = nonNil(x.Certifications)
 		x.Languages = nonNil(x.Languages)

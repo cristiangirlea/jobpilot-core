@@ -126,7 +126,7 @@ func (s *Server) decideCV(ctx context.Context, uid string, job models.JobWithMat
 		return cvDecision{}, lookupErr
 	}
 	if found {
-		existing.Parsed, existing.ExtractedText = parsed, text
+		existing.Parsed, existing.ExtractedText, existing.FactsAsOf = parsed, text, profile.FactsAsOf
 		refreshed, err := s.Store.RefreshCVReview(ctx, uid, existing)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return cvDecision{}, err
@@ -154,6 +154,7 @@ func (s *Server) decideCV(ctx context.Context, uid string, job models.JobWithMat
 		RoleFamily:    family,
 		Technologies:  posting,
 		Fingerprint:   fingerprint,
+		FactsAsOf:     profile.FactsAsOf,
 	}
 	if hasBase {
 		document.ParentID = base.ID

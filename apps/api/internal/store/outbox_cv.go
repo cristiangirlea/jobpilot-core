@@ -121,11 +121,17 @@ func (s *Store) ChooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 		return models.OutboxEntry{}, err
 	}
 	defer tx.Rollback(ctx)
+	// No correction may come between reading the facts and saving the notice.
+	if _, err := tx.Exec(ctx, profileReadLockSQL, userID); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	// The CV first, as an approval change and a deletion lock it, so its
 	// approval cannot change between this read and the commit.
 	var kind string
-	var cvApproved bool
-	cvErr := tx.QueryRow(ctx, `SELECT kind, approved FROM cv_documents WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, cvID).Scan(&kind, &cvApproved)
+	var cvApproved, oldFacts bool
+	cvErr := tx.QueryRow(ctx, `SELECT kind, approved,
+			kind='tailored' AND facts_as_of IS DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1)
+		FROM cv_documents WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, cvID).Scan(&kind, &cvApproved, &oldFacts)
 	if cvErr != nil && !errors.Is(cvErr, pgx.ErrNoRows) {
 		return models.OutboxEntry{}, cvErr
 	}
@@ -154,10 +160,13 @@ func (s *Store) ChooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	if !cvApproved {
 		blockers = append(blockers, cvBlocker(kind))
 	}
-	notices := entry.Notices
+	notices := slices.DeleteFunc(slices.Clone(entry.Notices), func(n string) bool { return n == CVOldFactsNotice })
+	if oldFacts {
+		notices = append(notices, CVOldFactsNotice)
+	}
 	status, keepApproval := models.OutboxReady, entry.Status == models.OutboxApproved && entry.CVDocumentID == cvID
 	if entry.CVDocumentID != cvID {
-		notices = slices.DeleteFunc(slices.Clone(notices), func(n string) bool {
+		notices = slices.DeleteFunc(notices, func(n string) bool {
 			return strings.HasPrefix(n, cvReplacedPrefix) || n == CVDeletedNotice
 		})
 		if entry.ApprovedAt != nil {
