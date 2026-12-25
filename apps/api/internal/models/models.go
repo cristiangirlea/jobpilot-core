@@ -156,6 +156,9 @@ type HistoryEntry struct {
 	DateUnknown  bool       `json:"date_unknown"`
 	CV           *HistoryCV `json:"cv,omitempty"`
 	CVLabel      string     `json:"cv_label,omitempty"`
+	// OutcomeUnclear is set when an imported application's evidence does not
+	// settle its latest outcome.
+	OutcomeUnclear bool `json:"outcome_unclear,omitempty"`
 }
 
 type HistoryCV struct {

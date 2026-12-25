@@ -34,6 +34,8 @@ type HistoryEntry struct {
 	DateUnknown  bool       `json:"date_unknown"`
 	CV           *HistoryCV `json:"cv,omitempty"`
 	CVLabel      string     `json:"cv_label,omitempty"`
+	// OutcomeUnclear: the evidence does not settle the latest outcome.
+	OutcomeUnclear bool `json:"outcome_unclear,omitempty"`
 }
 
 type HistoryCV struct {

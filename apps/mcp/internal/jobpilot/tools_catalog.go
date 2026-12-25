@@ -168,7 +168,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 			"A job the user's rules reject is still imported and returned with rejected set and its reasons listed; it stays visible for explanation but cannot be applied to. " +
 			"An identical posting already in the catalog is reused rather than duplicated.",
 		// Repeating an import re-uses the catalog row and upserts the match.
-		Annotations: writeTool("Import a job posting", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in importJobInput) (*mcp.CallToolResult, ImportedJob, error) {
 		// These mirror the API's own validation so a malformed call is
 		// explained without a round trip.
@@ -217,7 +217,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Description: "Return the user's filter presets. Only the active one is applied to matching. " +
 			"Included titles and technologies are OR rules, excluded ones are NOT rules where any match rejects the job. " +
 			"Read this to explain why a particular job was rejected.",
-		Annotations: readOnly("Get filter presets"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, FilterList, error) {
 		filters, err := c.Filters(ctx)
 		if err != nil {
@@ -235,7 +235,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Description: "Create a filter preset, or change one from get_filters by its id. Fields left out keep their value; an empty list clears a rule. " +
 			"active true makes it the only active preset. Every save re-scores the user's jobs, so tell the user what changed. " +
 			"Seniority is a profile setting and minimum score a list_jobs option; neither belongs to a preset.",
-		Annotations: writeTool("Create or change a filter preset", false),
+		Annotations: writeTool(false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setFiltersInput) (*mcp.CallToolResult, FilterPreset, error) {
 		if (in.RejectEligibilityRequirements != nil || in.RejectUnlistedLanguages != nil) && !c.supports(ctx, filterGatesContract) {
 			return nil, FilterPreset{}, errors.New("this API predates reject_eligibility_requirements and reject_unlisted_languages, or its version could not be confirmed, and would ignore them; omit these fields or update the API to contract 12 or later")
@@ -288,7 +288,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Name:        "list_discovery_sources",
 		Title:       "List discovery sources",
 		Description: "Return the configured discovery sources with their provider, query terms, active state, and the error from their last crawl if one failed.",
-		Annotations: readOnly("List discovery sources"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, SourceList, error) {
 		sources, err := c.DiscoverySources(ctx)
 		if err != nil {
@@ -305,7 +305,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Title: "Validate a discovery source",
 		Description: "Fetch a small sample from a provider to check a board token or company slug before saving it. " +
 			"Changes nothing, but does call the provider, so it can take a few seconds. Always validate before add_discovery_source.",
-		Annotations: &mcp.ToolAnnotations{Title: "Validate a discovery source", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: ptr(true)},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: ptr(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sourceInput) (*mcp.CallToolResult, SourceValidation, error) {
 		source, err := normalizeSource(in)
 		if err != nil {
@@ -323,7 +323,7 @@ func addCatalogTools(s *mcp.Server, c *Client) {
 		Title: "Add a discovery source",
 		Description: "Save a discovery source so the scheduler crawls it. Validate it first: a wrong board token saves cleanly and then quietly returns nothing. " +
 			"A source with the same provider, identifier and queries already exists is refused.",
-		Annotations: writeTool("Add a discovery source", false),
+		Annotations: writeTool(false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sourceInput) (*mcp.CallToolResult, DiscoverySource, error) {
 		source, err := normalizeSource(in)
 		if err != nil {

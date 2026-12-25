@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"jobpilot/core/api/internal/company"
@@ -106,18 +107,33 @@ func ValidateHistory(in models.ExternalApplicationInput) error {
 	return nil
 }
 
-const historyColumns = `id,record,imported_at`
+const historyColumns = `id,record,imported_at,latest_outcome,outcome_unclear`
 
 func scanHistory(row scanner) (models.ExternalApplication, error) {
 	var x models.ExternalApplication
 	var raw []byte
-	if e := row.Scan(&x.ID, &raw, &x.ImportedAt); e != nil {
+	var latest *models.ExternalOutcomeInput
+	if e := row.Scan(&x.ID, &raw, &x.ImportedAt, &latest, &x.OutcomeUnclear); e != nil {
 		return x, e
 	}
 	e := json.Unmarshal(raw, &x.ExternalApplicationInput)
+	x.LatestStatus, x.LatestOutcomeAt = x.Status, x.OutcomeAt
+	if latest != nil {
+		x.LatestStatus, x.LatestOutcomeAt = latest.Status, latest.OccurredAt
+	}
 	return x, e
 }
 
+// oneState reads everything as it was at the first query.
+var oneState = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+// maxHistoryPage is about how many bytes of JSON a page holds. One application
+// with every outcome at its limit takes nearly two million, so a page of them
+// is cut short, and its cursor leads on. An MCP result carries the page twice,
+// once escaped again, and a host may read no more than 16 MiB of it.
+const maxHistoryPage = 4 << 20
+
+// ExternalHistory reads one page of a user's imported applications.
 func (s *Store) ExternalHistory(ctx context.Context, user, after string, limit int) (models.HistoryPage, error) {
 	out := models.HistoryPage{Items: []models.ExternalApplication{}}
 	if limit < 1 || limit > 100 {
@@ -129,7 +145,12 @@ func (s *Store) ExternalHistory(ctx context.Context, user, after string, limit i
 			return out, ErrHistoryCursor
 		}
 	}
-	rows, e := s.DB.Query(ctx, `SELECT `+historyColumns+` FROM external_application_history WHERE user_id=$1 AND ($2::uuid IS NULL OR id > $2) ORDER BY id LIMIT $3`, user, cursor, limit+1)
+	tx, e := s.DB.BeginTx(ctx, oneState)
+	if e != nil {
+		return out, e
+	}
+	defer tx.Rollback(ctx)
+	rows, e := tx.Query(ctx, `SELECT `+historyColumns+` FROM external_application_history WHERE user_id=$1 AND ($2::uuid IS NULL OR id > $2) ORDER BY id LIMIT $3`, user, cursor, limit+1)
 	if e != nil {
 		return out, e
 	}
@@ -148,7 +169,36 @@ func (s *Store) ExternalHistory(ctx context.Context, user, after string, limit i
 		out.Items = out.Items[:limit]
 		out.Next = out.Items[limit-1].ID
 	}
+	size := 0
+	for i := range out.Items {
+		// A few at a time, as most of what is read past the limit is discarded.
+		const several = 8
+		if i%several == 0 {
+			if e = addOutcomes(ctx, tx, user, out.Items[i:min(i+several, len(out.Items))]); e != nil {
+				return out, e
+			}
+		}
+		x := out.Items[i]
+		raw, e := json.Marshal(x)
+		if e != nil {
+			return out, e
+		}
+		if size += len(raw); size > maxHistoryPage && i > 0 {
+			out.Items, out.Next = out.Items[:i], out.Items[i-1].ID
+			break
+		}
+	}
 	return out, nil
+}
+
+// previewToken signs what a preview showed, so a commit proves it is about
+// the same facts and that this server showed them.
+func previewToken(key []byte, purpose string, shown any) string {
+	raw, _ := json.Marshal(shown)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(purpose + "\x00"))
+	mac.Write(raw)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // ImportExternalHistory serializes commits per tenant and recomputes the preview
@@ -217,16 +267,12 @@ func (s *Store) ImportExternalHistory(ctx context.Context, user string, in model
 	if len(out.Candidates) > 100 && out.Action != "unchanged" && out.Action != "conflict" {
 		out.Action = "review"
 	}
-	raw, _ := json.Marshal(struct {
+	out.PreviewToken = previewToken(key, "history-preview", struct {
 		User       string
 		Record     models.ExternalApplicationInput
 		Action     string
 		Candidates []models.HistoryCandidate
 	}{user, r, out.Action, out.Candidates})
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("history-preview\x00"))
-	mac.Write(raw)
-	out.PreviewToken = hex.EncodeToString(mac.Sum(nil))
 	if in.Mode == "preview" {
 		return out, nil
 	}
@@ -236,7 +282,7 @@ func (s *Store) ImportExternalHistory(ctx context.Context, user string, in model
 	if (out.Action != "create" && !(out.Action == "review" && in.AllowPossibleDuplicates && len(out.Candidates) <= 100)) || !hmac.Equal([]byte(in.PreviewToken), []byte(out.PreviewToken)) {
 		return out, ErrHistoryConflict
 	}
-	raw, _ = json.Marshal(r)
+	raw, _ := json.Marshal(r)
 	x, e := scanHistory(tx.QueryRow(ctx, `INSERT INTO external_application_history(user_id,external_key,employer_normalized,requisition,canonical_url,record,employer_keys) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+historyColumns, user, r.ExternalKey, company.Normalize(r.Employer), r.Requisition, r.CanonicalURL, raw, employerKeys(r.Employer)))
 	if e != nil {
 		return out, e

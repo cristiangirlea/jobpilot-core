@@ -61,7 +61,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "list_blacklist", Title: "List excluded companies",
 		Description: "List the user's company exclusions and reasons. Removing one stays in the web app.",
-		Annotations: readOnly("List excluded companies"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, Blacklist, error) {
 		entries, err := c.Blacklist(ctx)
 		if entries == nil {
@@ -72,7 +72,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "add_to_blacklist", Title: "Exclude a company",
 		Description: "Exclude a company for this user and re-score their jobs. Matching jobs become hard rejections; removing an exclusion stays in the web app.",
-		Annotations: writeTool("Exclude a company", false),
+		Annotations: writeTool(false),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in blacklistInput) (*mcp.CallToolResult, BlacklistEntry, error) {
 		if strings.TrimSpace(in.CompanyName) == "" {
 			return nil, BlacklistEntry{}, errors.New("company_name is required")
@@ -83,7 +83,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "get_discovery_settings", Title: "Get discovery settings",
 		Description: "Read the discovery schedule, limits and automatic draft settings. Admin only.",
-		Annotations: readOnly("Get discovery settings"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, DiscoverySettings, error) {
 		out, err := c.DiscoverySettings(ctx)
 		return nil, out, toolError(err)
@@ -91,7 +91,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "set_discovery_settings", Title: "Change discovery settings",
 		Description: "Admin only. Change the discovery schedule, limits or automatic drafts; omitted fields keep their current values. Never approves or sends applications.",
-		Annotations: writeTool("Change discovery settings", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in settingsInput) (*mcp.CallToolResult, DiscoverySettings, error) {
 		if (in.IntervalMinutes != nil && *in.IntervalMinutes < 360) ||
 			(in.MinScore != nil && (*in.MinScore < 0 || *in.MinScore > 100)) ||
@@ -125,7 +125,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "update_discovery_source", Title: "Change a discovery source",
 		Description: "Admin only. Pause or resume a source by id, rename it or change its queries. Omitted fields keep their values; remotive ignores excluded_search_query.",
-		Annotations: writeTool("Change a discovery source", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateSourceInput) (*mcp.CallToolResult, sourceUpdateResult, error) {
 		id := strings.TrimSpace(in.ID)
 		if id == "" {
@@ -175,7 +175,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "find_jobs_for_profile", Title: "Find jobs for my profile",
 		Description: "Score open shared-catalog jobs with no match yet for this user's profile and rules. Members need a write token; fetches nothing; once per account per 30 s. Returns scored count and freshness.",
-		Annotations: writeTool("Find jobs for my profile", true),
+		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, FindJobsResult, error) {
 		out, err := c.FindJobsForProfile(ctx)
 		return nil, out, toolError(err)
@@ -183,7 +183,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name: "get_catalog_summary", Title: "Get catalog freshness",
 		Description: "Read shared-catalog freshness, open job count and this user's open matches without scoring jobs. Available to members.",
-		Annotations: readOnly("Get catalog freshness"),
+		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, CatalogSummary, error) {
 		out, err := c.CatalogSummary(ctx)
 		return nil, out, toolError(err)

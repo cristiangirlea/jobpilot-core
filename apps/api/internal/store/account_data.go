@@ -105,6 +105,8 @@ var accountSections = []AccountSection{
 		table: "answer_bank", where: ownRows, extra: jobOfAnswer},
 	{Key: "application_history", Description: "Earlier applications you imported from elsewhere.",
 		table: "external_application_history", where: ownRows},
+	{Key: "application_history_outcomes", Description: "What you recorded later about those earlier applications.",
+		table: "external_application_outcomes", where: ownRows},
 	{Key: "job_links_opened", Description: "The job links you opened from here, and when.",
 		table: "outbound_clicks", where: ownRows, extra: jobOfClick},
 	{Key: "notifications", Description: "Your notifications.",

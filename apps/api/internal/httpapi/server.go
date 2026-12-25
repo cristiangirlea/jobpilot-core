@@ -251,6 +251,11 @@ import (
 //	   itself. POST /api/profile/repairs also takes changes instead of a
 //	   source CV, and a decision to apply may name the fields to apply.
 //
+// Additions at contract 44: POST /api/application-history/{id}/outcomes adds
+// what later became of an imported application. The list shows the import as
+// it was, its outcomes and the latest one (latest_status, latest_outcome_at,
+// outcome_unclear), which application_history entries of a job carry too.
+//
 // Additions at contract 43: GET /api/privacy (no sign-in) says who runs the
 // server, what it stores and who receives it; GET /api/account/export and
 // DELETE /api/account (a browser session only) download everything stored for
@@ -511,6 +516,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /api/matches/{id}", p(s.getMatch))
 	m.Handle("GET /api/application-history", p(s.listExternalHistory))
 	m.Handle("POST /api/application-history/import", w(s.importExternalHistory))
+	m.Handle("POST /api/application-history/{id}/outcomes", w(s.addExternalOutcome))
 	m.Handle("GET /api/applications", p(s.listApplications))
 	m.Handle("POST /api/applications", w(s.createApplication))
 	m.Handle("GET /api/applications/{id}", p(s.getApplication))

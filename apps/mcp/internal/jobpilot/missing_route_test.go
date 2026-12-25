@@ -32,6 +32,7 @@ var toolArguments = map[string]map[string]any{
 	"get_cv":                      {"cv_id": "cv-1"},
 	"get_job":                     {"job_id": "job-1"},
 	"get_outbox_entry":            {"outbox_id": "o-1"},
+	"add_external_outcome":        {"application_id": "a-1", "outcome": map[string]any{"event_key": "example-2", "status": "rejected", "source": "email", "evidence_ref": "example-2", "evidence_kind": "rejection"}},
 	"import_external_application": {"record": map[string]any{"external_key": "example-1", "employer": "Example", "title": "Engineer", "status": "applied", "source": "email", "evidence_ref": "example-1", "evidence_kind": "email"}},
 	"import_job":                  {"title": "Engineer", "company": "Example", "description": "An invented job.", "apply_url": "https://example.test/jobs/1"},
 	"prepare_interview":           {"application_id": "app-1"},

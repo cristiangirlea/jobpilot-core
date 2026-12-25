@@ -200,7 +200,7 @@ func TestEndToEnd(t *testing.T) {
 	// Compare the set, not the count, so adding a tool is a deliberate edit
 	// here rather than a number nobody can interpret.
 	want := map[string]bool{
-		"get_profile": true, "list_jobs": true, "get_job": true, "import_external_application": true, "list_external_applications": true, "list_applications": true,
+		"get_profile": true, "list_jobs": true, "get_job": true, "import_external_application": true, "add_external_outcome": true, "list_external_applications": true, "list_applications": true,
 		"get_application": true, "get_dashboard": true, "list_discovery_runs": true,
 		"get_filters": true, "list_discovery_sources": true, "validate_discovery_source": true,
 		"generate_documents": true, "create_application": true, "update_application_status": true,
@@ -302,6 +302,23 @@ func TestEndToEnd(t *testing.T) {
 	hp, ht, he = call("list_external_applications", map[string]any{"limit": 1})
 	if he || !strings.Contains(ht, "2024-01-12") || !strings.Contains(ht, "synthetic-old-cv") || !strings.Contains(ht, "archive:receipt-2024") || strings.Contains(ht, "archive:rejection") {
 		t.Fatalf("history readback: %s", ht)
+	}
+	outcome := map[string]any{"application_id": hp["items"].([]any)[0].(map[string]any)["id"], "outcome": map[string]any{
+		"event_key": "synthetic:rejection", "status": "rejected", "occurred_at": "2024-01-20", "source": "synthetic archive", "evidence_kind": "rejection", "evidence_ref": "archive:rejection"}}
+	hp, ht, he = call("add_external_outcome", outcome)
+	if he || hp["action"] != "create" || hp["latest_status"] != "rejected" {
+		t.Fatalf("outcome preview: %s", ht)
+	}
+	outcome["mode"], outcome["preview_token"] = "commit", hp["preview_token"]
+	for _, want := range []string{"create", "unchanged"} {
+		if hp, ht, he = call("add_external_outcome", outcome); he || hp["action"] != want {
+			t.Fatalf("outcome commit, want %s: %s", want, ht)
+		}
+	}
+	hp, ht, he = call("list_external_applications", nil)
+	read, _ := hp["items"].([]any)[0].(map[string]any)
+	if he || read["status"] != "applied" || read["evidence_ref"] != "archive:receipt-2024" || read["latest_status"] != "rejected" || !strings.Contains(ht, "synthetic:rejection") {
+		t.Fatalf("outcome readback: %s", ht)
 	}
 
 	out, text, isErr := call("get_profile", nil)

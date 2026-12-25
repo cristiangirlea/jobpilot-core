@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/models"
 	"jobpilot/core/api/internal/store"
@@ -30,16 +32,46 @@ func (s *Server) listExternalHistory(w http.ResponseWriter, r *http.Request) {
 	respond(w, out, e)
 }
 
-func (s *Server) importExternalHistory(w http.ResponseWriter, r *http.Request) {
-	var in models.HistoryImport
+// historyBody reads the one object a history request holds, or answers 400.
+func historyBody(w http.ResponseWriter, r *http.Request, in any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024))
 	d.DisallowUnknownFields()
-	if e := d.Decode(&in); e != nil {
+	if e := d.Decode(in); e != nil {
 		problem(w, 400, "Invalid history import body.")
-		return
+		return false
 	}
 	if e := d.Decode(&struct{}{}); e != io.EOF {
 		problem(w, 400, "Expected one history import object.")
+		return false
+	}
+	return true
+}
+
+func (s *Server) addExternalOutcome(w http.ResponseWriter, r *http.Request) {
+	var in models.OutcomeImport
+	if !historyBody(w, r, &in) {
+		return
+	}
+	if in.Mode == "" {
+		in.Mode = "preview"
+	}
+	out, e := s.Store.AddExternalOutcome(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), in, []byte(s.Secret))
+	var invalid store.ErrOutcomeInvalid
+	switch {
+	case errors.As(e, &invalid):
+		problem(w, 422, invalid.Error())
+	case errors.Is(e, pgx.ErrNoRows):
+		problem(w, 404, "No such imported application.")
+	case errors.Is(e, store.ErrOutcomeConflict):
+		write(w, 409, map[string]any{"error": e.Error(), "preview": out})
+	default:
+		respond(w, out, e)
+	}
+}
+
+func (s *Server) importExternalHistory(w http.ResponseWriter, r *http.Request) {
+	var in models.HistoryImport
+	if !historyBody(w, r, &in) {
 		return
 	}
 	if in.Mode == "" {

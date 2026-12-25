@@ -66,6 +66,10 @@ test("recorded jobs link internally while imported URLs and hostile strings rema
  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
  assert.doesNotMatch(html,/<script/);
 });
+test("an outcome the evidence does not settle says so",()=>{
+ assert.match(mount({...history,entries:[{...entry,outcome_unclear:true}]}),/does not settle the latest outcome/);
+ assert.doesNotMatch(mount(history),/does not settle/);
+});
 test("a job card tells an excluded job, the same role and the same company apart",()=>{
  const chip=load().historyChip;
  assert.equal(chip(),"");
