@@ -39,7 +39,7 @@ type Service struct {
 	// onlyUser keeps a test's scheduled runs to its own user's schedule.
 	onlyUser string
 	mu       sync.Mutex
-	// matching holds a *sync.Mutex per account; see LockMatching.
+	// matching holds a chan struct{} per account, full while locked; see LockMatching.
 	matching sync.Map
 }
 
@@ -50,13 +50,26 @@ type Service struct {
 // rejection must always win. It returns the unlock. A nil Service locks
 // nothing, for servers built without discovery.
 func (s *Service) LockMatching(userID string) (unlock func()) {
+	unlock, _ = s.lockMatching(context.Background(), userID)
+	return unlock
+}
+
+// lockMatching is LockMatching that gives up once ctx is done.
+func (s *Service) lockMatching(ctx context.Context, userID string) (unlock func(), err error) {
 	if s == nil {
-		return func() {}
+		return func() {}, nil
 	}
-	m, _ := s.matching.LoadOrStore(userID, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m, _ := s.matching.LoadOrStore(userID, make(chan struct{}, 1))
+	held := m.(chan struct{})
+	select {
+	case held <- struct{}{}:
+		return sync.OnceFunc(func() { <-held }), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 var ErrMissingDesiredTitle = errors.New("add a desired job title to your profile first")
@@ -147,7 +160,17 @@ func (s *Service) RunRecommended(ctx context.Context, userID string) (models.Dis
 	return s.RunUser(ctx, userID)
 }
 
+// RunUser runs discovery for one account, and then scores what it changed for
+// every account.
 func (s *Service) RunUser(ctx context.Context, userID string) (models.DiscoveryRun, error) {
+	run, err := s.run(ctx, userID)
+	s.scoreAfter(ctx, run)
+	return run, err
+}
+
+// run is a discovery run without the scoring for other accounts, which must
+// not hold back the next run.
+func (s *Service) run(ctx context.Context, userID string) (models.DiscoveryRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	run, err := s.Store.StartDiscoveryRun(ctx, userID)
@@ -361,17 +384,22 @@ func (s *Service) prepare(ctx context.Context, userID string, job models.Job, ev
 	return err == nil, err
 }
 
+// finish stores how a run ended.
 func (s *Service) finish(ctx context.Context, userID string, run models.DiscoveryRun, runErr error) (models.DiscoveryRun, error) {
 	finished, err := s.Store.FinishDiscoveryRun(ctx, userID, run, runErr)
 	_ = s.Store.TouchDiscoverySchedule(ctx, userID)
-	if run.JobsAdded > 0 {
-		// The run is stored by now; scoring for the other accounts must not
-		// stop because whoever started the run went away.
-		scoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogFanOutTimeout)
-		s.ScoreCatalogForEveryone(scoreCtx)
-		cancel()
-	}
 	return finished, err
+}
+
+// scoreAfter scores for every account the jobs a stored run added. It must not
+// stop because whoever started the run went away.
+func (s *Service) scoreAfter(ctx context.Context, run models.DiscoveryRun) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogFanOutTimeout)
+	defer cancel()
+	if run.JobsAdded > 0 {
+		// A later run may still change the jobs it added; it has them scored itself.
+		s.scoreCatalogForEveryone(ctx, run.CompletedAt)
+	}
 }
 
 // Catalog scoring: a job is global and a match is per user, so the jobs one
@@ -389,7 +417,16 @@ const (
 // against their profile, exclusions and active filter, and returns how many
 // it scored.
 func (s *Service) ScoreCatalog(ctx context.Context, userID string) (int, error) {
-	defer s.LockMatching(userID)()
+	return s.scoreCatalog(ctx, userID, nil)
+}
+
+// scoreCatalog is ScoreCatalog without the jobs added after until, if any.
+func (s *Service) scoreCatalog(ctx context.Context, userID string, until *time.Time) (int, error) {
+	unlock, err := s.lockMatching(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	profile, err := s.Store.Profile(ctx, userID)
 	if err != nil {
 		return 0, err
@@ -408,7 +445,7 @@ func (s *Service) ScoreCatalog(ctx context.Context, userID string) (int, error) 
 	}
 	scored := 0
 	for {
-		jobs, err := s.Store.UnscoredJobs(ctx, userID, catalogBatch)
+		jobs, err := s.Store.UnscoredJobsUntil(ctx, userID, until, catalogBatch)
 		if err != nil || len(jobs) == 0 {
 			return scored, err
 		}
@@ -440,16 +477,21 @@ func (s *Service) ScoreCatalog(ctx context.Context, userID string) (int, error) 
 	}
 }
 
-// ScoreCatalogForEveryone runs ScoreCatalog for each account. A failure for
-// one account is logged and the others still get their matches.
-func (s *Service) ScoreCatalogForEveryone(ctx context.Context) {
+// scoreCatalogForEveryone runs scoreCatalog for each account. A failure for
+// one account is logged and the others still get their matches; once ctx is
+// done, the accounts left are scored after the next run that starts a pass.
+func (s *Service) scoreCatalogForEveryone(ctx context.Context, until *time.Time) {
 	users, err := s.Store.UserIDs(ctx)
 	if err != nil {
 		slog.Error("list accounts to score the catalog for", "error", err)
 		return
 	}
-	for _, id := range users {
-		if _, err := s.ScoreCatalog(ctx, id); err != nil {
+	for i, id := range users {
+		if ctx.Err() != nil {
+			slog.Error("score the catalog for every account", "accounts_left", len(users)-i, "error", ctx.Err())
+			return
+		}
+		if _, err := s.scoreCatalog(ctx, id, until); err != nil {
 			slog.Error("score the catalog for an account", "error", err)
 		}
 	}
@@ -578,7 +620,9 @@ func (s *Service) runDue(ctx context.Context) {
 		if s.MayDiscover != nil && !s.MayDiscover(ctx, id) {
 			continue
 		}
-		run, runErr := s.RunUser(ctx, id)
+		run, runErr := s.run(ctx, id)
+		// In the background: the next runs and link checks do not wait for it.
+		go s.scoreAfter(ctx, run)
 		if runErr != nil {
 			slog.Error("scheduled discovery failed", "user_id", id, "error", runErr)
 		} else {

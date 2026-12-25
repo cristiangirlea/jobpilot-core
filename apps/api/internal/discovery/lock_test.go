@@ -1,6 +1,8 @@
 package discovery
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -34,4 +36,24 @@ func TestLockMatchingSerializesOneAccount(t *testing.T) {
 	}
 	var none *Service
 	none.LockMatching("ana")() // a server without discovery locks nothing
+}
+
+// A pass that gives up waiting does not run, and leaves the lock usable.
+func TestLockMatchingGivesUpWithItsContext(t *testing.T) {
+	s := &Service{}
+	unlock := s.LockMatching("ana")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := s.lockMatching(ctx, "ana"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for a held lock ended with %v", err)
+	}
+	unlock()
+	if _, err := s.lockMatching(ctx, "ana"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a pass whose time is up took the free lock: %v", err)
+	}
+	again, err := s.lockMatching(context.Background(), "ana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }

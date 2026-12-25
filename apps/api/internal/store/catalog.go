@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"jobpilot/core/api/internal/models"
 )
@@ -13,11 +14,17 @@ import (
 // account can neither see another's imports nor plant a posting in their
 // inbox. discovered_at, unlike source_id, survives deleting the source.
 func (s *Store) UnscoredJobs(ctx context.Context, u string, limit int) ([]models.Job, error) {
+	return s.UnscoredJobsUntil(ctx, u, nil, limit)
+}
+
+// UnscoredJobsUntil is UnscoredJobs without the jobs added after until, if any.
+func (s *Store) UnscoredJobsUntil(ctx context.Context, u string, until *time.Time, limit int) ([]models.Job, error) {
 	// Only match existence matters here, not effective rejection.
 	rows, err := s.DB.Query(ctx, `SELECT j.id,j.title,j.company,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at
 		FROM jobs j WHERE j.closed_at IS NULL AND j.discovered_at IS NOT NULL
 		AND NOT EXISTS(SELECT 1 FROM job_matches m WHERE m.job_id=j.id AND m.user_id=$1)
-		ORDER BY j.created_at DESC,j.id LIMIT $2`, u, limit)
+		AND ($3::timestamptz IS NULL OR j.created_at<=$3)
+		ORDER BY j.created_at DESC,j.id LIMIT $2`, u, limit, until)
 	if err != nil {
 		return nil, err
 	}

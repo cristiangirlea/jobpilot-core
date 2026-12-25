@@ -13,7 +13,11 @@ import (
 
 // saveRunMatch scores one job of a run. It reads the rules and saves under the matching lock, since a run takes minutes: a change saved meanwhile is either read here, or re-scored after this write. A known job is also scored from its stored extraction when shadow scoring is on.
 func (s *Service) saveRunMatch(ctx context.Context, userID string, job models.Job, duplicate bool) (models.Evaluation, error) {
-	defer s.LockMatching(userID)()
+	unlock, err := s.lockMatching(ctx, userID)
+	if err != nil {
+		return models.Evaluation{}, err
+	}
+	defer unlock()
 	profile, err := s.Store.Profile(ctx, userID)
 	if err != nil {
 		return models.Evaluation{}, err
