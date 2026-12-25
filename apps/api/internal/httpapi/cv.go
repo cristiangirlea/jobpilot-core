@@ -183,6 +183,11 @@ func (s *Server) deleteCV(w http.ResponseWriter, r *http.Request) {
 type cvImportRequest = store.CVImportRequest
 type cvImportResponse = store.CVImportResponse
 
+func (s *Server) reviewCVImport(w http.ResponseWriter, r *http.Request) {
+	review, err := s.Store.CVImportReview(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
+	respondRepair(w, review, err)
+}
+
 // importCV copies reviewed CV data into the profile. Only non-empty values are
 // written, so an unreadable field in the CV can never blank out something the
 // user already filled in by hand.
@@ -201,6 +206,11 @@ func (s *Server) importCV(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		respondRepair(w, nil, err)
+		return
+	}
+
+	if response.Unchanged {
+		write(w, 200, response)
 		return
 	}
 

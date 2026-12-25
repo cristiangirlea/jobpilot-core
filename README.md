@@ -621,7 +621,7 @@ The approval gate:
 
 1. Upload. The CV is stored **unapproved**, with the original bytes, the extracted text, and the parse.
 2. Review the parse and its warnings.
-3. `POST /api/cv/{id}/import` copies reviewed values into the profile. Only non-empty values are written, so a field the parser missed can never blank out something entered by hand. Importing experience is opt-in and reports which employers it just added, because those employers become hard exclusions.
+3. **Import into profile** opens a review, `GET /api/cv/{id}/import`: every field, role and skill read from the CV, marked as new, a change to an existing entry (with both values), likely a duplicate (another spelling of a skill, or a role that shares two of employer, title and start date), or there already. What the CV lists twice is one item. Nothing is written yet. `POST /api/cv/{id}/import` with the review's `fingerprint` and the keys of the ticked `items` writes only those, and is refused with `409` when the profile or the CV changed since the review was opened. A change to a role or skill keeps what the CV leaves out. Only non-empty values are offered, so a field the parser missed can never blank out something entered by hand. The answer reports which employers were just added, because those employers become hard exclusions. Without `items` the request writes the named `fields` (all when none are named), and adds roles and skills only when `import_experiences` and `import_skills` ask for it. Projects are not read from a CV, and the profile has no field for education.
 4. `POST /api/cv/{id}/approve` marks the CV as sendable.
 
 The original bytes are kept so the file the user approved is the file that gets sent, never a re-render of it. Re-uploading a byte-identical file updates the existing record and clears approval, since the parse may now differ. Sent under the field name `file_unless_approved`, the file of an approved CV changes nothing and is refused with `409` `cv_approved`, decided in the same transaction as the save (contract 32). The MCP server's `upload_cv` always sends it that way, so an agent's copy cannot quietly send the applications using it back to review.
@@ -1006,7 +1006,8 @@ go run ./cmd/extract --dry-run
 | `GET` | `/api/cv/{id}` | CV detail, extracted text, and parse |
 | `GET` | `/api/cv/{id}/file` | Download the original bytes |
 | `POST` | `/api/cv/{id}/approve` | Approve or unapprove a CV for sending |
-| `POST` | `/api/cv/{id}/import` | Copy reviewed CV data into the profile |
+| `GET` | `/api/cv/{id}/import` | List what importing the CV would write, without writing it |
+| `POST` | `/api/cv/{id}/import` | Write the selected items into the profile |
 | `POST` | `/api/jobs/{id}/cv` | Decide which CV this job should carry: base, reused, or newly tailored |
 | `POST` | `/api/jobs/{id}/compose` | Compose a full application and queue it for approval; 409 for a closed posting |
 | `GET` | `/api/outbox` | The approval queue; `?status=` filters. Each entry carries `cv`, a summary of its CV as it is now (id, label, filename, kind, role family, `fingerprint`, approval, and a tailored CV's `alignment` and `missing`), absent once the CV is deleted; a sent entry carries `sent_cv`, the file it was sent with |
