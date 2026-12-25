@@ -167,6 +167,22 @@ type HistoryCV struct {
 	// Fingerprint is the SHA-256 of the file that was sent.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	VersionAt   string `json:"version_at,omitempty"`
+	// State says whether the file can be used again: available, withdrawn,
+	// changed, deleted or unverified. It is set where one job or one
+	// application is read, and in the outbox.
+	State string `json:"state,omitempty"`
+	// RoleFamily is the kind of role the stored document was written for.
+	RoleFamily string   `json:"role_family,omitempty"`
+	Newer      *NewerCV `json:"newer,omitempty"`
+}
+
+// NewerCV is a CV stored after the one an earlier application was sent with.
+type NewerCV struct {
+	DocumentID string    `json:"document_id"`
+	Filename   string    `json:"filename"`
+	RoleFamily string    `json:"role_family,omitempty"`
+	Approved   bool      `json:"approved"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type Job struct {

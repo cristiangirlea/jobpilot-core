@@ -251,6 +251,11 @@ import (
 //	   itself. POST /api/profile/repairs also takes changes instead of a
 //	   source CV, and a decision to apply may name the fields to apply.
 //
+// Additions at contract 44: the CV of an application_history entry says in state
+// whether it can be used again, its role_family and a newer version. POST
+// /api/outbox/{id}/cv takes earlier_application, the history entry whose CV to use
+// again, and is a 409 unless it was sent with that CV, unchanged and approved.
+//
 // Additions at contract 44: POST /api/application-history/{id}/outcomes adds
 // what later became of an imported application. The list shows the import as
 // it was, its outcomes and the latest one (latest_status, latest_outcome_at,
@@ -1322,6 +1327,9 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		x.Reported, e = s.Store.HasReported(ctx, uid, x.Job.ID)
 	}
+	if e == nil {
+		e = s.Store.DescribeSentCVs(ctx, uid, &x.Job)
+	}
 	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
 		shown := s.extractionShown
 		if shown == nil {
@@ -1360,6 +1368,9 @@ func (s *Server) listMatches(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) getMatch(w http.ResponseWriter, r *http.Request) {
 	x, e := s.Store.Match(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
+	if e == nil {
+		e = s.Store.DescribeSentCVs(r.Context(), auth.UserID(r.Context()), &x.Job)
+	}
 	respond(w, x, e)
 }
 func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
@@ -1411,6 +1422,9 @@ func (s *Server) getApplication(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	uid := auth.UserID(ctx)
 	a, e := s.Store.Application(ctx, uid, r.PathValue("id"))
+	if e == nil {
+		e = s.Store.DescribeSentCVs(ctx, uid, a.Job)
+	}
 	if e != nil {
 		respond(w, a, e)
 		return

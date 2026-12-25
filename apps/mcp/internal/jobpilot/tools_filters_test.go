@@ -2,6 +2,8 @@ package jobpilot
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -321,6 +323,60 @@ func TestJobHistorySurvivesToolOutputs(t *testing.T) {
 	if strings.Contains(string(data), "application_history") {
 		t.Fatalf("absent history must be omitted: %s", data)
 	}
+}
+
+// The tools say of the CV an earlier application was sent with whether it can be used again.
+func TestEarlierCVSurvivesToolOutputs(t *testing.T) {
+	for _, state := range []string{"available", "withdrawn", "changed", "deleted", "unverified"} {
+		cv := `{"document_id":"cv-1","filename":"resume.pdf","version_at":"2026-09-01T00:00:00Z","fingerprint":"0123abcdef","state":"` + state + `","role_family":"backend","newer":{"document_id":"cv-2","filename":"newer.pdf","role_family":"backend","approved":true,"created_at":"2026-10-01T00:00:00Z"}}`
+		job := `{"id":"x","application_history":{"entries":[{"id":"a-1","cv":` + cv + `}]}}`
+		cs := connectTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/jobs/") {
+				_, _ = io.WriteString(w, `{"job":`+job+`,"match":{}}`)
+				return
+			}
+			if r.URL.Path == "/api/outbox" {
+				_, _ = io.WriteString(w, `[{"id":"x","job":`+job+`}]`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"x","job":`+job+`,"application":{"id":"x","job":`+job+`}}`)
+		}))
+		for tool, arg := range map[string]string{"get_job": "job_id", "get_application": "application_id", "get_outbox_entry": "outbox_id", "list_outbox": ""} {
+			args := map[string]any{arg: "x"}
+			if arg == "" {
+				args = nil
+			}
+			res, text := call(t, cs, tool, args)
+			if data, err := json.Marshal(res.StructuredContent); err != nil || res.IsError || !sameHistoryCV(data, cv) {
+				t.Errorf("%s lost what is known of the CV: %s %s, %v", tool, text, data, err)
+			}
+		}
+	}
+}
+
+// sameHistoryCV finds the CV of the first history entry, whatever order its fields have.
+func sameHistoryCV(output []byte, cv string) bool {
+	type job struct {
+		History struct {
+			Entries []struct{ CV any }
+		} `json:"application_history"`
+	}
+	var got struct {
+		Job         job
+		Application struct{ Job job }
+		Entries     []struct{ Job job }
+	}
+	var want any
+	if json.Unmarshal(output, &got) != nil || json.Unmarshal([]byte(cv), &want) != nil {
+		return false
+	}
+	if len(got.Job.History.Entries) == 0 {
+		got.Job = got.Application.Job
+	}
+	if len(got.Entries) == 1 {
+		got.Job = got.Entries[0].Job
+	}
+	return len(got.Job.History.Entries) == 1 && reflect.DeepEqual(got.Job.History.Entries[0].CV, want)
 }
 
 func (f *fakeAPI) storeFilter(version int64, stale int) {
