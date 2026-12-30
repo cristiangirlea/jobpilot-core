@@ -563,34 +563,42 @@ func (s *Service) checkLinks(ctx context.Context) {
 
 // LinkResult is what one check of a job's link found.
 type LinkResult struct {
-	Closed bool
-	Reason string
+	store.LinkAnswer
 	// EmployerURL is where the posting applies, when this check found it.
 	EmployerURL string
+	// Stale means that the job's links changed during the check, so that it
+	// says nothing of the posting there now.
+	Stale bool
 }
 
 // CheckJob checks one job's links now, giving each request at most timeout,
-// and records the answer. A failed check counts as open, so an unreachable
-// site never hides a job.
+// and records the answer, or why there was none. A failed check counts as
+// open, so an unreachable site never hides a job.
 //
-// A posting found through an aggregator is closed by either page: the
-// aggregator removing it, or the employer, where the application would go.
+// The employer's page, where the application would go, decides for a posting
+// found through an aggregator. Only while that page is not known does the
+// aggregator having removed the posting close it.
 // While the employer's page is not known, an open posting from an aggregator
 // that hands over by redirect asks where it is; an answer naming none counts
 // for employerLookupAgain.
 func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout time.Duration) LinkResult {
 	var result LinkResult
+	if job.ApplyURL == "" && job.EmployerURL == "" {
+		return result
+	}
 	var askAgain *time.Duration
 	for _, link := range []string{job.ApplyURL, job.EmployerURL} {
-		if link == "" || result.Closed {
+		if link == "" {
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, timeout)
-		closed, reason, err := s.Links.Check(checkCtx, link)
+		closed, reason, problem, _ := s.Links.Check(checkCtx, link, job.Title)
 		cancel()
-		if err == nil {
-			result.Closed, result.Reason = closed, reason
+		// The employer's page comes second and decides, also by giving no answer.
+		if problem != "" && result.Closed {
+			problem = "it is no longer on the site that listed it, and at the employer's address " + problem
 		}
+		result.LinkAnswer = store.LinkAnswer{Closed: closed, Reason: reason, Problem: problem}
 	}
 	if !result.Closed && job.EmployerURL == "" && !job.EmployerAsked && RedirectsToEmployer(job.SourceProvider) {
 		lookupCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -605,12 +613,11 @@ func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout t
 			askAgain = &again
 		}
 	}
-	current, err := s.Store.RecordLinkResult(ctx, job, result.Closed, result.Reason, result.EmployerURL, askAgain)
+	current, err := s.Store.RecordLinkResult(ctx, job, result.LinkAnswer, result.EmployerURL, askAgain)
 	if err != nil {
 		slog.Error("record link check", "job_id", job.ID, "error", err)
 	} else if !current {
-		// What the replaced links say is nothing about the posting there now.
-		return LinkResult{}
+		return LinkResult{Stale: true}
 	}
 	return result
 }

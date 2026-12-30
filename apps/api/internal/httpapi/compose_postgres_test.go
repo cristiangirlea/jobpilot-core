@@ -316,6 +316,7 @@ func TestComposeLinkHandlingPostgres(t *testing.T) {
 	// without its form, the page found stays recorded, and neither the link
 	// is checked again nor the posting closed, the first time or the second.
 	boardFlaky := ana.job("boardflaky", aggregated, aggregatorSite.URL+"/boardflaky")
+	var verified *time.Time
 	for reads, what := range []string{"a board that fails", "the same board again"} {
 		code, entry = ana.compose(boardFlaky)
 		if code != http.StatusCreated || entry.Channel != models.ChannelManual || !blockedBy(entry, "could not be read") {
@@ -324,6 +325,14 @@ func TestComposeLinkHandlingPostgres(t *testing.T) {
 		asked(what, "/boardflaky", 1, 1)
 		if l := e.link(boardFlaky); l.employer != posting(failingID) || l.closedAt != nil || board.of(formPath(failingID)) != reads+1 {
 			t.Fatalf("%s: the posting stays open with its employer page: %+v, %d reads", what, l, board.of(formPath(failingID)))
+		}
+		if job, err := e.st.Job(e.ctx, ana.user.ID, boardFlaky); err != nil || job.Job.CheckProblem != "the employer's application form could not be read" ||
+			job.Job.VerifiedAt == nil || !job.Job.LastCheckedAt.After(*job.Job.VerifiedAt) {
+			t.Errorf("%s: the check that failed is not recorded: %q, checked %v, verified %v, %v", what, job.Job.CheckProblem, job.Job.LastCheckedAt, job.Job.VerifiedAt, err)
+		} else if verified != nil && !job.Job.VerifiedAt.Equal(*verified) {
+			t.Errorf("%s: verified moved from %v to %v", what, verified, job.Job.VerifiedAt)
+		} else {
+			verified = job.Job.VerifiedAt
 		}
 	}
 

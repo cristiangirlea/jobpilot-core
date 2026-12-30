@@ -8,11 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/auth"
 	"jobpilot/core/api/internal/company"
 	"jobpilot/core/api/internal/models"
 	"jobpilot/core/api/internal/slug"
+	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -353,17 +356,21 @@ func (s *Store) InsertJob(ctx context.Context, u string, in models.JobInput, e m
 // that data; visibility itself is still governed by the user's job_matches row.
 func (s *Store) CatalogJob(ctx context.Context, id string) (models.Job, error) {
 	var j models.Job
-	err := s.DB.QueryRow(ctx, `SELECT id,title,company,company_normalized,company_domain,location,remote_type,salary_min,salary_max,currency,employment_type,industry,description,apply_url,posted_at,created_at,COALESCE(source_id::text,''),external_id,discovered_at,referral_partner,referral_disclosure,source_name,source_provider,slug,closed_at,closed_reason FROM jobs WHERE id=$1`, id).Scan(&j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &j.SourceID, &j.ExternalID, &j.DiscoveredAt, &j.ReferralPartner, &j.ReferralDisclosure, &j.SourceName, &j.SourceProvider, &j.Slug, &j.ClosedAt, &j.ClosedReason)
+	err := s.DB.QueryRow(ctx, `SELECT id,title,company,company_normalized,company_domain,location,remote_type,salary_min,salary_max,currency,employment_type,industry,description,apply_url,posted_at,created_at,COALESCE(source_id::text,''),external_id,discovered_at,referral_partner,referral_disclosure,source_name,source_provider,slug,closed_at,closed_reason,last_checked_at,verified_at,check_problem,`+closedByListingSQL+` FROM jobs WHERE id=$1`, id).Scan(&j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &j.SourceID, &j.ExternalID, &j.DiscoveredAt, &j.ReferralPartner, &j.ReferralDisclosure, &j.SourceName, &j.SourceProvider, &j.Slug, &j.ClosedAt, &j.ClosedReason, &j.LastCheckedAt, &j.VerifiedAt, &j.CheckProblem, &j.ClosedByListing)
 	return j, err
 }
 
+// closedByListingSQL tells whether only the aggregator that listed a job said it
+// is gone: once the employer's page is known, that page alone closes it.
+const closedByListingSQL = `(closed_at IS NOT NULL AND employer_url='' AND source_provider IN ('arbeitnow','remotive') AND closed_reason LIKE 'its link now returns %')`
+
 // catalogJobColumns and scanCatalogJob read a catalog job the same way
 // wherever one is looked up.
-const catalogJobColumns = `id,title,company,company_normalized,company_domain,location,remote_type,salary_min,salary_max,currency,employment_type,industry,description,apply_url,posted_at,created_at,COALESCE(source_id::text,''),external_id,discovered_at,referral_partner,referral_disclosure,source_name,source_provider,slug,closed_at,closed_reason`
+const catalogJobColumns = `id,title,company,company_normalized,company_domain,location,remote_type,salary_min,salary_max,currency,employment_type,industry,description,apply_url,posted_at,created_at,COALESCE(source_id::text,''),external_id,discovered_at,referral_partner,referral_disclosure,source_name,source_provider,slug,closed_at,closed_reason,last_checked_at,verified_at,check_problem,` + closedByListingSQL + ``
 
 func scanCatalogJob(row scanner) (models.Job, error) {
 	var j models.Job
-	err := row.Scan(&j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &j.SourceID, &j.ExternalID, &j.DiscoveredAt, &j.ReferralPartner, &j.ReferralDisclosure, &j.SourceName, &j.SourceProvider, &j.Slug, &j.ClosedAt, &j.ClosedReason)
+	err := row.Scan(&j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &j.SourceID, &j.ExternalID, &j.DiscoveredAt, &j.ReferralPartner, &j.ReferralDisclosure, &j.SourceName, &j.SourceProvider, &j.Slug, &j.ClosedAt, &j.ClosedReason, &j.LastCheckedAt, &j.VerifiedAt, &j.CheckProblem, &j.ClosedByListing)
 	return j, err
 }
 
@@ -474,6 +481,9 @@ func (s *Store) AttachRepost(ctx context.Context, id, fingerprint, externalID st
 		if _, err = tx.Exec(ctx, `UPDATE jobs SET apply_url=$2, external_id=$3, posted_at=$4,
 			employer_url=CASE WHEN apply_url=$2 THEN employer_url ELSE '' END,
 			employer_lookup_after=CASE WHEN apply_url=$2 THEN employer_lookup_after END,
+			last_checked_at=CASE WHEN apply_url=$2 THEN last_checked_at END,
+			verified_at=CASE WHEN apply_url=$2 THEN verified_at END,
+			check_problem=CASE WHEN apply_url=$2 THEN check_problem ELSE '' END,
 			closed_at=CASE WHEN closed_reason = ANY($5) THEN NULL ELSE closed_at END,
 			closed_reason=CASE WHEN closed_reason = ANY($5) THEN '' ELSE closed_reason END
 			WHERE id=$1 AND (posted_at IS NULL OR posted_at < $4)`, id, in.ApplyURL, externalID, in.PostedAt, reopen); err != nil {
@@ -524,11 +534,21 @@ func (s *Store) RefreshDescription(ctx context.Context, id, description string) 
 	return err
 }
 
+// EarlierClosures are the times a job had closed and opened again, the latest first.
+func (s *Store) EarlierClosures(ctx context.Context, jobID string) ([]models.JobClosure, error) {
+	rows, err := s.DB.Query(ctx, `SELECT closed_at,reason,reopened_at FROM job_closures WHERE job_id=$1 AND reopened_at IS NOT NULL ORDER BY closed_at DESC LIMIT 10`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[models.JobClosure])
+}
+
 // LinkToCheck is a job whose posting link is due a liveness check. The source
 // and any employer URL already found decide whether the check also asks the
 // aggregator where the posting applies.
 type LinkToCheck struct {
 	ID             string `db:"id"`
+	Title          string `db:"title"`
 	ApplyURL       string `db:"apply_url"`
 	SourceProvider string `db:"source_provider"`
 	EmployerURL    string `db:"employer_url"`
@@ -537,54 +557,112 @@ type LinkToCheck struct {
 	EmployerAsked bool `db:"employer_asked"`
 }
 
-const linkToCheckColumns = `j.id,j.apply_url,j.source_provider,j.employer_url,COALESCE(j.employer_lookup_after>now(),false) AS employer_asked`
+const linkToCheckColumns = `j.id,j.title,j.apply_url,j.source_provider,j.employer_url,COALESCE(j.employer_lookup_after>now(),false) AS employer_asked`
 
-// LinksToCheck returns open jobs that somebody still matches, least recently
-// checked first. Jobs nobody could apply to anyway are not worth a request.
-// Postings of the redirecting providers that were never asked for the
-// employer's page are due at once, before all others.
+// LinksPerSite is how many jobs of a batch of checks may have a link on one site.
+const LinksPerSite = 10
+
+// LinksToCheck returns open jobs that somebody still matches: first those
+// posted in the last two weeks or with an application prepared and not sent,
+// then the rest, each least recently checked first, and at most LinksPerSite
+// with a link on one site, be it the aggregator's or the employer's. Jobs
+// nobody could apply to anyway are not worth a request. Postings of the
+// redirecting providers that were never asked for the employer's page are due
+// at once, before all others.
 func (s *Store) LinksToCheck(ctx context.Context, olderThan time.Duration, limit int, redirecting []string) ([]LinkToCheck, error) {
 	// This checks all users at once; history-excluded jobs may still need their links checked.
 	rows, err := s.DB.Query(ctx, `SELECT `+linkToCheckColumns+` FROM jobs j
-		CROSS JOIN LATERAL (SELECT j.source_provider=ANY($3) AND j.employer_url='' AND j.employer_lookup_after IS NULL AS never_asked) lookup
+		CROSS JOIN LATERAL (SELECT j.source_provider=ANY($2) AND j.employer_url='' AND j.employer_lookup_after IS NULL AS never_asked) lookup
 		WHERE j.closed_at IS NULL AND j.apply_url<>''
 		AND (j.last_checked_at IS NULL OR j.last_checked_at < now()-$1::interval OR lookup.never_asked)
 		AND EXISTS(SELECT 1 FROM job_matches m WHERE m.job_id=j.id AND NOT m.rejected)
-		ORDER BY lookup.never_asked DESC, j.last_checked_at NULLS FIRST LIMIT $2`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())), limit, redirecting)
+		ORDER BY lookup.never_asked DESC, (COALESCE(j.posted_at,j.created_at)>now()-interval '14 days'
+			OR EXISTS(SELECT 1 FROM application_outbox o WHERE o.job_id=j.id AND o.status IN ('needs_review','ready','approved'))) DESC,
+			j.last_checked_at NULLS FIRST, j.id`,
+		fmt.Sprintf("%d seconds", int(olderThan.Seconds())), redirecting)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByName[LinkToCheck])
+	defer rows.Close()
+	batch, asked := []LinkToCheck{}, map[string]int{}
+	for len(batch) < limit && rows.Next() {
+		link, err := pgx.RowToStructByName[LinkToCheck](rows)
+		if err != nil {
+			return nil, err
+		}
+		// Where the check asks, which for some links is not the site they name.
+		asks, _ := ats.AskPosting(link.ApplyURL)
+		sites := []string{siteOf(asks)}
+		if link.EmployerURL != "" {
+			asks, _ = ats.AskPosting(link.EmployerURL)
+			if employer := siteOf(asks); employer != sites[0] {
+				sites = append(sites, employer)
+			}
+		}
+		if slices.ContainsFunc(sites, func(site string) bool { return asked[site] >= LinksPerSite }) {
+			continue
+		}
+		for _, site := range sites {
+			asked[site]++
+		}
+		batch = append(batch, link)
+	}
+	rows.Close()
+	return batch, rows.Err()
+}
+
+func siteOf(link string) string {
+	parsed, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if port := parsed.Port(); port != "" && port != "80" && port != "443" {
+		host += ":" + port
+	}
+	return host
 }
 
 // RecordLinkCheck notes that a job's link was checked and, when the check was
 // definite, closes the job with the reason the user will see. A non-empty
 // employerURL records where the posting applies; an empty one keeps what is
-// known.
+// known. It is for an answer; RecordLinkResult also takes a check without one.
 func (s *Store) RecordLinkCheck(ctx context.Context, id string, closed bool, reason, employerURL string) error {
-	_, err := s.DB.Exec(ctx, `UPDATE jobs SET last_checked_at=now(),
+	_, err := s.DB.Exec(ctx, `UPDATE jobs SET last_checked_at=now(), verified_at=now(), check_problem='',
 		closed_at=CASE WHEN $2 THEN COALESCE(closed_at,now()) ELSE closed_at END,
 		closed_reason=CASE WHEN $2 AND closed_at IS NULL THEN $3 ELSE closed_reason END,
 		employer_url=CASE WHEN $4<>'' THEN $4 ELSE employer_url END WHERE id=$1`, id, closed, reason, employerURL)
 	return err
 }
 
+// LinkAnswer is what a check of a posting's links found. Problem says why there
+// was no answer, and is empty when there was one.
+type LinkAnswer struct {
+	Closed          bool
+	Reason, Problem string
+}
+
 // RecordLinkResult is RecordLinkCheck for the links that were checked. It
-// reports false, and stores nothing, when a repost replaced them meanwhile.
+// reports false, and stores nothing, when a repost replaced them or another
+// check found the employer's page meanwhile: what the aggregator alone says
+// does not count against that page. It does so too when the posting closed
+// before this check found that page, which then did not close it.
 // askAgain, if any, is when the aggregator that named no employer page may be
 // asked again.
-func (s *Store) RecordLinkResult(ctx context.Context, link LinkToCheck, closed bool, reason, employerURL string, askAgain *time.Duration) (bool, error) {
+func (s *Store) RecordLinkResult(ctx context.Context, link LinkToCheck, answer LinkAnswer, employerURL string, askAgain *time.Duration) (bool, error) {
 	var seconds *float64
 	if askAgain != nil {
 		value := askAgain.Seconds()
 		seconds = &value
 	}
-	tag, err := s.DB.Exec(ctx, `UPDATE jobs SET last_checked_at=now(),
+	tag, err := s.DB.Exec(ctx, `UPDATE jobs SET last_checked_at=now(), check_problem=$7,
+		verified_at=CASE WHEN $7='' THEN now() ELSE verified_at END,
 		closed_at=CASE WHEN $2 THEN COALESCE(closed_at,now()) ELSE closed_at END,
 		closed_reason=CASE WHEN $2 AND closed_at IS NULL THEN $3 ELSE closed_reason END,
 		employer_url=CASE WHEN $4<>'' THEN $4 ELSE employer_url END,
 		employer_lookup_after=COALESCE(now()+make_interval(secs => $6::float8),employer_lookup_after)
-		WHERE id=$1 AND apply_url=$5`, link.ID, closed, reason, employerURL, link.ApplyURL, seconds)
+		WHERE id=$1 AND apply_url=$5 AND employer_url=$8 AND (closed_at IS NULL OR $4='')`,
+		link.ID, answer.Closed, answer.Reason, employerURL, link.ApplyURL, seconds, answer.Problem, link.EmployerURL)
 	return tag.RowsAffected() > 0, err
 }
 
@@ -908,8 +986,8 @@ const appliedHereColumn = `EXISTS(SELECT 1 FROM application_history_recorded r W
 const appliedCondition = `(` + appliedHereColumn + ` OR EXISTS(SELECT 1 FROM jsonb_array_elements(coalesce(m.application_history->'entries','[]'::jsonb)) e WHERE e->>'in_window'='true'))`
 
 const (
-	jobMatchColumns        = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn
-	jobMatchSummaryColumns = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,'',j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn
+	jobMatchColumns        = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn + `,j.last_checked_at,j.verified_at,j.check_problem,` + closedByListingSQL + ``
+	jobMatchSummaryColumns = `j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,'',j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,` + appliedHereColumn + `,j.last_checked_at,j.verified_at,j.check_problem,` + closedByListingSQL + ``
 )
 
 // Jobs returns the user's evaluated jobs that match q, and how many match
@@ -999,7 +1077,7 @@ func jobByRef(ctx context.Context, db extractionDB, u, ref string) (models.JobWi
 }
 
 func (s *Store) Match(ctx context.Context, u, id string) (models.JobWithMatch, error) {
-	row := s.DB.QueryRow(ctx, `SELECT j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,`+appliedHereColumn+` FROM jobs j JOIN effective_job_matches m ON m.job_id=j.id WHERE m.user_id=$1 AND m.id=$2`, u, id)
+	row := s.DB.QueryRow(ctx, `SELECT j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(j.source_id::text,''),j.external_id,j.discovered_at,j.referral_partner,j.referral_disclosure,j.source_name,j.source_provider,m.id,m.rejected,m.score,m.rejection_reasons,m.warnings,m.reasons,m.matched_skills,m.missing_skills,m.red_flags,m.breakdown,j.slug,j.closed_at,j.closed_reason,j.employer_url,m.application_history,`+appliedHereColumn+`,j.last_checked_at,j.verified_at,j.check_problem,`+closedByListingSQL+` FROM jobs j JOIN effective_job_matches m ON m.job_id=j.id WHERE m.user_id=$1 AND m.id=$2`, u, id)
 	return scanJobMatch(row)
 }
 
@@ -1008,7 +1086,7 @@ type scanner interface{ Scan(...any) error }
 func scanJobMatch(row scanner) (models.JobWithMatch, error) {
 	var x models.JobWithMatch
 	var rejection, warnings, reasons, matched, missing, red, breakdown, history []byte
-	err := row.Scan(&x.Job.ID, &x.Job.Title, &x.Job.Company, &x.Job.CompanyNormalized, &x.Job.CompanyDomain, &x.Job.Location, &x.Job.RemoteType, &x.Job.SalaryMin, &x.Job.SalaryMax, &x.Job.Currency, &x.Job.EmploymentType, &x.Job.Industry, &x.Job.Description, &x.Job.ApplyURL, &x.Job.PostedAt, &x.Job.CreatedAt, &x.Job.SourceID, &x.Job.ExternalID, &x.Job.DiscoveredAt, &x.Job.ReferralPartner, &x.Job.ReferralDisclosure, &x.Job.SourceName, &x.Job.SourceProvider, &x.MatchID, &x.Match.Rejected, &x.Match.Score, &rejection, &warnings, &reasons, &matched, &missing, &red, &breakdown, &x.Job.Slug, &x.Job.ClosedAt, &x.Job.ClosedReason, &x.Job.EmployerURL, &history, &x.Job.AppliedHere)
+	err := row.Scan(&x.Job.ID, &x.Job.Title, &x.Job.Company, &x.Job.CompanyNormalized, &x.Job.CompanyDomain, &x.Job.Location, &x.Job.RemoteType, &x.Job.SalaryMin, &x.Job.SalaryMax, &x.Job.Currency, &x.Job.EmploymentType, &x.Job.Industry, &x.Job.Description, &x.Job.ApplyURL, &x.Job.PostedAt, &x.Job.CreatedAt, &x.Job.SourceID, &x.Job.ExternalID, &x.Job.DiscoveredAt, &x.Job.ReferralPartner, &x.Job.ReferralDisclosure, &x.Job.SourceName, &x.Job.SourceProvider, &x.MatchID, &x.Match.Rejected, &x.Match.Score, &rejection, &warnings, &reasons, &matched, &missing, &red, &breakdown, &x.Job.Slug, &x.Job.ClosedAt, &x.Job.ClosedReason, &x.Job.EmployerURL, &history, &x.Job.AppliedHere, &x.Job.LastCheckedAt, &x.Job.VerifiedAt, &x.Job.CheckProblem, &x.Job.ClosedByListing)
 	if err != nil {
 		return x, err
 	}
@@ -1045,7 +1123,7 @@ func scanJobMatch(row scanner) (models.JobWithMatch, error) {
 }
 
 func (s *Store) Applications(ctx context.Context, u string) ([]models.Application, error) {
-	rows, err := s.DB.Query(ctx, `SELECT a.id,a.job_id,a.status,a.notes,a.created_at,a.updated_at,j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(m.rejected,false),j.employer_url,j.closed_at,j.closed_reason,m.application_history,j.source_name FROM applications a JOIN jobs j ON j.id=a.job_id LEFT JOIN effective_job_matches m ON m.job_id=a.job_id AND m.user_id=a.user_id WHERE a.user_id=$1 ORDER BY a.updated_at DESC`, u)
+	rows, err := s.DB.Query(ctx, `SELECT a.id,a.job_id,a.status,a.notes,a.created_at,a.updated_at,j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(m.rejected,false),j.employer_url,j.closed_at,j.closed_reason,m.application_history,j.source_name,j.last_checked_at,j.verified_at,j.check_problem,`+closedByListingSQL+` FROM applications a JOIN jobs j ON j.id=a.job_id LEFT JOIN effective_job_matches m ON m.job_id=a.job_id AND m.user_id=a.user_id WHERE a.user_id=$1 ORDER BY a.updated_at DESC`, u)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,14 +1139,14 @@ func (s *Store) Applications(ctx context.Context, u string) ([]models.Applicatio
 	return out, rows.Err()
 }
 func (s *Store) Application(ctx context.Context, u, id string) (models.Application, error) {
-	return scanApplication(s.DB.QueryRow(ctx, `SELECT a.id,a.job_id,a.status,a.notes,a.created_at,a.updated_at,j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(m.rejected,false),j.employer_url,j.closed_at,j.closed_reason,m.application_history,j.source_name FROM applications a JOIN jobs j ON j.id=a.job_id LEFT JOIN effective_job_matches m ON m.job_id=a.job_id AND m.user_id=a.user_id WHERE a.user_id=$1 AND a.id=$2`, u, id))
+	return scanApplication(s.DB.QueryRow(ctx, `SELECT a.id,a.job_id,a.status,a.notes,a.created_at,a.updated_at,j.id,j.title,j.company,j.company_normalized,j.company_domain,j.location,j.remote_type,j.salary_min,j.salary_max,j.currency,j.employment_type,j.industry,j.description,j.apply_url,j.posted_at,j.created_at,COALESCE(m.rejected,false),j.employer_url,j.closed_at,j.closed_reason,m.application_history,j.source_name,j.last_checked_at,j.verified_at,j.check_problem,`+closedByListingSQL+` FROM applications a JOIN jobs j ON j.id=a.job_id LEFT JOIN effective_job_matches m ON m.job_id=a.job_id AND m.user_id=a.user_id WHERE a.user_id=$1 AND a.id=$2`, u, id))
 }
 func scanApplication(row scanner) (models.Application, error) {
 	var a models.Application
 	var j models.Job
 	var rejected bool
 	var history []byte
-	err := row.Scan(&a.ID, &a.JobID, &a.Status, &a.Notes, &a.CreatedAt, &a.UpdatedAt, &j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &rejected, &j.EmployerURL, &j.ClosedAt, &j.ClosedReason, &history, &j.SourceName)
+	err := row.Scan(&a.ID, &a.JobID, &a.Status, &a.Notes, &a.CreatedAt, &a.UpdatedAt, &j.ID, &j.Title, &j.Company, &j.CompanyNormalized, &j.CompanyDomain, &j.Location, &j.RemoteType, &j.SalaryMin, &j.SalaryMax, &j.Currency, &j.EmploymentType, &j.Industry, &j.Description, &j.ApplyURL, &j.PostedAt, &j.CreatedAt, &rejected, &j.EmployerURL, &j.ClosedAt, &j.ClosedReason, &history, &j.SourceName, &j.LastCheckedAt, &j.VerifiedAt, &j.CheckProblem, &j.ClosedByListing)
 	if err != nil {
 		return a, err
 	}

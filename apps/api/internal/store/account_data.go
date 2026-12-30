@@ -87,6 +87,8 @@ var accountSections = []AccountSection{
 		table: "filter_presets", where: ownRows},
 	{Key: "pasted_jobs", Description: "The jobs you pasted in, and any taken over from a deleted account that pasted the same posting first. Accounts that paste the same posting share one, with the text and link of the first.",
 		table: "jobs", where: ownRows + ` AND t.discovered_at IS NULL`, leftOut: []string{"fingerprint", "partner_apply_url"}, extra: ownJobLinks},
+	{Key: "pasted_job_closures", Description: "When the postings you pasted in closed, why, and when one opened again.",
+		table: "job_closures", where: `t.job_id IN (SELECT id FROM jobs WHERE user_id=$1 AND discovered_at IS NULL)`},
 	{Key: "job_matches", Description: "How each job fits you: score, reasons, warnings, and matched and missing skills.",
 		table: "job_matches", where: ownRows, extra: jobOfRow},
 	{Key: "job_reports", Description: "The jobs you reported as no longer open.",

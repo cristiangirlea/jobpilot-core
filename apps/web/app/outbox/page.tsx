@@ -5,6 +5,7 @@ import {useEffect,useState} from "react";
 import {api,token} from "@/lib/api";
 import {backupDraftLabel,CVDocument,HistoryCV,OutboxCorrection,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
+import {AvailabilityNote} from "@/components/Availability";
 import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {OutboxCorrections} from "@/components/OutboxCorrections";
@@ -189,6 +190,7 @@ export default function OutboxPage(){
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold">{item.job?.title||"Job"}</p>
                     <p className="muted truncate text-xs">{item.job?.company}</p>
+                    <AvailabilityNote job={item.job}/>
                   </div>
                   <span className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${statusTone[item.status]||"bg-black/5"}`}>
                     {item.status.replace("_"," ").toUpperCase()}</span>
