@@ -395,7 +395,7 @@ func (s *Server) listOutbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getOutboxEntry(w http.ResponseWriter, r *http.Request) {
-	x, e := s.Store.OutboxEntry(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
+	x, e := s.Store.ReviewOutboxEntry(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
 	respond(w, x, e)
 }
 

@@ -105,6 +105,20 @@ func TestAnswerScopeRoutesAgainstPostgres(t *testing.T) {
 	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"scope":"job","job_id":"`+bobsJob.ID+`"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("Ana must not move an answer to Bob's job, got %d %s", w.Code, w.Body.String())
 	}
+	read, err := json.Marshal(global.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, edited := call("PATCH", "/api/answers/"+global.ID, ana, `{"answer":"Another person","approved":false,"updated_at":`+string(read)+`}`)
+	if w.Code != http.StatusOK || edited.Answer != "Another person" {
+		t.Fatalf("a change to the answer as it was read, got %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"approved":true,"updated_at":`+string(read)+`}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "changed since you read it") {
+		t.Fatalf("approving wording that was replaced since is a 409, got %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"approved":true,"outbox":{"id":"`+anasJob.ID+`","version":1,"field":"why"}}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"`+OutboxChangedCode+`"`) {
+		t.Fatalf("approving a draft for an application that does not carry it is a 409 with a code, got %d %s", w.Code, w.Body.String())
+	}
 	if w, _ = call("PATCH", "/api/answers/"+global.ID, ana, `{"scope":"job"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("narrowing an answer with no job to one job is a 400, got %d %s", w.Code, w.Body.String())
 	}

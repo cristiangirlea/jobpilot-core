@@ -2,7 +2,7 @@
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {ErrorMessage} from "@/components/UI";
-import {api} from "@/lib/api";
+import {api,apiAs} from "@/lib/api";
 import type {Timeline as Events,TimelineEvent} from "@/lib/types";
 
 const actors={"":"",user:"You",agent:"An assistant",sender:"JobPilot's sender",jobpilot:"JobPilot",external:"Imported"};
@@ -23,19 +23,42 @@ function Event({event}:{event:TimelineEvent}){
   </li>;
 }
 
+// What was read, and of which application, or application and session.
+type Shown={id:string;events?:Events;error?:string};
+const address=(applicationId:string)=>`/applications/${applicationId}/timeline?limit=50`;
+// follow shows an answer when it comes, until the page moves on.
+function follow(asked:Promise<Events>,id:string,show:(shown:Shown)=>void){
+  let live=true;
+  asked.then(events=>{
+    if(!Array.isArray(events?.events)||!events.events.every(x=>x&&typeof x.summary==="string"))throw new Error("The timeline could not be read.");
+    if(live)show({id,events});
+  })
+    .catch(e=>{if(live)show({id,error:(e as Error).message})});
+  return()=>{live=false};
+}
+
+type Of={applicationId:string;version:string};
+
 // What happened to an application, read again when the version of it that is shown changes.
-export function Timeline({applicationId,version}:{applicationId:string;version:string}){
-  const [shown,setShown]=useState<{id:string;events?:Events;error?:string}>({id:""});
-  useEffect(()=>{
-    let live=true;
-    api<Events>(`/applications/${applicationId}/timeline?limit=50`).then(events=>{
-      if(!Array.isArray(events?.events)||!events.events.every(x=>x&&typeof x.summary==="string"))throw new Error("The timeline could not be read.");
-      if(live)setShown({id:applicationId,events});
-    })
-      .catch(e=>{if(live)setShown({id:applicationId,error:(e as Error).message})});
-    return()=>{live=false};
-  },[applicationId,version]);
-  const {events,error}=shown.id===applicationId?shown:{events:undefined,error:undefined};
+// A page that keeps the session it was opened with names it, and gets nothing of another one.
+export function Timeline({session,...of}:Of&{session?:string|null}){
+  return session===undefined?<OwnTimeline {...of}/>:<SessionTimeline {...of} session={session}/>;
+}
+
+function OwnTimeline({applicationId,version}:Of){
+  const [shown,setShown]=useState<Shown>({id:""});
+  useEffect(()=>follow(api<Events>(address(applicationId)),applicationId,setShown),[applicationId,version]);
+  return <Shown of={applicationId} shown={shown}/>;
+}
+
+function SessionTimeline({applicationId,version,session}:Of&{session:string|null}){
+  const [shown,setShown]=useState<Shown>({id:""}),id=JSON.stringify([applicationId,session]);
+  useEffect(()=>follow(apiAs<Events>(session,address(applicationId)),id,setShown),[applicationId,version,session,id]);
+  return <Shown of={id} shown={shown}/>;
+}
+
+function Shown({of,shown}:{of:string;shown:Shown}){
+  const {events,error}=shown.id===of?shown:{events:undefined,error:undefined};
   const undated=events?.events.filter(x=>!x.occurred_at)??[],dated=events?.events.filter(x=>x.occurred_at)??[];
   return <section className="mb-5 space-y-3 rounded-xl border border-black/10 p-4" aria-label="Timeline">
     <h2 className="font-semibold">Timeline</h2>

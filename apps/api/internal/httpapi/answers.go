@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/answers"
@@ -70,8 +71,10 @@ func answerProblem(w http.ResponseWriter, v any, err error, created bool) {
 	switch {
 	case errors.Is(err, store.ErrAnswerScopeNeedsJob):
 		problem(w, 400, err.Error())
-	case errors.Is(err, store.ErrAnswerScopeTaken):
+	case errors.Is(err, store.ErrAnswerScopeTaken), errors.Is(err, store.ErrAnswerChanged):
 		problem(w, 409, err.Error())
+	case errors.Is(err, store.ErrDraftMoved):
+		write(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": OutboxChangedCode})
 	case created:
 		respondCreated(w, v, err)
 	default:
@@ -130,6 +133,10 @@ type answerPatch struct {
 	Approved *bool  `json:"approved"`
 	Scope    string `json:"scope"`
 	JobID    string `json:"job_id"`
+	// UpdatedAt is the updated_at of the answer the user read; another one is refused.
+	UpdatedAt *time.Time `json:"updated_at"`
+	// Outbox is the prepared application a draft is approved from, as the user read it.
+	Outbox *store.CarriedIn `json:"outbox"`
 }
 
 // updateAnswer is the review action: edit the wording, approve it, choose
@@ -152,7 +159,7 @@ func (s *Server) updateAnswer(w http.ResponseWriter, r *http.Request) {
 	if body.Approved != nil {
 		approved = *body.Approved
 	}
-	x, e := s.Store.UpdateAnswer(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), strings.TrimSpace(body.Answer), approved, scope, jobID)
+	x, e := s.Store.UpdateAnswerAsRead(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), strings.TrimSpace(body.Answer), approved, scope, jobID, body.UpdatedAt, body.Outbox)
 	answerProblem(w, x, e, false)
 }
 
