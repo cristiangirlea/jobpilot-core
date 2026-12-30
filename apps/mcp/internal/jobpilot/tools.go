@@ -80,6 +80,11 @@ type applicationInput struct {
 	ApplicationID string `json:"application_id" jsonschema:"Application ID as returned by list_applications or create_application"`
 }
 
+type readApplicationInput struct {
+	ApplicationID string `json:"application_id" jsonschema:"Application ID"`
+	Timeline      int    `json:"timeline,omitempty" jsonschema:"Newest events to return, 1-200; default 20"`
+}
+
 type updateStatusInput struct {
 	ApplicationID string  `json:"application_id" jsonschema:"Application ID as returned by list_applications or create_application"`
 	Status        string  `json:"status" jsonschema:"New status: draft, ready, applied, interview, rejected, offer, or withdrawn. Use applied only after the user confirms they submitted"`
@@ -280,11 +285,17 @@ func NewServer(c *Client, version string, logger *slog.Logger) *mcp.Server {
 	addTool(s, &mcp.Tool{
 		Name:        "get_application",
 		Title:       "Get application and documents",
-		Description: "Return one application with its generated documents (recruiter message, cover letter, candidate summary, screening answers) and whether the job has since been blocked.",
+		Description: "Return one application with its generated documents (recruiter message, cover letter, candidate summary, screening answers), whether the job is blocked now, and its timeline. occurred_at is empty when unknown; an unconfirmed event may have reached the employer.",
 		Annotations: readOnly(),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in applicationInput) (*mcp.CallToolResult, ApplicationView, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in readApplicationInput) (*mcp.CallToolResult, ApplicationView, error) {
 		if strings.TrimSpace(in.ApplicationID) == "" {
 			return nil, ApplicationView{}, errors.New("application_id is required")
+		}
+		if in.Timeline == 0 {
+			in.Timeline = 20
+		}
+		if in.Timeline < 1 || in.Timeline > 200 {
+			return nil, ApplicationView{}, errors.New("timeline must be 1 to 200")
 		}
 		d, err := c.Application(ctx, in.ApplicationID)
 		if err != nil {
@@ -294,6 +305,9 @@ func NewServer(c *Client, version string, logger *slog.Logger) *mcp.Server {
 		view := ApplicationView{Application: summarizeApplication(d.Application), Documents: d.Documents, Blocked: d.Blocked, BlockReasons: nonNil(d.BlockReasons)}
 		if view.Blocked && view.Application.Job != nil {
 			view.Application.Job.ApplyURL = ""
+		}
+		if view.Timeline, err = c.Timeline(ctx, in.ApplicationID, in.Timeline); err != nil {
+			return nil, ApplicationView{}, toolError(err)
 		}
 		return nil, view, nil
 	})

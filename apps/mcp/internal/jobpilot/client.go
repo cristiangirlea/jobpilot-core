@@ -463,6 +463,27 @@ func (c *Client) Application(ctx context.Context, id string) (ApplicationDetail,
 	return out, c.get(ctx, "/api/applications/"+url.PathEscape(id), &out)
 }
 
+// Timeline reads the newest limit events of an application, or nil from an
+// API that has no timeline yet.
+func (c *Client) Timeline(ctx context.Context, id string, limit int) (*Timeline, error) {
+	var out struct {
+		Events []TimelineEvent `json:"events"`
+		Total  int             `json:"total"`
+	}
+	err := c.get(ctx, "/api/applications/"+url.PathEscape(id)+"/timeline?limit="+strconv.Itoa(limit), &out)
+	var refused *APIError
+	if errors.As(err, &refused) && refused.NoRoute {
+		return nil, nil
+	}
+	if err == nil && out.Events == nil {
+		err = errors.New("the API's answer holds no timeline")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Timeline{Events: out.Events, Total: out.Total}, nil
+}
+
 func (c *Client) CreateApplication(ctx context.Context, jobID string) (Application, error) {
 	var out Application
 	return out, c.do(ctx, http.MethodPost, "/api/applications", map[string]string{"job_id": jobID}, &out, c.timeout)

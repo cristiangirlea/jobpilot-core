@@ -349,11 +349,15 @@ func holdBackCorrected(ctx context.Context, tx pgx.Tx, u string, facts []string)
 			names[i] = strings.ReplaceAll(field, "_", " ")
 		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE application_outbox SET
+	_, err := tx.Exec(ctx, `WITH held AS (UPDATE application_outbox SET
 			blockers=array_append(array_remove(blockers,$2),$2),
 			notices=array_append(array_remove(notices,$3),$3) || CASE WHEN approved_at IS NOT NULL THEN ARRAY[$4::text] ELSE '{}' END,
 			status='needs_review', approved_at=NULL, updated_at=now()
-		WHERE user_id=$1 AND (status IN ('needs_review','ready') OR `+approvalStands+`)`,
+		WHERE user_id=$1 AND (status IN ('needs_review','ready') OR `+approvalStands+`)
+			RETURNING user_id, application_id)
+		INSERT INTO application_events(user_id,application_id,event_type,metadata,created_at)
+		SELECT user_id, application_id, '`+eventCorrected+`', jsonb_build_object('actor','jobpilot','reason',$3::text), clock_timestamp()
+		FROM held WHERE application_id IS NOT NULL`,
 		u, FactsBlocker, "Corrected in your profile since: "+strings.Join(names, ", ")+".", factsWithdrawnNotice)
 	return err
 }

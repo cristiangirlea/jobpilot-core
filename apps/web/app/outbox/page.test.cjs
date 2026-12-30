@@ -235,3 +235,13 @@ test("each selection of a multi-select answer is shown on its own",()=>{
   const text={...shown,answers:[answer]};
   assert.ok(page({0:[text],1:text},()=>({status:200,body:[]})).shows(answer.answer));
 });
+
+test("applying by hand shows on the timeline at once",async()=>{
+  const failed={...shown,status:"failed",application_id:"app-1"};
+  const p=page({0:[failed],1:failed},()=>({status:200,body:{id:"app-1",status:"applied"}}));
+  const version=()=>p.find(n=>n.type==="Timeline").props.version;
+  const before=version();
+  await p.click("I applied");
+  assert.equal(p.values[3],"Recorded as applied.");
+  assert.notEqual(version(),before);
+});

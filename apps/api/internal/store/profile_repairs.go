@@ -485,6 +485,11 @@ func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expect
 	if e != nil {
 		return r, e
 	}
+	// Before what the decision changes, so that it comes first on a timeline.
+	var decidedAt time.Time
+	if e = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&decidedAt); e != nil {
+		return r, e
+	}
 	if decision == "reject" {
 		if r.Status != "pending" || expected != r.BeforeFingerprint {
 			return r, ErrRepairConflict
@@ -554,7 +559,9 @@ func (s *Store) DecideProfileRepair(ctx context.Context, u, id, decision, expect
 	if e != nil {
 		return r, e
 	}
-	_, e = tx.Exec(ctx, `UPDATE profile_repairs SET status=$3,proposal=$4 WHERE user_id=$1 AND id=$2`, u, id, r.Status, raw)
+	_, e = tx.Exec(ctx, `UPDATE profile_repairs SET status=$3, proposal=$4,
+			applied_at=CASE WHEN $3='applied' THEN $5 ELSE applied_at END,
+			closed_at=CASE WHEN $3='applied' THEN closed_at ELSE $5 END WHERE user_id=$1 AND id=$2`, u, id, r.Status, raw, decidedAt)
 	if e != nil {
 		return r, e
 	}

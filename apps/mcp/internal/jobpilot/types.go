@@ -284,6 +284,32 @@ type ApplicationView struct {
 	Documents    Documents          `json:"documents"`
 	Blocked      bool               `json:"blocked"`
 	BlockReasons []string           `json:"block_reasons"`
+	// Timeline is absent when the API is too old to have one.
+	*Timeline
+}
+
+// Timeline is the wire shape of GET /api/applications/{id}/timeline.
+type Timeline struct {
+	Events []TimelineEvent `json:"timeline"`
+	Total  int             `json:"timeline_total"`
+}
+
+type TimelineCV struct {
+	DocumentID  string `json:"document_id"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type TimelineEvent struct {
+	ID           string      `json:"id"`
+	Kind         string      `json:"kind"`
+	OccurredAt   string      `json:"occurred_at"`
+	RecordedAt   string      `json:"recorded_at"`
+	Actor        string      `json:"actor"`
+	Certainty    string      `json:"certainty"`
+	Summary      string      `json:"summary"`
+	Detail       string      `json:"detail,omitempty"`
+	CV           *TimelineCV `json:"cv,omitempty"`
+	EvidenceKind string      `json:"evidence_kind,omitempty"`
 }
 
 // Dashboard is the wire shape of GET /api/dashboard.

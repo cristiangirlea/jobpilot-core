@@ -298,6 +298,13 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 	if err != nil {
 		return models.OutboxEntry{}, err
 	}
+	cv, err := carriedFile(ctx, tx, userID, saved.CVDocumentID)
+	if err != nil {
+		return models.OutboxEntry{}, err
+	}
+	if err := recordEvent(ctx, tx, userID, saved.ApplicationID, eventPrepared, eventData{Actor: actorOf(ctx), CV: cv}); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return models.OutboxEntry{}, err
 	}
@@ -464,6 +471,9 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, versi
 		SET status='approved', approved_at=now(), updated_at=now()
 		WHERE user_id=$1 AND id=$2 RETURNING `+outboxColumns, userID, id))
 	if err != nil {
+		return models.OutboxEntry{}, err
+	}
+	if err := recordEvent(ctx, tx, userID, approved.ApplicationID, eventApproved, eventData{Actor: "user"}); err != nil {
 		return models.OutboxEntry{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -890,7 +900,7 @@ func (s *Store) reviewAnswerApproval(ctx context.Context, userID, id, answerID s
 // caller holds the entry's row.
 func returnToReview(ctx context.Context, tx pgx.Tx, userID, id, notice string) error {
 	_, err := tx.Exec(ctx, `UPDATE application_outbox SET status='needs_review', approved_at=NULL,
-			notices=CASE WHEN $3=ANY(notices) THEN notices ELSE array_append(notices,$3) END, updated_at=now()
+			notices=array_append(array_remove(notices,$3),$3), updated_at=now()
 		WHERE user_id=$1 AND id=$2`, userID, id, notice)
 	return err
 }
@@ -898,24 +908,32 @@ func returnToReview(ctx context.Context, tx pgx.Tx, userID, id, notice string) e
 // CancelOutboxEntry drops an entry from the queue. A sent one is history and
 // stays as it is, and one being sent can no longer be stopped.
 func (s *Store) CancelOutboxEntry(ctx context.Context, userID, id string) (models.OutboxEntry, error) {
-	current, err := s.OutboxEntry(ctx, userID, id)
+	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return models.OutboxEntry{}, err
 	}
-	if current.Status == models.OutboxSent {
-		return models.OutboxEntry{}, OutboxRefusal("This application has already been sent.")
-	}
-	if current.Status == models.OutboxSending {
-		return models.OutboxEntry{}, sendingRefusal
-	}
-	cancelled, err := scanOutbox(s.DB.QueryRow(ctx, `UPDATE application_outbox
-		SET status='cancelled', updated_at=now()
-		WHERE user_id=$1 AND id=$2 AND status NOT IN ('sent','sending') RETURNING `+outboxColumns, userID, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		// Taken for sending between the read and the update.
-		return models.OutboxEntry{}, sendingRefusal
-	}
+	defer tx.Rollback(ctx)
+	cancelled, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id))
 	if err != nil {
+		return models.OutboxEntry{}, err
+	}
+	switch cancelled.Status {
+	case models.OutboxSent:
+		return models.OutboxEntry{}, OutboxRefusal("This application has already been sent.")
+	case models.OutboxSending:
+		return models.OutboxEntry{}, sendingRefusal
+	case models.OutboxCancelled:
+		// Asked again: it happened once, when it did.
+	default:
+		if cancelled, err = scanOutbox(tx.QueryRow(ctx, `UPDATE application_outbox
+			SET status='cancelled', updated_at=now() WHERE user_id=$1 AND id=$2 RETURNING `+outboxColumns, userID, id)); err != nil {
+			return models.OutboxEntry{}, err
+		}
+		if err := recordEvent(ctx, tx, userID, cancelled.ApplicationID, eventCancelled, eventData{Actor: actorOf(ctx)}); err != nil {
+			return models.OutboxEntry{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return models.OutboxEntry{}, err
 	}
 	return s.withJob(ctx, userID, cancelled), nil

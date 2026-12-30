@@ -8,6 +8,7 @@ import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {Shell} from "@/components/Shell";
+import {Timeline} from "@/components/Timeline";
 import {useMe} from "@/components/useMe";
 import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
@@ -41,6 +42,8 @@ export default function OutboxPage(){
   const [session]=useState(()=>token());
   // The application the notice calls approved, if it does.
   const [about,setAbout]=useState("");
+  // Raised when the user records something about the application itself, which its timeline then shows.
+  const [recorded,setRecorded]=useState(0);
   const say=(text:string,id="")=>{setNotice(text);setAbout(id)};
 
   // null when the list could not be read.
@@ -131,7 +134,7 @@ export default function OutboxPage(){
     setBusy(true);setError("");setNotice("");
     try{
       await api(`/applications/${entry.application_id}`,{method:"PATCH",body:JSON.stringify({status:"applied"})});
-      say("Recorded as applied.");
+      setRecorded(n=>n+1);say("Recorded as applied.");
     }catch(e){setError((e as Error).message)}finally{setBusy(false)}
   };
 
@@ -171,13 +174,13 @@ export default function OutboxPage(){
                   {item.blockers.length>0&&` · ${item.blockers.length} to fix`}</p>
               </button>)}
           </div>
-          {open&&<Detail entry={open} busy={busy} sending={!!sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
+          {open&&<Detail entry={open} busy={busy} recorded={recorded} sending={!!sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
         </div>
       </>}
   </Shell>;
 }
 
-function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{entry:OutboxEntry;busy:boolean;sending:boolean;
+function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onApplied}:{entry:OutboxEntry;busy:boolean;recorded:number;sending:boolean;
   onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string,earlier?:string)=>void;onApplied:(entry:OutboxEntry)=>void}){
   const blocked=entry.blockers.length>0;
   // Sent, cancelled and in-flight entries take no action; a failed one is
@@ -235,6 +238,8 @@ function Detail({entry,busy,sending,onAct,onApproveCV,onChooseCV,onApplied}:{ent
         {entry.application_id&&<button className="btn-secondary !py-2" disabled={busy} onClick={()=>onApplied(entry)}>I applied</button>}
       </div>
     </div>}
+
+    {entry.application_id&&<Timeline applicationId={entry.application_id} version={`${entry.version} ${entry.status} ${recorded}`}/>}
 
     <CVCard key={entry.id} entry={entry} busy={busy} done={done} onApprove={onApproveCV} onChoose={onChooseCV}/>
 

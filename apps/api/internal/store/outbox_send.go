@@ -38,6 +38,9 @@ type OutboxClaim struct {
 	Refused string
 	// CV is the file about to be posted, for the record; nil without one.
 	CV *models.SentCV
+	// NotReceived is set for a failed send the employer's form is known not to
+	// have taken.
+	NotReceived bool
 }
 
 // ClaimOutboxEntry takes the oldest entry approved at least delay ago and
@@ -135,6 +138,11 @@ func (s *Store) claimOutboxEntry(ctx context.Context, delay time.Duration, verif
 	if err != nil {
 		return OutboxClaim{}, false, "", err
 	}
+	if refusal != "" {
+		if err := recordEvent(ctx, tx, claim.UserID, claim.Entry.ApplicationID, eventNotSent, eventData{Actor: "sender", Reason: refusalReason(message), Arrived: "no"}); err != nil {
+			return OutboxClaim{}, false, "", err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return OutboxClaim{}, false, "", err
 	}
@@ -191,8 +199,9 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 	}
 	// Empty when the form took no CV, which is not the same as not recorded.
 	record := models.SentCV{}
+	var sentFile *models.TimelineCV
 	if claim.CV != nil {
-		record = *claim.CV
+		record, sentFile = *claim.CV, &models.TimelineCV{DocumentID: claim.CV.DocumentID, Fingerprint: claim.CV.Fingerprint}
 	}
 	sentCV, err := json.Marshal(record)
 	if err != nil {
@@ -200,6 +209,9 @@ func (s *Store) RecordSubmitAttempt(ctx context.Context, claim OutboxClaim, cvUp
 	}
 	if _, err := tx.Exec(ctx, `UPDATE application_outbox SET submit_attempted_at=now(), sent_cv_updated_at=$3, sent_cv=$4, updated_at=now()
 		WHERE user_id=$1 AND id=$2`, claim.UserID, entry.ID, cvUpdatedAt, sentCV); err != nil {
+		return err
+	}
+	if err := recordEvent(ctx, tx, claim.UserID, entry.ApplicationID, eventSendAttempt, eventData{Actor: "sender", CV: sentFile}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -221,15 +233,31 @@ func (s *Store) FinishOutboxSend(ctx context.Context, claim OutboxClaim, sent bo
 		status, reason = models.OutboxSent, ""
 	}
 	var application *string
+	var posted bool
 	err = tx.QueryRow(ctx, `UPDATE application_outbox SET status=$3, error=$4,
 			sent_at=CASE WHEN $3='sent' THEN now() ELSE sent_at END, updated_at=now()
-		WHERE user_id=$1 AND id=$2 AND status='sending' AND approved_at=$5 RETURNING application_id`,
-		userID, id, status, reason, claim.Entry.ApprovedAt).Scan(&application)
+		WHERE user_id=$1 AND id=$2 AND status='sending' AND approved_at=$5 RETURNING application_id, submit_attempted_at IS NOT NULL`,
+		userID, id, status, reason, claim.Entry.ApprovedAt).Scan(&application, &posted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSendStopped
 	}
 	if err != nil {
 		return err
+	}
+	if application != nil {
+		kind, data := eventNotSent, eventData{Actor: "sender", Reason: sendReason(reason), Arrived: "no"}
+		if posted {
+			data.Arrived = "unknown"
+			if claim.NotReceived {
+				data.Arrived = "refused"
+			}
+		}
+		if sent {
+			kind, data = eventSent, eventData{Actor: "sender"}
+		}
+		if err := recordEvent(ctx, tx, userID, *application, kind, data); err != nil {
+			return err
+		}
 	}
 	if sent && application != nil {
 		var previous string
@@ -241,8 +269,8 @@ func (s *Store) FinishOutboxSend(ctx context.Context, claim OutboxClaim, sent bo
 			if _, err = tx.Exec(ctx, `UPDATE applications SET status='applied', updated_at=now() WHERE id=$1 AND user_id=$2`, *application, userID); err != nil {
 				return err
 			}
-			if _, err = tx.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status,metadata)
-				VALUES($1,$2,'status_changed',$3,'applied','{"via":"employer_form"}')`, userID, *application, previous); err != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status,metadata,created_at)
+				VALUES($1,$2,'status_changed',$3,'applied','{"via":"employer_form"}',clock_timestamp())`, userID, *application, previous); err != nil {
 				return err
 			}
 		}
@@ -255,12 +283,16 @@ func (s *Store) FinishOutboxSend(ctx context.Context, claim OutboxClaim, sent bo
 // arrived, and says so. onlyUser limits it to the same users' entries as in
 // ClaimOutboxEntry; the sender passes "".
 func (s *Store) FailStaleSends(ctx context.Context, after time.Duration, onlyUser string) (int64, error) {
-	tag, err := s.DB.Exec(ctx, `UPDATE application_outbox SET status='failed', updated_at=now(),
+	var stopped int64
+	err := s.DB.QueryRow(ctx, `WITH stopped AS (UPDATE application_outbox SET status='failed', updated_at=now(),
 			error=CASE WHEN submit_attempted_at IS NULL THEN $2 ELSE $3 END
-		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1) AND ($4='' OR user_id::text = ANY(string_to_array($4, ',')))`,
-		after.Seconds(), SendInterrupted, SendOutcomeUnknown, onlyUser)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+		WHERE status='sending' AND updated_at < now() - make_interval(secs => $1) AND ($4='' OR user_id::text = ANY(string_to_array($4, ',')))
+		RETURNING user_id, application_id, error, submit_attempted_at),
+		recorded AS (INSERT INTO application_events(user_id,application_id,event_type,metadata,created_at)
+		SELECT user_id, application_id, '`+eventNotSent+`', jsonb_build_object('actor','sender','reason',error,
+			'arrived',CASE WHEN submit_attempted_at IS NULL THEN 'no' ELSE 'unknown' END), clock_timestamp()
+		FROM stopped WHERE application_id IS NOT NULL)
+		SELECT count(*) FROM stopped`,
+		after.Seconds(), SendInterrupted, SendOutcomeUnknown, onlyUser).Scan(&stopped)
+	return stopped, err
 }
