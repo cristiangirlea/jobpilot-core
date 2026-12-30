@@ -573,6 +573,41 @@ func TestGetJobIncludesDescriptionAndBreakdown(t *testing.T) {
 	}
 }
 
+// What the API says of a job's last check reaches the tools' answers, and only
+// for a job the user may see.
+func TestJobsCarryTheirLastCheck(t *testing.T) {
+	const job = `{"id":"j","title":"Engineer","last_checked_at":"2026-12-02T10:00:00Z","verified_at":"2026-11-20T10:00:00Z","check_problem":"the site had an error (500)","closed_by_listing":true,"closed_at":"2026-12-02T10:00:00Z","apply_url":"https://jobs.example.test/1","employer_url":"https://careers.example.test/1"}`
+	cs := connectTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/jobs/j":
+			_, _ = w.Write([]byte(`{"job":` + job + `,"match":{},"earlier_closures":[{"closed_at":"2026-10-01T00:00:00Z","reason":"gone","reopened_at":"2026-10-03T00:00:00Z"}]}`))
+		case "/api/matches":
+			_, _ = w.Write([]byte(`[{"job":` + job + `,"match":{}}]`))
+		default:
+			http.Error(w, `{"error":"Job not found."}`, http.StatusNotFound)
+		}
+	}))
+	for tool, args := range map[string]map[string]any{"get_job": {"job_id": "j"}, "list_jobs": {"include_closed": true}} {
+		res, text := call(t, cs, tool, args)
+		out, err := json.Marshal(res.StructuredContent)
+		if err != nil || res.IsError {
+			t.Fatal(tool, err, text)
+		}
+		parts := []string{`"last_checked_at":"2026-12-02T10:00:00Z"`, `"verified_at":"2026-11-20T10:00:00Z"`, `"check_problem":"the site had an error (500)"`, `"closed_by_listing":true`, `"apply_url":"https://jobs.example.test/1"`, `"employer_url":"https://careers.example.test/1"`}
+		if tool == "get_job" {
+			parts = append(parts, `"reopened_at":"2026-10-03T00:00:00Z"`)
+		}
+		for _, part := range parts {
+			if !strings.Contains(string(out), part) {
+				t.Errorf("%s lacks %s: %s", tool, part, out)
+			}
+		}
+	}
+	if res, text := call(t, cs, "get_job", map[string]any{"job_id": "another-users"}); !res.IsError || strings.Contains(text, "had an error (500)") {
+		t.Errorf("a job the API does not show: %s", text)
+	}
+}
+
 func TestGetJobMarksEmployerTextAsInformation(t *testing.T) {
 	cs, _ := session(t)
 	res, text := call(t, cs, "get_job", map[string]any{"job_id": "job-a"})

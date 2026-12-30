@@ -5,6 +5,7 @@ import {useEffect,useState} from "react";
 import {api,token} from "@/lib/api";
 import {backupDraftLabel,CVDocument,HistoryCV,OutboxCorrection,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
+import {AvailabilityNote} from "@/components/Availability";
 import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
 import {OutboxCorrections} from "@/components/OutboxCorrections";
@@ -189,6 +190,7 @@ export default function OutboxPage(){
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold">{item.job?.title||"Job"}</p>
                     <p className="muted truncate text-xs">{item.job?.company}</p>
+                    <AvailabilityNote job={item.job}/>
                   </div>
                   <span className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-bold ${statusTone[item.status]||"bg-black/5"}`}>
                     {item.status.replace("_"," ").toUpperCase()}</span>
@@ -264,12 +266,12 @@ function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onAppl
     </div>}
 
     {entry.status==="failed"&&<div className="rounded-xl bg-red-50 px-4 py-3">
-      <p className="text-sm font-semibold text-red-900">Back with you: JobPilot has stopped sending this one</p>
-      {entry.error&&<p className="mt-1 text-sm text-red-800">{entry.error}</p>}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <p className="text-sm font-semibold text-red-900">{entry.earlier_application?"Not applying again: nothing is left to do here":"Back with you: JobPilot has stopped sending this one"}</p>
+      {(entry.earlier_application||entry.error)&&<p className="mt-1 text-sm text-red-800">{entry.earlier_application||entry.error}</p>}
+      {!entry.earlier_application&&<div className="mt-3 flex flex-wrap gap-2">
         {form&&<a className="btn-primary !py-2" href={form} target="_blank" rel="noopener noreferrer">Open the employer's form</a>}
         {entry.application_id&&<button className="btn-secondary !py-2" disabled={busy} onClick={()=>onApplied(entry)}>I applied</button>}
-      </div>
+      </div>}
     </div>}
 
     {entry.application_id&&<Timeline applicationId={entry.application_id} version={`${entry.version} ${entry.status} ${recorded}`}/>}

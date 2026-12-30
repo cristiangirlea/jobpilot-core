@@ -136,7 +136,7 @@ func (f *Fetcher) greenhouse(ctx context.Context, identifier, companyName string
 		Jobs []struct {
 			ID       int64  `json:"id"`
 			Title    string `json:"title"`
-			Updated  string `json:"updated_at"`
+			Posted   string `json:"first_published"`
 			URL      string `json:"absolute_url"`
 			Content  string `json:"content"`
 			Location struct {
@@ -156,7 +156,7 @@ func (f *Fetcher) greenhouse(ctx context.Context, identifier, companyName string
 		if len(x.Departments) > 0 {
 			industry = x.Departments[0].Name
 		}
-		out = append(out, models.DiscoveredJob{ExternalID: strconv.FormatInt(x.ID, 10), Input: models.JobInput{Title: x.Title, Company: companyName, Location: x.Location.Name, RemoteType: remoteType(x.Location.Name), Industry: industry, Description: Readable(x.Content), ApplyURL: x.URL, PostedAt: parseTime(x.Updated)}})
+		out = append(out, models.DiscoveredJob{ExternalID: strconv.FormatInt(x.ID, 10), Input: models.JobInput{Title: x.Title, Company: companyName, Location: x.Location.Name, RemoteType: remoteType(x.Location.Name), Industry: industry, Description: Readable(x.Content), ApplyURL: x.URL, PostedAt: parseTime(x.Posted)}})
 	}
 	return out, nil
 }

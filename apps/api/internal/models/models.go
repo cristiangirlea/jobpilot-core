@@ -203,6 +203,15 @@ type Job struct {
 	// ClosedAt is set once the posting is known to be gone; ClosedReason says how.
 	ClosedAt     *time.Time `json:"closed_at,omitempty"`
 	ClosedReason string     `json:"closed_reason,omitempty"`
+	// ClosedByListing is set while only the aggregator that listed the posting
+	// says it is gone, and the employer's page is not known.
+	ClosedByListing bool `json:"closed_by_listing,omitempty"`
+	// LastCheckedAt is the latest attempt to check the posting's link, and
+	// VerifiedAt the last one that got an answer. CheckProblem says why the
+	// latest got none; it says nothing about the posting.
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+	CheckProblem  string     `json:"check_problem,omitempty"`
 	// EmployerURL is the employer's own application page for a posting found
 	// through an aggregator, once the aggregator's redirect has been read.
 	EmployerURL string `json:"employer_url,omitempty"`
@@ -238,6 +247,16 @@ type Evaluation struct {
 	MissingSkills    []string       `json:"missing_skills"`
 	RedFlags         []string       `json:"red_flags"`
 	Breakdown        map[string]int `json:"breakdown"`
+	// PostedAt and TextKey are the job's posting date and the MD5 of the
+	// description this evaluation used.
+	PostedAt *time.Time `json:"-"`
+	TextKey  string     `json:"-"`
+}
+
+type JobClosure struct {
+	ClosedAt   time.Time `json:"closed_at"`
+	Reason     string    `json:"reason"`
+	ReopenedAt time.Time `json:"reopened_at"`
 }
 
 type JobWithMatch struct {
@@ -247,6 +266,15 @@ type JobWithMatch struct {
 	// Reported is set on one job's detail when this user reported the posting
 	// as no longer available.
 	Reported bool `json:"reported,omitempty"`
+	// EarlierClosures, on one job's detail, are the times it had closed and
+	// opened again, the latest first.
+	EarlierClosures []JobClosure `json:"earlier_closures,omitempty"`
+	// EarlierApplication is set on one job's detail when this user must not
+	// apply to it again, and says why.
+	EarlierApplication string `json:"earlier_application,omitempty"`
+	// OtherListings, on one job's detail, are the user's other open jobs that
+	// lead to the same posting.
+	OtherListings []OtherListing `json:"other_listings,omitempty"`
 	// Extraction is set on one job's detail when the score used the model's
 	// reading of the posting; its entries quote the employer's text.
 	Extraction *Extraction `json:"extraction,omitempty"`
@@ -466,6 +494,8 @@ type OutboxEntry struct {
 	Corrections []OutboxCorrection `json:"corrections,omitempty"`
 	// FactsAsOf is Profile.FactsAsOf of the profile an entry being stored was written from.
 	FactsAsOf *time.Time `json:"-"`
+	// Why a failed entry is not to be finished by hand either.
+	EarlierApplication string `json:"earlier_application,omitempty"`
 	// CorrectionsKnown and CorrectionsDropped are, of an entry being stored, the
 	// ids of the accepted corrections it was prepared with and of those it left out.
 	CorrectionsKnown   []string `json:"-"`
@@ -501,6 +531,15 @@ type OutboxCorrection struct {
 	// which DecidedAt is then the time of.
 	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
 	DecidedAt  *time.Time `json:"decided_at,omitempty"`
+}
+
+// OtherListing is another job of the user's for the same posting.
+type OtherListing struct {
+	ID         string `json:"id"`
+	Slug       string `json:"slug,omitempty"`
+	Title      string `json:"title"`
+	Company    string `json:"company"`
+	SourceName string `json:"source_name,omitempty"`
 }
 
 // SentCV is the CV file an application was sent with; its fields are empty when

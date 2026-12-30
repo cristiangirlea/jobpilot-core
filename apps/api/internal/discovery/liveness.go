@@ -1,17 +1,21 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"golang.org/x/net/html"
 	"jobpilot/core/api/internal/ats"
 	"jobpilot/core/api/internal/store"
 )
@@ -57,27 +61,144 @@ func NewLinkChecker(allowPrivate bool) *LinkChecker {
 	}
 }
 
-// Check fetches link and reports whether the posting has closed. Only a
-// definite answer closes a job; an error means "unknown", never "closed".
-func (c *LinkChecker) Check(ctx context.Context, link string) (closed bool, reason string, err error) {
+// Check fetches link and reports whether the posting called title has closed. Only a
+// definite answer closes a job. Without one, problem says why in words for the
+// user, and nothing is known: an error means "unknown", never "closed".
+func (c *LinkChecker) Check(ctx context.Context, link, title string) (closed bool, reason, problem string, err error) {
 	client := *c.client
+	asked := link
 	link, client.CheckRedirect = ats.AskPosting(link)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return false, "", err
+		return false, "", "its link is not a web address", err
 	}
 	req.Header.Set("User-Agent", "JobPilot link check (self-hosted job tracker)")
 	res, err := client.Do(req)
 	if err != nil {
-		return false, "", err
+		return false, "", unreachable(err), err
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	page, readErr := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	closed, reason = closedBy(res.StatusCode, res.Request.URL)
 	if !closed && ats.SentAway(res) {
 		closed, reason = true, ReasonBoard
 	}
-	return closed, reason, nil
+	if !closed {
+		problem = noAnswer(res, asked, title, page)
+		if problem == "" && readErr != nil {
+			problem = unreachable(readErr)
+		}
+	}
+	return closed, reason, problem, nil
+}
+
+// noAnswer is why a response that does not close the posting does not show it
+// either; empty when it does.
+func noAnswer(res *http.Response, asked, job string, page []byte) string {
+	title, text, password := readPage(page)
+	// A page may offer a login beside its posting. One that asks for a password
+	// or a proof of being human without naming the job shows no posting.
+	job = plain(job)
+	named := job != "" && strings.Contains(strings.ToLower(text), strings.ToLower(job))
+	switch code := res.StatusCode; {
+	case code == http.StatusUnauthorized || code < 300 && (signInTitle.MatchString(title) || sentToSignIn(asked, res.Request.URL) || !named && password):
+		return "the site asks to sign in"
+	case code < 300 && (challengeTitle.MatchString(title) || !named && challengeText.MatchString(text)):
+		return "the site refuses automated checks"
+	case code >= 200 && code < 300:
+		return ""
+	case code == http.StatusForbidden || code == 999:
+		return "the site refuses automated checks"
+	case code == http.StatusTooManyRequests:
+		return "the site limits how often it may be asked"
+	case code >= 500:
+		return fmt.Sprintf("the site had an error (%d)", code)
+	default:
+		return fmt.Sprintf("the site gave no clear answer (%d)", code)
+	}
+}
+
+// What pages that stand in for a posting are titled. A posting's own title may
+// hold the same words, so each has to be all there is, or be set off.
+var (
+	signInTitle    = regexp.MustCompile(`(?i)^(please )?(sign[ -]?in|log[ -]?in)( required)?($| to | ?[|:·•–—-] )`)
+	challengeTitle = regexp.MustCompile(`(?i)^(just a moment|attention required|access denied|pardon our interruption|security (check|verification)|(robot|bot|human|captcha) (check|verification)|captcha|are you (a robot|human)|(please )?verify(ing)?( that)? you are( a)? human)[.!? …]*($| ?[|:·•–—-] )`)
+)
+
+var challengeText = regexp.MustCompile(`(?i)(are you|(verify|confirm|prove)( that)? you( are|'re|’re))( a)? (human|(not )?a (ro)?bot)|javascript and cookies to continue|checking your browser|unusual traffic from your`)
+
+func plain(text string) string { return strings.Join(strings.Fields(html.UnescapeString(text)), " ") }
+
+// unshown are the elements whose content is read as text and that a browser
+// running scripts does not show.
+var unshown = []string{"title", "script", "style", "noscript", "iframe", "noembed", "noframes"}
+
+// readPage returns a page's title, the text it shows, and whether it shows a
+// field for a password. It reads tags as a browser does: a script, or another
+// part not shown, that never ends in what was read hides the rest.
+func readPage(page []byte) (title, text string, password bool) {
+	var heading, shown strings.Builder
+	titles, templates, inside := 0, 0, ""
+	for tokens := html.NewTokenizer(bytes.NewReader(page)); ; {
+		switch kind := tokens.Next(); kind {
+		case html.ErrorToken:
+			return plain(heading.String()), plain(shown.String()), password
+		case html.TextToken:
+			switch {
+			case inside == "title" && titles == 1:
+				heading.Write(tokens.Text())
+			case templates == 0 && !slices.Contains(unshown, inside):
+				shown.Write(tokens.Text())
+			}
+		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+			shown.WriteByte(' ')
+			tag := tokens.Token()
+			if kind == html.EndTagToken {
+				inside = ""
+				if tag.Data == "template" && templates > 0 {
+					templates--
+				}
+				continue
+			}
+			inside = tag.Data
+			switch tag.Data {
+			case "title":
+				titles++
+			case "template":
+				templates++
+			case "input":
+				password = password || templates == 0 && slices.ContainsFunc(tag.Attr, func(a html.Attribute) bool {
+					return a.Key == "type" && strings.EqualFold(strings.TrimSpace(a.Val), "password")
+				})
+			}
+		}
+	}
+}
+
+// sentToSignIn tells whether a link ended on a sign-in page it does not name itself.
+func sentToSignIn(asked string, final *url.URL) bool {
+	link, err := url.Parse(strings.TrimSpace(asked))
+	return signIn(final.Path) && (err != nil || link.Path != final.Path)
+}
+
+// signIn tells whether a page is where a site sends visitors to sign in.
+func signIn(path string) bool {
+	for part := range strings.SplitSeq(strings.ToLower(path), "/") {
+		switch strings.TrimSuffix(part, ".html") {
+		case "login", "log-in", "signin", "sign-in", "authwall", "sso":
+			return true
+		}
+	}
+	return false
+}
+
+// unreachable puts a failed request into words. Its error names addresses, so
+// it is not shown as it is.
+func unreachable(err error) string {
+	if network := net.Error(nil); errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() {
+		return "the site did not answer in time"
+	}
+	return "the site could not be reached"
 }
 
 // closedBy reads a final response. 404 and 410 are definite; so is Greenhouse

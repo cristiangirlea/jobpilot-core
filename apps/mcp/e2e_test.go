@@ -412,6 +412,12 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("the AI adapter should be disabled by default: %s", text)
 	}
 
+	if _, text, isErr = call("compose_application", map[string]any{"job_id": accepted.Job.ID}); !isErr || !strings.Contains(text, "already applied to this job") {
+		t.Fatalf("compose_application must be refused for a job already applied to: %s", text)
+	}
+	if _, text, isErr = call("update_application_status", map[string]any{"application_id": appID, "status": "draft"}); isErr {
+		t.Fatalf("back to draft: %s", text)
+	}
 	out, text, isErr = call("compose_application", map[string]any{"job_id": accepted.Job.ID})
 	if isErr {
 		t.Fatalf("compose_application: %s", text)
@@ -499,6 +505,9 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if item := pending("outbox", outboxID); item != nil {
 		t.Fatalf("a cancelled entry must leave the list: %v", item)
+	}
+	if _, text, isErr = call("update_application_status", map[string]any{"application_id": appID, "status": "applied"}); isErr {
+		t.Fatalf("applied again: %s", text)
 	}
 	if out, text, isErr = call("list_pending_decisions", map[string]any{"include_resolved": true}); isErr || !strings.Contains(text, draftID) {
 		t.Fatalf("the resolved answer should stay in the history: %s", text)
@@ -1657,7 +1666,7 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 		if board == "fair-c" {
 			// One opening listed twice: the second is a repost under a new
 			// link two days later, as Arbeitnow reposts.
-			posting := `{"id":%d,"title":"Backend Engineer fair-c","updated_at":%q,"absolute_url":"https://example.test/fair-c/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`
+			posting := `{"id":%d,"title":"Backend Engineer fair-c","first_published":%q,"absolute_url":"https://example.test/fair-c/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`
 			older, newer := time.Now().Add(-48*time.Hour).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
 			_, _ = w.Write([]byte(`{"jobs":[` + fmt.Sprintf(posting, 301, older, 301) + "," + fmt.Sprintf(posting, 302, newer, 302) + `]}`))
 			return
@@ -1668,7 +1677,7 @@ func serveFakeATS(t *testing.T, port string) *fakeATS {
 		}
 		var jobs []string
 		for i := 1; i <= 5; i++ {
-			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"%s %s %d","updated_at":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`,
+			jobs = append(jobs, fmt.Sprintf(`{"id":%d,"title":"%s %s %d","first_published":%q,"absolute_url":"https://example.test/%s/%d","content":"Build services with Go and PostgreSQL.","location":{"name":"Remote, Romania"}}`,
 				first+i, title, board, i, time.Now().UTC().Format(time.RFC3339), board, i))
 		}
 		_, _ = w.Write([]byte(`{"jobs":[` + strings.Join(jobs, ",") + `]}`))

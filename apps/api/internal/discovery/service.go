@@ -78,9 +78,9 @@ func NewService(s *store.Store) *Service {
 	return &Service{Store: s, Fetcher: NewFetcher(), Links: NewLinkChecker(false)}
 }
 
-// deadLinkReasons are the closures a newer repost undoes: the old link went
-// dead, and the repost's link is the one now listed.
-var deadLinkReasons = []string{ReasonGone, ReasonNotFound, ReasonBoard}
+// goneReasons are the closures a repost undoes: the old posting is no longer
+// listed or its link went dead, and the repost is the one now listed.
+var goneReasons = []string{ReasonUnlisted, ReasonGone, ReasonNotFound, ReasonBoard}
 
 // fullBoard lists the providers whose feed is every open job on the board, so
 // a job missing from it has been taken down. Aggregator and search feeds are
@@ -212,6 +212,10 @@ func (s *Service) run(ctx context.Context, userID string) (models.DiscoveryRun, 
 				slog.Info("closed jobs no longer listed", "provider", source.Provider, "board", source.Identifier, "count", closed)
 			}
 		}
+		// Of every posting listed, not only those this run has room for.
+		if err := s.Store.CorrectPostedDates(ctx, source.Provider, jobs); err != nil {
+			return s.finish(ctx, userID, run, err)
+		}
 		// Unlisted jobs are judged against the whole board above; the
 		// source's terms only choose which postings this run takes.
 		fetched[i] = keepWanted(source, jobs)
@@ -241,19 +245,30 @@ func (s *Service) run(ctx context.Context, userID string) (models.DiscoveryRun, 
 		if getErr != nil && !errors.Is(getErr, pgx.ErrNoRows) {
 			return s.finish(ctx, userID, run, getErr)
 		}
+		// A board reposts an opening under a new link, which gives it a new
+		// fingerprint. It is still the stored job, not another one. A known
+		// repost is looked at again once the posting its job leads to is gone.
+		var stored []models.Job
 		if !duplicate {
-			// A board reposts an opening under a new link, which gives it a
-			// new fingerprint. It is still the stored job, not another one.
-			stored, repostErr := s.Store.RepostCandidates(ctx, source.Provider, company.Normalize(candidate.Input.Company))
-			if repostErr != nil {
-				return s.finish(ctx, userID, run, repostErr)
+			if stored, err = s.Store.RepostCandidates(ctx, source.Provider, company.Normalize(candidate.Input.Company)); err != nil {
+				return s.finish(ctx, userID, run, err)
 			}
-			if original, ok := repostOf(candidate.Input, stored); ok {
-				if err = s.Store.AttachRepost(ctx, original.ID, fingerprint, candidate.ExternalID, candidate.Input, deadLinkReasons); err != nil {
-					return s.finish(ctx, userID, run, err)
-				}
-				job, duplicate = original, true
+		} else if job.ClosedAt != nil && job.SourceProvider == source.Provider && job.ExternalID != candidate.ExternalID {
+			stored = []models.Job{job}
+		}
+		if original, ok := repostOf(candidate.Input, stored); ok {
+			if err = s.Store.AttachRepost(ctx, original.ID, fingerprint, candidate.ExternalID, candidate.Input, goneReasons); err != nil {
+				return s.finish(ctx, userID, run, err)
 			}
+			// With the date it has now.
+			if job, err = s.Store.CatalogJobByFingerprint(ctx, fingerprint); err != nil {
+				return s.finish(ctx, userID, run, err)
+			}
+			duplicate = true
+		} else if duplicate && len(stored) > 0 {
+			// Another opening under the same fingerprint: the job it names is still gone.
+			run.DuplicatesSkipped++
+			continue
 		}
 		if !duplicate {
 			job, getErr = s.Store.CreateDiscoveredJob(ctx, userID, source.ID, source.Provider, source.Name, candidate.ExternalID, fingerprint, candidate.Input)
@@ -275,8 +290,9 @@ func (s *Service) run(ctx context.Context, userID string) (models.DiscoveryRun, 
 			// Keep a known posting's text current: providers edit postings,
 			// and text stored before Readable kept paragraphs was flattened.
 			// Only text this provider stored is replaced, so a description a
-			// user pasted into a manual import stays theirs.
-			if job.SourceProvider == source.Provider && job.Description != candidate.Input.Description {
+			// user pasted into a manual import stays theirs, and only the
+			// posting the job leads to speaks for it.
+			if job.SourceProvider == source.Provider && job.ExternalID == candidate.ExternalID && job.Description != candidate.Input.Description {
 				if err = s.Store.RefreshDescription(ctx, job.ID, candidate.Input.Description); err != nil {
 					return s.finish(ctx, userID, run, err)
 				}
@@ -364,6 +380,9 @@ func shareBudget(sources []models.DiscoverySource, fetched [][]models.Discovered
 }
 
 func (s *Service) prepare(ctx context.Context, userID string, job models.Job, evaluation models.Evaluation) (bool, error) {
+	if earlier, err := s.Store.EarlierApplication(ctx, userID, job.ID, nil); err != nil || earlier != "" {
+		return false, err
+	}
 	application, err := s.Store.CreateApplication(ctx, userID, job.ID)
 	if err != nil {
 		return false, err
@@ -383,24 +402,33 @@ func (s *Service) prepare(ctx context.Context, userID string, job models.Job, ev
 	if err = s.Store.SaveDocuments(ctx, userID, job.ID, docs); err != nil {
 		return false, err
 	}
-	prepared := "Automatically prepared from a discovered match. Review before submitting."
-	_, err = s.Store.UpdateApplication(ctx, userID, application.ID, "ready", &prepared)
-	return err == nil, err
+	return s.Store.MarkPrepared(ctx, userID, application.ID, "Automatically prepared from a discovered match. Review before submitting.")
 }
 
-// finish stores how a run ended.
+// finish stores how a run ended, also when whoever started it went away.
 func (s *Service) finish(ctx context.Context, userID string, run models.DiscoveryRun, runErr error) (models.DiscoveryRun, error) {
-	finished, err := s.Store.FinishDiscoveryRun(ctx, userID, run, runErr)
+	storing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	finished, err := s.Store.FinishDiscoveryRun(storing, userID, run, runErr)
 	_ = s.Store.TouchDiscoverySchedule(ctx, userID)
 	return finished, err
 }
 
-// scoreAfter scores for every account the jobs a stored run added. It must not
-// stop because whoever started the run went away.
+// scoreAfter scores for every account the jobs a stored run added or dated
+// anew. It must not stop because whoever started the run went away. A run whose
+// end could not be stored leaves its jobs to the next that adds any: nothing tells them
+// from a later run's.
 func (s *Service) scoreAfter(ctx context.Context, run models.DiscoveryRun) {
+	if run.CompletedAt == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogFanOutTimeout)
 	defer cancel()
-	if run.JobsAdded > 0 {
+	outdated, err := s.Store.HasOutdatedMatches(ctx)
+	if err != nil {
+		slog.Error("look for matches scored with another posting date or text", "error", err)
+	}
+	if run.JobsAdded > 0 || outdated {
 		// A later run may still change the jobs it added; it has them scored itself.
 		s.scoreCatalogForEveryone(ctx, run.CompletedAt)
 	}
@@ -417,7 +445,7 @@ const (
 	catalogFanOutTimeout = 5 * time.Minute
 )
 
-// ScoreCatalog scores the open catalog jobs the user has no match for yet
+// ScoreCatalog scores the open catalog jobs the user has no current match for
 // against their profile, exclusions and active filter, and returns how many
 // it scored.
 func (s *Service) ScoreCatalog(ctx context.Context, userID string) (int, error) {
@@ -447,11 +475,11 @@ func (s *Service) scoreCatalog(ctx context.Context, userID string, until *time.T
 	if filter != nil {
 		filterID = filter.ID
 	}
-	scored := 0
+	scored := map[string]bool{}
 	for {
 		jobs, err := s.Store.UnscoredJobsUntil(ctx, userID, until, catalogBatch)
 		if err != nil || len(jobs) == 0 {
-			return scored, err
+			return len(scored), err
 		}
 		now := time.Now()
 		ids := make([]string, 0, len(jobs))
@@ -460,7 +488,7 @@ func (s *Service) scoreCatalog(ctx context.Context, userID string, until *time.T
 		}
 		answers, err := s.CurrentExtractions(ctx, ids...)
 		if err != nil {
-			return scored, err
+			return len(scored), err
 		}
 		evaluations := make([]store.JobEvaluation, 0, len(jobs))
 		for _, job := range jobs {
@@ -470,13 +498,13 @@ func (s *Service) scoreCatalog(ctx context.Context, userID string, until *time.T
 				JobID: job.ID, Evaluation: matching.Visible(rules, shadow, s.UseExtraction), Shadow: shadow,
 			})
 		}
-		// Saving gives each job a match, so the next read moves on.
+		// Saving gives each job a match, so the next read moves on. A date or
+		// text changed since the last read brings its job back.
 		if err := s.Store.SaveJobMatches(ctx, userID, filterID, evaluations); err != nil {
-			return scored, err
+			return len(scored), err
 		}
-		scored += len(evaluations)
-		if len(jobs) < catalogBatch {
-			return scored, nil
+		for _, id := range ids {
+			scored[id] = true
 		}
 	}
 }
@@ -563,34 +591,42 @@ func (s *Service) checkLinks(ctx context.Context) {
 
 // LinkResult is what one check of a job's link found.
 type LinkResult struct {
-	Closed bool
-	Reason string
+	store.LinkAnswer
 	// EmployerURL is where the posting applies, when this check found it.
 	EmployerURL string
+	// Stale means that the job's links changed during the check, so that it
+	// says nothing of the posting there now.
+	Stale bool
 }
 
 // CheckJob checks one job's links now, giving each request at most timeout,
-// and records the answer. A failed check counts as open, so an unreachable
-// site never hides a job.
+// and records the answer, or why there was none. A failed check counts as
+// open, so an unreachable site never hides a job.
 //
-// A posting found through an aggregator is closed by either page: the
-// aggregator removing it, or the employer, where the application would go.
+// The employer's page, where the application would go, decides for a posting
+// found through an aggregator. Only while that page is not known does the
+// aggregator having removed the posting close it.
 // While the employer's page is not known, an open posting from an aggregator
 // that hands over by redirect asks where it is; an answer naming none counts
 // for employerLookupAgain.
 func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout time.Duration) LinkResult {
 	var result LinkResult
+	if job.ApplyURL == "" && job.EmployerURL == "" {
+		return result
+	}
 	var askAgain *time.Duration
 	for _, link := range []string{job.ApplyURL, job.EmployerURL} {
-		if link == "" || result.Closed {
+		if link == "" {
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, timeout)
-		closed, reason, err := s.Links.Check(checkCtx, link)
+		closed, reason, problem, _ := s.Links.Check(checkCtx, link, job.Title)
 		cancel()
-		if err == nil {
-			result.Closed, result.Reason = closed, reason
+		// The employer's page comes second and decides, also by giving no answer.
+		if problem != "" && result.Closed {
+			problem = "it is no longer on the site that listed it, and at the employer's address " + problem
 		}
+		result.LinkAnswer = store.LinkAnswer{Closed: closed, Reason: reason, Problem: problem}
 	}
 	if !result.Closed && job.EmployerURL == "" && !job.EmployerAsked && RedirectsToEmployer(job.SourceProvider) {
 		lookupCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -605,12 +641,11 @@ func (s *Service) CheckJob(ctx context.Context, job store.LinkToCheck, timeout t
 			askAgain = &again
 		}
 	}
-	current, err := s.Store.RecordLinkResult(ctx, job, result.Closed, result.Reason, result.EmployerURL, askAgain)
+	current, err := s.Store.RecordLinkResult(ctx, job, result.LinkAnswer, result.EmployerURL, askAgain)
 	if err != nil {
 		slog.Error("record link check", "job_id", job.ID, "error", err)
 	} else if !current {
-		// What the replaced links say is nothing about the posting there now.
-		return LinkResult{}
+		return LinkResult{Stale: true}
 	}
 	return result
 }

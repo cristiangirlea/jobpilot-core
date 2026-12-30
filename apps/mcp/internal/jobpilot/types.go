@@ -63,27 +63,33 @@ type Job struct {
 	// AppliedHere is set when the user's application to this job here counts as made.
 	AppliedHere bool `json:"applied_here,omitempty"`
 
-	ID             string     `json:"id"`
-	Title          string     `json:"title"`
-	Company        string     `json:"company"`
-	CompanyDomain  string     `json:"company_domain,omitempty"`
-	Location       string     `json:"location"`
-	RemoteType     string     `json:"remote_type"`
-	SalaryMin      float64    `json:"salary_min"`
-	SalaryMax      float64    `json:"salary_max"`
-	Currency       string     `json:"currency"`
-	EmploymentType string     `json:"employment_type"`
-	Industry       string     `json:"industry"`
-	Description    string     `json:"description"`
-	ApplyURL       string     `json:"apply_url"`
-	EmployerURL    string     `json:"employer_url,omitempty"`
-	PostedAt       *time.Time `json:"posted_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	DiscoveredAt   *time.Time `json:"discovered_at,omitempty"`
-	SourceName     string     `json:"source_name,omitempty"`
-	SourceProvider string     `json:"source_provider,omitempty"`
-	ClosedAt       *time.Time `json:"closed_at,omitempty"`
-	ClosedReason   string     `json:"closed_reason,omitempty"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	Company         string     `json:"company"`
+	CompanyDomain   string     `json:"company_domain,omitempty"`
+	Location        string     `json:"location"`
+	RemoteType      string     `json:"remote_type"`
+	SalaryMin       float64    `json:"salary_min"`
+	SalaryMax       float64    `json:"salary_max"`
+	Currency        string     `json:"currency"`
+	EmploymentType  string     `json:"employment_type"`
+	Industry        string     `json:"industry"`
+	Description     string     `json:"description"`
+	ApplyURL        string     `json:"apply_url"`
+	EmployerURL     string     `json:"employer_url,omitempty"`
+	PostedAt        *time.Time `json:"posted_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	DiscoveredAt    *time.Time `json:"discovered_at,omitempty"`
+	SourceName      string     `json:"source_name,omitempty"`
+	SourceProvider  string     `json:"source_provider,omitempty"`
+	ClosedAt        *time.Time `json:"closed_at,omitempty"`
+	ClosedReason    string     `json:"closed_reason,omitempty"`
+	ClosedByListing bool       `json:"closed_by_listing,omitempty"`
+	// LastCheckedAt is the latest attempt to check the link, VerifiedAt the last
+	// that got an answer; CheckProblem says why the latest got none.
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+	CheckProblem  string     `json:"check_problem,omitempty"`
 }
 
 // JobReport is the wire shape of POST /api/jobs/{id}/report: whether the
@@ -126,6 +132,14 @@ type JobWithMatch struct {
 	MatchID      string      `json:"match_id,omitempty"`
 	Extraction   *Extraction `json:"extraction,omitempty"`
 	EmployerText string      `json:"employer_text,omitempty"`
+	// EarlierClosures are the times the posting had closed and opened again.
+	EarlierClosures []JobClosure `json:"earlier_closures,omitempty"`
+}
+
+type JobClosure struct {
+	ClosedAt   time.Time `json:"closed_at"`
+	Reason     string    `json:"reason"`
+	ReopenedAt time.Time `json:"reopened_at"`
 }
 
 // Extraction is the model's reading of the posting that the score used. Every
@@ -193,8 +207,14 @@ type JobSummary struct {
 	PostedAt       *time.Time `json:"posted_at,omitempty"`
 	Source         string     `json:"source,omitempty"`
 	// Closed postings can no longer be applied to.
-	Closed       bool   `json:"closed,omitempty"`
-	ClosedReason string `json:"closed_reason,omitempty"`
+	Closed          bool   `json:"closed,omitempty"`
+	ClosedReason    string `json:"closed_reason,omitempty"`
+	ClosedByListing bool   `json:"closed_by_listing,omitempty"`
+	// LastCheckedAt is the latest attempt to check the link, VerifiedAt the last
+	// that got an answer; CheckProblem says why the latest got none.
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+	CheckProblem  string     `json:"check_problem,omitempty"`
 }
 
 func summarizeJob(j Job) JobSummary {
@@ -205,7 +225,7 @@ func summarizeJob(j Job) JobSummary {
 	case source == "":
 		source = j.SourceProvider
 	}
-	return JobSummary{ApplicationHistory: j.ApplicationHistory, AppliedHere: j.AppliedHere, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason}
+	return JobSummary{ApplicationHistory: j.ApplicationHistory, AppliedHere: j.AppliedHere, ID: j.ID, Title: j.Title, Company: j.Company, Location: j.Location, RemoteType: j.RemoteType, SalaryMin: j.SalaryMin, SalaryMax: j.SalaryMax, Currency: j.Currency, EmploymentType: j.EmploymentType, Industry: j.Industry, ApplyURL: j.ApplyURL, EmployerURL: j.EmployerURL, PostedAt: j.PostedAt, Source: source, Closed: j.ClosedAt != nil, ClosedReason: j.ClosedReason, ClosedByListing: j.ClosedByListing, LastCheckedAt: j.LastCheckedAt, VerifiedAt: j.VerifiedAt, CheckProblem: j.CheckProblem}
 }
 
 type MatchSummary struct {

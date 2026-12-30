@@ -22,6 +22,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// linksChanged refuses an application prepared from links the job no longer has.
+const linksChanged = "This job was posted again, or where it applies was found, just now. Prepare the application again."
+
 // compose builds a complete application and queues it for approval.
 //
 // Composition never sends. It assembles the CV, the letter and every form
@@ -41,7 +44,15 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if job.Job.ClosedAt != nil {
-		problem(w, 409, closedMessage(job.Job.ClosedReason))
+		refuseClosed(w, job.Job.ClosedReason)
+		return
+	}
+	// Before anything costly; saving the entry checks it again.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, nil); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
 		return
 	}
 
@@ -55,36 +66,61 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	// that is not known yet, the link is checked first, which also asks the
 	// aggregator where the posting applies; the check stores that page, and
 	// the job carries it from here on.
-	link := store.LinkToCheck{ID: job.Job.ID, ApplyURL: job.Job.ApplyURL, SourceProvider: job.Job.SourceProvider, EmployerURL: job.Job.EmployerURL}
+	link := store.LinkToCheck{ID: job.Job.ID, Title: job.Job.Title, ApplyURL: job.Job.ApplyURL, SourceProvider: job.Job.SourceProvider, EmployerURL: job.Job.EmployerURL}
 	canCheck := link.ApplyURL != "" && s.Discovery != nil
 	checked, closedNow, reason := false, false, ""
 	if canCheck && link.EmployerURL == "" && discovery.RedirectsToEmployer(link.SourceProvider) {
 		result := s.Discovery.CheckJob(ctx, link, 8*time.Second)
 		checked, closedNow, reason, job.Job.EmployerURL = true, result.Closed, result.Reason, result.EmployerURL
+		link.EmployerURL = result.EmployerURL
+		if result.Stale {
+			problem(w, 409, linksChanged)
+			return
+		}
 	}
 	var form ats.Form
 	var formErr error
 	if !closedNow {
 		form, formErr = s.ATS.Fetch(ctx, job.Job.FormTarget())
 		switch {
-		case errors.Is(formErr, ats.ErrNotFound):
-			closedNow, reason = true, discovery.ReasonBoard
-			current, err := s.Store.RecordLinkResult(ctx, link, true, reason, "", nil)
+		case !errors.Is(formErr, ats.ErrUnsupported):
+			// The form being there is an answer about the posting too, and a
+			// board that failed is a check that got none.
+			answer := store.LinkAnswer{}
+			if errors.Is(formErr, ats.ErrNotFound) {
+				closedNow, reason = true, discovery.ReasonBoard
+				answer.Closed, answer.Reason = closedNow, reason
+			} else if formErr != nil {
+				answer.Problem = "the employer's application form could not be read"
+			}
+			current, err := s.Store.RecordLinkResult(ctx, link, answer, "", nil)
 			if err != nil {
 				internal(w, err)
 				return
 			}
 			if !current {
-				problem(w, 409, "This job was posted again under a new link just now. Prepare the application again.")
+				problem(w, 409, linksChanged)
 				return
 			}
-		case errors.Is(formErr, ats.ErrUnsupported) && canCheck && !checked:
+		case canCheck && !checked:
 			result := s.Discovery.CheckJob(ctx, link, 8*time.Second)
 			closedNow, reason = result.Closed, result.Reason
+			if result.Stale {
+				problem(w, 409, linksChanged)
+				return
+			}
 		}
 	}
 	if closedNow {
-		problem(w, 409, closedMessage(reason))
+		refuseClosed(w, reason)
+		return
+	}
+	// The employer's page or the form may only now say which posting this is.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, formToMap(form)); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
 		return
 	}
 
@@ -205,6 +241,16 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		entry.Status = models.OutboxNeedsReview
 	}
 
+	// Writing the letter and answers takes a while; an application recorded
+	// meanwhile must not leave another one in tracking.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, entry.Form); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
+		return
+	}
+
 	// The queue mirrors the application pipeline, so a queued application shows
 	// up in tracking rather than existing only in the outbox.
 	if application, appErr := s.Store.CreateApplication(ctx, uid, job.Job.ID); appErr == nil {
@@ -212,7 +258,8 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 
 	saved, err := s.Store.SaveOutboxEntry(ctx, uid, entry)
-	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) || errors.Is(err, store.ErrOutboxCorrected) {
+	var refusal store.OutboxRefusal
+	if errors.As(err, &refusal) || errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) || errors.Is(err, store.ErrOutboxCorrected) {
 		problem(w, 409, err.Error())
 		return
 	}
@@ -473,6 +520,13 @@ func (s *Server) keptCV(ctx context.Context, uid, jobID string, profile models.P
 func oldFacts(doc models.CVDocument, profile models.Profile) bool {
 	was, is := doc.FactsAsOf, profile.FactsAsOf
 	return doc.Kind == "tailored" && is != nil && (was == nil || !was.Equal(*is))
+}
+
+// JobClosedCode marks the refusal for a posting that has closed.
+const JobClosedCode = "job_closed"
+
+func refuseClosed(w http.ResponseWriter, reason string) {
+	write(w, http.StatusConflict, map[string]string{"error": closedMessage(reason), "code": JobClosedCode})
 }
 
 // closedMessage is the refusal for a posting that has closed.

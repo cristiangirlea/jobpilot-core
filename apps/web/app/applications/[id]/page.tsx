@@ -1,6 +1,7 @@
 "use client";
 import {useParams} from "next/navigation";
 import {useEffect,useState} from "react";
+import {closedName} from "@/components/Availability";
 import {OpenApplyButton} from "@/components/OpenApplyButton";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {JobPosting} from "@/components/JobPosting";
@@ -39,7 +40,7 @@ export default function ApplicationDetail(){
   return <Shell>
     <Header eyebrow="Application record" title={a.job?.title||"Application"} description={`${a.job?.company||""} · created ${new Date(a.created_at).toLocaleDateString()}`} action={!data.blocked&&!a.job?.closed_at&&a.job?.apply_url?<OpenApplyButton jobId={a.job_id}/>:undefined}/>
     <ApplicationHistory history={a.job?.application_history}/>
-    {a.job?.closed_at&&<section className="mb-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"><strong>This posting has closed</strong> ({new Date(a.job.closed_at).toLocaleDateString()}){a.job.closed_reason?`: ${a.job.closed_reason}`:""}. The application stays in your history; other people no longer see the job.</section>}
+    {a.job?.closed_at&&<section className="mb-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"><strong>{closedName(a.job)}</strong> ({new Date(a.job.closed_at).toLocaleDateString()}){a.job.closed_reason?`: ${a.job.closed_reason}`:""}. The application stays in your history; other people no longer see the job.</section>}
     <div className="mb-5"><JobPosting job={a.job}/></div>
     <Timeline applicationId={a.id} version={a.updated_at}/>
     <ErrorMessage message={error}/>{saved&&<p className="mb-4 text-sm text-emerald-700">{saved}</p>}

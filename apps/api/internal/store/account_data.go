@@ -39,12 +39,13 @@ const (
 	jobOfClick  = jobOfRow + ` || (SELECT CASE WHEN m.rejected THEN '{"destination_url":""}'::jsonb ELSE '{}' END` + ofOwnRequest + `)`
 	ownJobLinks = `CASE WHEN EXISTS(SELECT 1 FROM effective_job_matches m WHERE m.job_id=t.id AND m.user_id=$1 AND m.rejected)
 		THEN '{"slug":"","apply_url":"","employer_url":""}'::jsonb ELSE '{}' END`
+	jobOfApplication = jobOfRow + ` || (SELECT CASE WHEN m.rejected THEN '{"applied_postings":[]}'::jsonb ELSE '{}' END` + ofOwnRequest + `)`
 	// jobOfOutbox also takes the links out of a rejected job's prepared
 	// application: the form it was read from, and what the server wrote about
 	// it. What the user or the employer wrote stays word for word.
 	jobOfOutbox = jobOfRow + ` || (SELECT CASE WHEN m.rejected THEN
 		regexp_replace(jsonb_build_object('error',t.error,'blockers',t.blockers,'notices',t.notices)::text,` + anyLink + `,'','gi')::jsonb
-		|| jsonb_build_object('form',CASE WHEN t.form ? 'apply_url' THEN t.form || '{"apply_url":"","board":"","job_id":""}' ELSE t.form END)
+		|| jsonb_build_object('attempted_posting','','form',CASE WHEN t.form ? 'apply_url' THEN t.form || '{"apply_url":"","board":"","job_id":""}' ELSE t.form END)
 		ELSE '{}' END` + ofOwnRequest + `)`
 	// A notification repeats the blockers and errors of the application it is about.
 	noticeLinks = `CASE WHEN t.detail::text ~* ` + anyLink + ` AND EXISTS(SELECT 1 FROM effective_job_matches m WHERE m.user_id=$1 AND m.rejected
@@ -87,12 +88,14 @@ var accountSections = []AccountSection{
 		table: "filter_presets", where: ownRows},
 	{Key: "pasted_jobs", Description: "The jobs you pasted in, and any taken over from a deleted account that pasted the same posting first. Accounts that paste the same posting share one, with the text and link of the first.",
 		table: "jobs", where: ownRows + ` AND t.discovered_at IS NULL`, leftOut: []string{"fingerprint", "partner_apply_url"}, extra: ownJobLinks},
+	{Key: "pasted_job_closures", Description: "When the postings you pasted in closed, why, and when one opened again.",
+		table: "job_closures", where: `t.job_id IN (SELECT id FROM jobs WHERE user_id=$1 AND discovered_at IS NULL)`},
 	{Key: "job_matches", Description: "How each job fits you: score, reasons, warnings, and matched and missing skills.",
 		table: "job_matches", where: ownRows, extra: jobOfRow},
 	{Key: "job_reports", Description: "The jobs you reported as no longer open.",
 		table: "job_reports", where: ownRows, extra: jobOfRow},
 	{Key: "applications", Description: "Your applications, with their status and notes.",
-		table: "applications", where: ownRows, extra: jobOfRow},
+		table: "applications", where: ownRows, extra: jobOfApplication},
 	{Key: "application_documents", Description: "The cover letters and other texts drafted for your applications.",
 		table: "application_documents", where: ownRows, extra: jobOfRow},
 	{Key: "application_events", Description: "What happened to each application, and when.",

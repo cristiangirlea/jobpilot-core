@@ -174,7 +174,7 @@ func addAppTools(s *mcp.Server, c *Client) {
 	})
 	addTool(s, &mcp.Tool{
 		Name: "find_jobs_for_profile", Title: "Find jobs for my profile",
-		Description: "Score open shared-catalog jobs with no match yet for this user's profile and rules. Members need a write token; fetches nothing; once per account per 30 s. Returns scored count and freshness.",
+		Description: "Score open shared-catalog jobs, new or changed, for this user's profile and rules. Members need a write token; fetches nothing; once per account per 30 s. Returns scored count and freshness.",
 		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, FindJobsResult, error) {
 		out, err := c.FindJobsForProfile(ctx)

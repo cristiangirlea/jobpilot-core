@@ -15,6 +15,7 @@ function load(){
   if(name==="@/lib/api")return {apiPage:async()=>({items:[],total:0}),jobHref:job=>`/jobs/${job.id}`};
   if(name==="./UI")return {Empty:()=>null,ErrorMessage:()=>null,Score:()=>null};
   if(name==="./ApplicationHistory")return {historyChip:()=>""};
+  if(name==="./Availability")return {availability:()=>"",closedName:()=>""};
   return require(name);
  }});
  return exports;

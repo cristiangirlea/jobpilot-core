@@ -51,7 +51,7 @@ func TestCheckPostingReadsTheStatus(t *testing.T) {
 	defer server.Close()
 	checker := NewLinkChecker(true)
 	for path, want := range map[string]bool{"/gone": true, "/moved": true, "/open": false} {
-		closed, _, err := checker.Check(context.Background(), server.URL+path)
+		closed, _, _, err := checker.Check(context.Background(), server.URL+path, "")
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
@@ -68,7 +68,7 @@ func TestCheckPostingRefusesPrivateAddresses(t *testing.T) {
 		w.WriteHeader(http.StatusGone)
 	}))
 	defer server.Close()
-	closed, _, err := NewLinkChecker(false).Check(context.Background(), server.URL+"/anything")
+	closed, _, _, err := NewLinkChecker(false).Check(context.Background(), server.URL+"/anything", "")
 	if err == nil || !strings.Contains(err.Error(), "private") {
 		t.Fatalf("a loopback link should be refused, got closed=%v err=%v", closed, err)
 	}

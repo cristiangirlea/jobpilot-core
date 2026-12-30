@@ -236,6 +236,11 @@ func TestScoringAfterARunLeavesTheNextRunsJobsPostgres(t *testing.T) {
 	if err != nil || second.JobsAdded != 1 {
 		t.Fatalf("the second run added %d, %v", second.JobsAdded, err)
 	}
+	// A run whose end was not stored cannot tell its jobs from a later run's.
+	b.svc.scoreAfter(b.ctx, models.DiscoveryRun{JobsAdded: 1})
+	if n := b.matches(b.bea); n != 0 {
+		t.Fatalf("after a run without an end Bea has %d jobs, want none", n)
+	}
 	// As if the second run were still going: its job may yet change.
 	b.svc.scoreAfter(b.ctx, first)
 	if n := b.matches(b.bea); n != 1 {

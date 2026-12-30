@@ -259,7 +259,15 @@ import (
 //	   outbox_changed when it changed since), and changes nothing else; only
 //	   a browser session accepts or declines it. Entries carry corrections,
 //	   and correction as the source of a letter or an answer.
-//	46: a question in one of a closed set of German wordings has a key: a
+//	46: the employer's page decides over the aggregator that listed a
+//	   posting: preparing an application, or reporting the posting gone,
+//	   no longer closes it for the aggregator's 404 while that page
+//	   answers, and neither takes a sign-in page or a bot check for the
+//	   posting.
+//	47: a job already applied to, here or by an earlier application to the
+//	   same posting on a known employer board, is not composed, approved or
+//	   sent (409); GET /api/jobs/{id} says why in earlier_application.
+//	48: a question in one of a closed set of German wordings has a key: a
 //	   language at a level (language_level, "Sprichst du Deutsch auf B2/C1
 //	   Niveau?"), a location gate (located_in, "Hast du einen festen
 //	   Wohnsitz in Deutschland?") and how the user found the employer
@@ -269,6 +277,16 @@ import (
 //	   "Nein", and an approved "Yes" or "No" takes the option "Ja" or "Nein",
 //	   and the other way round. An answer reused by kind for free text comes
 //	   from a question in the same language, English or German.
+//
+// Additions at contract 47: GET /api/jobs/{id} names the user's other open
+// listings of the same posting in other_listings.
+//
+// Additions at contract 46: jobs carry last_checked_at, verified_at and
+// check_problem: the latest check of the posting's link, the last one that got
+// an answer, and why the latest got none. closed_by_listing marks a job that
+// only the site that listed it says is gone. GET /api/jobs/{id} lists
+// earlier_closures, the times the posting had closed and reopened. Preparing
+// an application for a closed posting is refused with code job_closed.
 //
 // Additions at contract 44: GET /api/applications/{id}/timeline lists what
 // happened to an application, the newest limit (1 to 200) events of total.
@@ -308,7 +326,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 46
+const Contract = 48
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -1360,6 +1378,15 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if e == nil {
 		e = s.Store.DescribeSentCVs(ctx, uid, &x.Job)
+	}
+	if e == nil {
+		x.EarlierClosures, e = s.Store.EarlierClosures(ctx, x.Job.ID)
+	}
+	if e == nil {
+		x.EarlierApplication, e = s.Store.EarlierApplication(ctx, uid, x.Job.ID, nil)
+	}
+	if e == nil {
+		x.OtherListings, e = s.Store.OtherListings(ctx, uid, x.Job.ID)
 	}
 	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
 		shown := s.extractionShown

@@ -23,8 +23,10 @@ const notificationColumns = `id,kind,subject_id,title,detail,created_at,updated_
 
 // feedShows leaves out an open hand-back while there is nothing to finish: the
 // posting is closed, the match rejected, or the application made after all.
-const feedShows = `(n.kind<>'handed_back' OR n.resolved_at IS NOT NULL OR EXISTS (
-	SELECT 1 FROM application_outbox o WHERE o.user_id=n.user_id AND o.id::text=n.subject_id AND handed_back_waits(o)))`
+// It is not an EXISTS, which the database may answer by checking the entries of
+// every account.
+const feedShows = `(n.kind<>'handed_back' OR n.resolved_at IS NOT NULL OR COALESCE((
+	SELECT handed_back_waits(o) FROM application_outbox o WHERE o.user_id=n.user_id AND o.id::text=n.subject_id),false))`
 
 // feedDetail is a notification's detail as the feed shows it: an open hand-back
 // also names the employer's page and the application, if there is one. The page
