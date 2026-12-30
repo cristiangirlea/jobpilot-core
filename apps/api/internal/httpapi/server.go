@@ -264,6 +264,12 @@ import (
 //	   no longer closes it for the aggregator's 404 while that page
 //	   answers, and neither takes a sign-in page or a bot check for the
 //	   posting.
+//	47: a job already applied to, here or by an earlier application to the
+//	   same posting on a known employer board, is not composed, approved or
+//	   sent (409); GET /api/jobs/{id} says why in earlier_application.
+//
+// Additions at contract 47: GET /api/jobs/{id} names the user's other open
+// listings of the same posting in other_listings.
 //
 // Additions at contract 46: jobs carry last_checked_at, verified_at and
 // check_problem: the latest check of the posting's link, the last one that got
@@ -310,7 +316,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 46
+const Contract = 47
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
@@ -1365,6 +1371,12 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if e == nil {
 		x.EarlierClosures, e = s.Store.EarlierClosures(ctx, x.Job.ID)
+	}
+	if e == nil {
+		x.EarlierApplication, e = s.Store.EarlierApplication(ctx, uid, x.Job.ID, nil)
+	}
+	if e == nil {
+		x.OtherListings, e = s.Store.OtherListings(ctx, uid, x.Job.ID)
 	}
 	if e == nil && s.ExtractionScoring == "on" && s.Discovery != nil {
 		shown := s.extractionShown

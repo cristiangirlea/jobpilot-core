@@ -365,3 +365,19 @@ test("an accepted wording can be taken back, and a sent application offers no de
     assert.ok(!named(over,"Use this wording: Cover letter")&&!named(over,"Decline: Cover letter"),status);
   }
 });
+
+test("an application handed back is the user's to finish, unless the posting was already applied to",()=>{
+  const failed={...shown,status:"failed",application_id:"a-1",job:{...shown.job,apply_url:"https://jobs.example.test/1"},error:"The form changed."};
+  const show=entry=>page({0:[entry],1:entry},()=>({status:200,body:[]}));
+  const mine=show(failed);
+  assert.match(mine.text(),/Back with you/);
+  assert.ok(mine.button("I applied"));assert.ok(mine.shows("Open the employer's form"));
+  const why="JobPilot already tried to send an application to this same posting. It may have arrived, so JobPilot does not apply again.";
+  for(const error of [failed.error,why,"The employer's form has a CAPTCHA. Open the form and send it yourself."]){
+    const held=show({...failed,error,earlier_application:why});
+    assert.equal(held.text().split(why).length,2,error);if(error!==why)assert.ok(!held.text().includes(error),error);
+    assert.match(held.text(),/Not applying again: nothing is left to do here/);
+    assert.doesNotMatch(held.text(),/Back with you|You applied|already applied/i);
+    assert.equal(held.button("I applied"),undefined);assert.ok(!held.shows("Open the employer's form"));
+  }
+});

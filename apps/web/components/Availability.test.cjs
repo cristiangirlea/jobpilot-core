@@ -95,16 +95,17 @@ test("a page that could not be read again shows nothing that may be out of date,
     const page=mount("app/jobs/[id]/page.tsx",request=>{
       if(!request.startsWith("GET")){down=sent=true;return request.includes("compose")?answer(409,{error:"This posting is closed.",code:"job_closed"}):answer(200,{closed:false})}
       if(!request.startsWith("GET /jobs/"))return answer(200,me);
-      return down?answer(500,{error:"Unavailable."}):answer(200,{job:{...base,last_checked_at:at,verified_at:at},match:evaluation,match_id:"m-1",reported});
+      return down?answer(500,{error:"Unavailable."}):answer(200,{job:{...base,last_checked_at:at,verified_at:at},match:evaluation,match_id:"m-1",reported,other_listings:[{id:"x-2",title:"Engineer",company:"Example Works"}]});
     });
-    await page.run();
+    assert.match(await page.run(),/more than once/,button);
     const press=async name=>{page.find(n=>n.type==="button"&&n.props.children===name).props.onClick();await new Promise(resolve=>setTimeout(resolve,50));return flat(await page.run())};
     const old=await press(button);
     assert.ok(sent,button);assert.match(old,/could not be read again/,button);
-    assert.doesNotMatch(old,/Available when checked|Prepare application|Report it as|You reported/,button);
+    assert.doesNotMatch(old,/Available when checked|Prepare application|Report it as|You reported|more than once/,button);
     down=false;
     const read=await press("Try again");
     assert.doesNotMatch(read,/could not be read again/,button);
+    assert.match(read,/more than once/,button);
     assert.match(read,/Available when checked/,button);assert.match(read,/Prepare application/,button);
     assert.doesNotMatch(read,/This posting is closed/,button);
   }

@@ -47,6 +47,14 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		refuseClosed(w, job.Job.ClosedReason)
 		return
 	}
+	// Before anything costly; saving the entry checks it again.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, nil); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
+		return
+	}
 
 	// The employer's form, where it is published, read before anything costly
 	// is produced: it is also the best evidence that the posting still exists.
@@ -105,6 +113,14 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 	if closedNow {
 		refuseClosed(w, reason)
+		return
+	}
+	// The employer's page or the form may only now say which posting this is.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, formToMap(form)); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
 		return
 	}
 
@@ -225,6 +241,16 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 		entry.Status = models.OutboxNeedsReview
 	}
 
+	// Writing the letter and answers takes a while; an application recorded
+	// meanwhile must not leave another one in tracking.
+	if earlier, err := s.Store.EarlierApplication(ctx, uid, job.Job.ID, entry.Form); err != nil {
+		internal(w, err)
+		return
+	} else if earlier != "" {
+		problem(w, 409, earlier)
+		return
+	}
+
 	// The queue mirrors the application pipeline, so a queued application shows
 	// up in tracking rather than existing only in the outbox.
 	if application, appErr := s.Store.CreateApplication(ctx, uid, job.Job.ID); appErr == nil {
@@ -232,7 +258,8 @@ func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	}
 
 	saved, err := s.Store.SaveOutboxEntry(ctx, uid, entry)
-	if errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) || errors.Is(err, store.ErrOutboxCorrected) {
+	var refusal store.OutboxRefusal
+	if errors.As(err, &refusal) || errors.Is(err, store.ErrOutboxSent) || errors.Is(err, store.ErrOutboxSending) || errors.Is(err, store.ErrOutboxCVChosen) || errors.Is(err, store.ErrOutboxCorrected) {
 		problem(w, 409, err.Error())
 		return
 	}

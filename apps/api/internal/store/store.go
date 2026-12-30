@@ -463,10 +463,12 @@ func (s *Store) CloseReposts(ctx context.Context, ids []string, reason string) (
 	return tag.RowsAffected(), err
 }
 
-// AttachRepost records fingerprint as another posting of job id. A repost
-// posted later than the stored one is the live listing, so its link, external
-// id and date replace the stored ones, and a job closed for a reason in
-// reopen, such as its old link going dead, opens again.
+// AttachRepost records fingerprint as another posting of job id. Its link,
+// external id, date and text replace the stored ones together, so that no
+// scoring reads one without the other, when it was posted later, and
+// when the job is closed for a reason in reopen, such as its old link going
+// dead: the job opens again. A posting that kept its id and only moved keeps
+// the earlier date. The employer's page known for another link goes with it.
 func (s *Store) AttachRepost(ctx context.Context, id, fingerprint, externalID string, in models.JobInput, reopen []string) error {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -477,18 +479,18 @@ func (s *Store) AttachRepost(ctx context.Context, id, fingerprint, externalID st
 		ON CONFLICT (fingerprint) DO UPDATE SET job_id=EXCLUDED.job_id`, fingerprint, id); err != nil {
 		return err
 	}
-	if in.PostedAt != nil {
-		if _, err = tx.Exec(ctx, `UPDATE jobs SET apply_url=$2, external_id=$3, posted_at=$4,
+	if _, err = tx.Exec(ctx, `UPDATE jobs SET apply_url=$2, external_id=$3, description=coalesce(nullif($6,''), description),
+			posted_at=CASE WHEN external_id<>'' AND external_id=$3 THEN least(posted_at,$4) ELSE $4 END,
 			employer_url=CASE WHEN apply_url=$2 THEN employer_url ELSE '' END,
 			employer_lookup_after=CASE WHEN apply_url=$2 THEN employer_lookup_after END,
 			last_checked_at=CASE WHEN apply_url=$2 THEN last_checked_at END,
 			verified_at=CASE WHEN apply_url=$2 THEN verified_at END,
 			check_problem=CASE WHEN apply_url=$2 THEN check_problem ELSE '' END,
-			closed_at=CASE WHEN closed_reason = ANY($5) THEN NULL ELSE closed_at END,
-			closed_reason=CASE WHEN closed_reason = ANY($5) THEN '' ELSE closed_reason END
-			WHERE id=$1 AND (posted_at IS NULL OR posted_at < $4)`, id, in.ApplyURL, externalID, in.PostedAt, reopen); err != nil {
-			return err
-		}
+			closed_at=CASE WHEN closed_reason=ANY($5) THEN NULL ELSE closed_at END,
+			closed_reason=CASE WHEN closed_reason=ANY($5) THEN '' ELSE closed_reason END
+		WHERE id=$1 AND (posted_at IS NULL AND $4::timestamptz IS NOT NULL OR posted_at<$4 OR external_id<>'' AND external_id=$3 OR closed_reason=ANY($5))`,
+		id, in.ApplyURL, externalID, in.PostedAt, reopen, in.Description); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -541,6 +543,38 @@ func (s *Store) EarlierClosures(ctx context.Context, jobID string) ([]models.Job
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[models.JobClosure])
+}
+
+// CorrectPostedDates stores the day a provider's postings first appeared,
+// where none or a later one is stored: a later one is a refresh.
+func (s *Store) CorrectPostedDates(ctx context.Context, provider string, listed []models.DiscoveredJob) error {
+	var ids []string
+	var dates []time.Time
+	for _, posting := range listed {
+		if posting.ExternalID != "" && posting.Input.PostedAt != nil {
+			ids, dates = append(ids, posting.ExternalID), append(dates, *posting.Input.PostedAt)
+		}
+	}
+	_, err := s.DB.Exec(ctx, `UPDATE jobs j SET posted_at=l.posted
+		FROM (SELECT id, min(posted) AS posted FROM unnest($2::text[], $3::timestamptz[]) x(id, posted) GROUP BY id) l
+		WHERE j.source_provider=$1 AND j.external_id=l.id AND (j.posted_at IS NULL OR j.posted_at>l.posted)`, provider, ids, dates)
+	return err
+}
+
+// OtherListings are the user's other jobs that lead to the same posting on a
+// known employer board, so that one of them is applied to and not each. As in
+// the job list, not those rejected, closed or reported gone by them.
+func (s *Store) OtherListings(ctx context.Context, userID, jobID string) ([]models.OtherListing, error) {
+	rows, err := s.DB.Query(ctx, `SELECT j.id, j.slug, j.title, j.company, j.source_name
+		FROM (SELECT job_posting_key($1, j) AS posting FROM jobs j WHERE j.id=$2) this
+		JOIN effective_job_matches m ON m.user_id=$1 AND m.job_id<>$2 AND NOT m.rejected
+		JOIN jobs j ON j.id=m.job_id AND j.closed_at IS NULL
+		WHERE this.posting<>'' AND job_posting_key($1, j)=this.posting
+			AND NOT EXISTS(SELECT 1 FROM job_reports r WHERE r.job_id=j.id AND r.user_id=$1) ORDER BY j.created_at, j.id LIMIT 10`, userID, jobID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[models.OtherListing])
 }
 
 // LinkToCheck is a job whose posting link is due a liveness check. The source
@@ -882,7 +916,7 @@ func (s *Store) NameUnnamedJobs(ctx context.Context) (int, error) {
 }
 
 // Scoring writes the base match; history is applied when it is read.
-const upsertJobMatch = `INSERT INTO job_matches(user_id,job_id,filter_id,rejected,score,rejection_reasons,warnings,reasons,matched_skills,missing_skills,red_flags,breakdown,shadow_evaluation) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(user_id,job_id) DO UPDATE SET filter_id=EXCLUDED.filter_id,rejected=EXCLUDED.rejected,score=EXCLUDED.score,rejection_reasons=EXCLUDED.rejection_reasons,warnings=EXCLUDED.warnings,reasons=EXCLUDED.reasons,matched_skills=EXCLUDED.matched_skills,missing_skills=EXCLUDED.missing_skills,red_flags=EXCLUDED.red_flags,breakdown=EXCLUDED.breakdown,shadow_evaluation=EXCLUDED.shadow_evaluation,created_at=now() RETURNING id`
+const upsertJobMatch = `INSERT INTO job_matches(user_id,job_id,filter_id,rejected,score,rejection_reasons,warnings,reasons,matched_skills,missing_skills,red_flags,breakdown,shadow_evaluation,posted_at,description_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(user_id,job_id) DO UPDATE SET filter_id=EXCLUDED.filter_id,rejected=EXCLUDED.rejected,score=EXCLUDED.score,rejection_reasons=EXCLUDED.rejection_reasons,warnings=EXCLUDED.warnings,reasons=EXCLUDED.reasons,matched_skills=EXCLUDED.matched_skills,missing_skills=EXCLUDED.missing_skills,red_flags=EXCLUDED.red_flags,breakdown=EXCLUDED.breakdown,shadow_evaluation=EXCLUDED.shadow_evaluation,posted_at=EXCLUDED.posted_at,description_key=EXCLUDED.description_key,created_at=now() RETURNING id`
 
 func jobMatchArgs(u, filterID string, item JobEvaluation) []any {
 	e := item.Evaluation
@@ -897,7 +931,7 @@ func jobMatchArgs(u, filterID string, item JobEvaluation) []any {
 	if filterID != "" {
 		fid = filterID
 	}
-	return []any{u, item.JobID, fid, e.Rejected, e.Score, rej, warn, reasons, matched, missing, red, breakdown, shadowValue(item.Shadow)}
+	return []any{u, item.JobID, fid, e.Rejected, e.Score, rej, warn, reasons, matched, missing, red, breakdown, shadowValue(item.Shadow), e.PostedAt, e.TextKey}
 }
 
 func (s *Store) SaveJobMatch(ctx context.Context, u, jobID string, e models.Evaluation, filterID string) (string, error) {
@@ -1186,6 +1220,17 @@ func (s *Store) CreateApplication(ctx context.Context, u, jobID string) (models.
 		return models.Application{}, err
 	}
 	return a, tx.Commit(ctx)
+}
+
+// MarkPrepared makes a draft ready with a note, unless the user moved it or
+// applied to the posting since it was read; then it changes nothing.
+func (s *Store) MarkPrepared(ctx context.Context, u, id, note string) (bool, error) {
+	tag, err := s.DB.Exec(ctx, `WITH prepared AS (
+			UPDATE applications a SET status='ready',notes=$3,updated_at=now() WHERE id=$1 AND user_id=$2 AND status='draft'
+				AND NOT EXISTS (SELECT 1 FROM earlier_application(a.user_id, a.job_id)) RETURNING id,user_id)
+		INSERT INTO application_events(user_id,application_id,event_type,from_status,to_status,metadata)
+		SELECT user_id,id,'status_changed','draft','ready',jsonb_strip_nulls(jsonb_build_object('actor',nullif($4::text,''))) FROM prepared`, id, u, note, actorOf(ctx))
+	return tag.RowsAffected() == 1, err
 }
 
 // UpdateApplication changes an application's status and, when notes is

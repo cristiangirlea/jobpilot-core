@@ -260,6 +260,11 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 	if previousStatus == models.OutboxSending {
 		return models.OutboxEntry{}, ErrOutboxSending
 	}
+	if refusal, err := earlierRefusal(ctx, tx, userID, entry.JobID, entry.Form); err != nil {
+		return models.OutboxEntry{}, err
+	} else if refusal != "" {
+		return models.OutboxEntry{}, refusal
+	}
 	if carried.chosenMeanwhile(entry) {
 		return models.OutboxEntry{}, ErrOutboxCVChosen
 	}
@@ -357,7 +362,7 @@ func (s *Store) OutboxEntries(ctx context.Context, userID, status string) ([]mod
 		jobs = append(jobs, out[i].Job)
 	}
 	s.describeOutboxCVs(ctx, userID, jobs...)
-	return out, nil
+	return out, s.noteEarlier(ctx, userID, out)
 }
 
 // outboxJob reads an entry's job as the user's match shows it, so it carries
@@ -397,7 +402,9 @@ func (s *Store) OutboxEntry(ctx context.Context, userID, id string) (models.Outb
 	entry.Corrections = corrections[entry.ID]
 	entry.Job = s.outboxJob(ctx, userID, entry.JobID)
 	s.describeOutboxCVs(ctx, userID, entry.Job)
-	return entry, nil
+	one := []models.OutboxEntry{entry}
+	err = s.noteEarlier(ctx, userID, one)
+	return one[0], err
 }
 
 // OutboxEntryForJob returns the entry already queued for a job, if there is one.
@@ -504,6 +511,9 @@ func (s *Store) ApproveOutboxEntry(ctx context.Context, userID, id string, versi
 // approvalRefusal is the first reason the entry cannot be approved now, or "".
 func approvalRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (OutboxRefusal, error) {
 	if refusal, err := matchRefusal(ctx, tx, userID, entry.JobID); err != nil || refusal != "" {
+		return refusal, err
+	}
+	if refusal, err := earlierRefusal(ctx, tx, userID, entry.JobID, entry.Form); err != nil || refusal != "" {
 		return refusal, err
 	}
 	if len(entry.Blockers) > 0 {

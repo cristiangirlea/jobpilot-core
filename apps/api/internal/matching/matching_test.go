@@ -171,6 +171,25 @@ func TestRemoteRoleWithDifferentLocationWarns(t *testing.T) {
 	}
 }
 
+// A location outside the filter rejects; one that is not stated stays unknown.
+func TestLocationIsExcludedOrUnknown(t *testing.T) {
+	f := models.FilterPreset{Locations: []string{"Exampleland"}}
+	for _, c := range []struct {
+		location string
+		rejected bool
+		warning  string
+	}{
+		{"Example City, Exampleland", false, ""},
+		{"Elsewhere", true, ""},
+		{"", false, "Location is not stated; verify it manually"},
+	} {
+		e := Evaluate(sampleProfile(), nil, &f, models.JobInput{Title: "Backend Engineer", Company: "Other", Location: c.location, Description: "Go services"}, time.Now())
+		if e.Rejected != c.rejected || strings.Join(e.Warnings, "|") != c.warning || c.rejected && e.RejectionReasons[0] != "Location is incompatible with the active filter" {
+			t.Errorf("%q: rejected=%v %v, warnings=%v", c.location, e.Rejected, e.RejectionReasons, e.Warnings)
+		}
+	}
+}
+
 func TestIncludedTitleAllowsStrongTokenOverlap(t *testing.T) {
 	f := models.FilterPreset{IncludedTitles: []string{"Backend Engineer"}}
 	e := Evaluate(sampleProfile(), nil, &f, models.JobInput{Title: "Senior Backend Software Engineer", Company: "Other", Description: "Go services"}, time.Now())

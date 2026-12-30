@@ -266,12 +266,12 @@ function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onAppl
     </div>}
 
     {entry.status==="failed"&&<div className="rounded-xl bg-red-50 px-4 py-3">
-      <p className="text-sm font-semibold text-red-900">Back with you: JobPilot has stopped sending this one</p>
-      {entry.error&&<p className="mt-1 text-sm text-red-800">{entry.error}</p>}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <p className="text-sm font-semibold text-red-900">{entry.earlier_application?"Not applying again: nothing is left to do here":"Back with you: JobPilot has stopped sending this one"}</p>
+      {(entry.earlier_application||entry.error)&&<p className="mt-1 text-sm text-red-800">{entry.earlier_application||entry.error}</p>}
+      {!entry.earlier_application&&<div className="mt-3 flex flex-wrap gap-2">
         {form&&<a className="btn-primary !py-2" href={form} target="_blank" rel="noopener noreferrer">Open the employer's form</a>}
         {entry.application_id&&<button className="btn-secondary !py-2" disabled={busy} onClick={()=>onApplied(entry)}>I applied</button>}
-      </div>
+      </div>}
     </div>}
 
     {entry.application_id&&<Timeline applicationId={entry.application_id} version={`${entry.version} ${entry.status} ${recorded}`}/>}

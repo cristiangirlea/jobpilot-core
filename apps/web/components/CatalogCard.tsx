@@ -6,7 +6,7 @@ import {useEffect,useState} from "react";import {api} from "@/lib/api";import {E
 function CatalogCard({onFound}:{onFound:()=>void}){
   const [summary,setSummary]=useState<CatalogSummary|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState(""),[error,setError]=useState("");
   useEffect(()=>{api<CatalogSummary>("/catalog/summary").then(setSummary).catch(e=>setError(e.message))},[]);
-  const find=async()=>{setBusy(true);setError("");setNote("");try{const r=await api<{scored:number;summary:CatalogSummary}>("/jobs/find",{method:"POST"});setSummary(r.summary);setNote(r.scored?`Checked ${r.scored} new ${r.scored===1?"job":"jobs"} against your profile.`:"No new jobs since you last looked.");onFound()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};
+  const find=async()=>{setBusy(true);setError("");setNote("");try{const r=await api<{scored:number;summary:CatalogSummary}>("/jobs/find",{method:"POST"});setSummary(r.summary);setNote(r.scored?`Checked ${r.scored} new or changed ${r.scored===1?"job":"jobs"} against your profile.`:"No new jobs since you last looked.");onFound()}catch(e){setError((e as Error).message)}finally{setBusy(false)}};
   const last=summary?.last_job_at?new Date(summary.last_job_at).toLocaleString():"never";
   return <section className="card mb-6">
     <ErrorMessage message={error}/>
