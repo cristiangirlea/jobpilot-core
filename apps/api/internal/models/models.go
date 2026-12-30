@@ -203,6 +203,15 @@ type Job struct {
 	// ClosedAt is set once the posting is known to be gone; ClosedReason says how.
 	ClosedAt     *time.Time `json:"closed_at,omitempty"`
 	ClosedReason string     `json:"closed_reason,omitempty"`
+	// ClosedByListing is set while only the aggregator that listed the posting
+	// says it is gone, and the employer's page is not known.
+	ClosedByListing bool `json:"closed_by_listing,omitempty"`
+	// LastCheckedAt is the latest attempt to check the posting's link, and
+	// VerifiedAt the last one that got an answer. CheckProblem says why the
+	// latest got none; it says nothing about the posting.
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+	CheckProblem  string     `json:"check_problem,omitempty"`
 	// EmployerURL is the employer's own application page for a posting found
 	// through an aggregator, once the aggregator's redirect has been read.
 	EmployerURL string `json:"employer_url,omitempty"`
@@ -240,6 +249,12 @@ type Evaluation struct {
 	Breakdown        map[string]int `json:"breakdown"`
 }
 
+type JobClosure struct {
+	ClosedAt   time.Time `json:"closed_at"`
+	Reason     string    `json:"reason"`
+	ReopenedAt time.Time `json:"reopened_at"`
+}
+
 type JobWithMatch struct {
 	Job     Job        `json:"job"`
 	Match   Evaluation `json:"match"`
@@ -247,6 +262,9 @@ type JobWithMatch struct {
 	// Reported is set on one job's detail when this user reported the posting
 	// as no longer available.
 	Reported bool `json:"reported,omitempty"`
+	// EarlierClosures, on one job's detail, are the times it had closed and
+	// opened again, the latest first.
+	EarlierClosures []JobClosure `json:"earlier_closures,omitempty"`
 	// Extraction is set on one job's detail when the score used the model's
 	// reading of the posting; its entries quote the employer's text.
 	Extraction *Extraction `json:"extraction,omitempty"`

@@ -88,7 +88,7 @@ func TestTheLinkCheckAndTheReaderAgreeOnPersonio(t *testing.T) {
 			a := web()
 			checker := NewLinkChecker(true)
 			checker.client.Transport = a
-			closed, reason, err := checker.Check(context.Background(), link)
+			closed, reason, _, err := checker.Check(context.Background(), link, "")
 			if err != nil || closed != tc.closed || (reason != "") != closed {
 				t.Errorf("the link check: closed=%v %q (%v), want %v", closed, reason, err, tc.closed)
 			}
@@ -114,7 +114,7 @@ func TestAPersonioLinkIsAskedAsTheReaderAsksIt(t *testing.T) {
 		check := &answers{status: map[string]int{page: status, link: 404}}
 		checker := NewLinkChecker(true)
 		checker.client.Transport = check
-		if closed, _, err := checker.Check(context.Background(), link); err != nil || closed != want {
+		if closed, _, _, err := checker.Check(context.Background(), link, ""); err != nil || closed != want {
 			t.Errorf("%d, the link check: closed=%v (%v), want %v", status, closed, err, want)
 		}
 		if len(reader.asked) != 1 || reader.asked[0] != page+"/apply" || len(check.asked) != 1 || check.asked[0] != page {
@@ -128,7 +128,7 @@ func TestAPersonioLinkIsAskedAsTheReaderAsksIt(t *testing.T) {
 	}
 	checker := NewLinkChecker(true)
 	checker.client.Transport = web
-	if closed, _, err := checker.Check(context.Background(), ported); err != nil || closed {
+	if closed, _, _, err := checker.Check(context.Background(), ported, ""); err != nil || closed {
 		t.Errorf("the link check on a link with a port: closed=%v (%v)", closed, err)
 	}
 }
@@ -175,7 +175,7 @@ func TestTheLinkCheckAndTheReaderAgreeOnGreenhouse(t *testing.T) {
 		}
 		checker := NewLinkChecker(true)
 		checker.client.Transport = web
-		if closed, _, err := checker.Check(context.Background(), link); err != nil || closed != tc.closed {
+		if closed, _, _, err := checker.Check(context.Background(), link, ""); err != nil || closed != tc.closed {
 			t.Errorf("%s, the link check: closed=%v (%v), want %v", name, closed, err, tc.closed)
 		}
 	}
@@ -188,7 +188,7 @@ func TestAPostingSentBackToItsBoardIsClosed(t *testing.T) {
 	const job, board = "https://job-boards.greenhouse.io/acme/jobs/123", "https://job-boards.greenhouse.io/acme"
 	checker := NewLinkChecker(true)
 	checker.client.Transport = &answers{to: map[string]string{job: board + "?error=true", board: "https://careers.example.com/"}}
-	if closed, reason, err := checker.Check(context.Background(), job); err != nil || !closed || reason != ReasonBoard {
+	if closed, reason, _, err := checker.Check(context.Background(), job, ""); err != nil || !closed || reason != ReasonBoard {
 		t.Errorf("closed=%v %q (%v)", closed, reason, err)
 	}
 	const link, lookup = "https://careers.example.com/?gh_jid=123", "https://boards.greenhouse.io/embed/job_app"
@@ -201,7 +201,7 @@ func TestAPostingSentBackToItsBoardIsClosed(t *testing.T) {
 		t.Errorf("the reader: %d fields (%v)", len(form.Fields), err)
 	}
 	checker.client.Transport = web
-	if closed, reason, err := checker.Check(context.Background(), link); err != nil || !closed || reason != ReasonBoard {
+	if closed, reason, _, err := checker.Check(context.Background(), link, ""); err != nil || !closed || reason != ReasonBoard {
 		t.Errorf("by way of the lookup: closed=%v %q (%v)", closed, reason, err)
 	}
 }

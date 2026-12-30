@@ -200,7 +200,7 @@ func TestEmployerLookupsAreNotRepeatedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone.ApplyURL += "/replaced"
-	if current, err := st.RecordLinkResult(ctx, gone, true, "gone", "", nil); err != nil || current {
+	if current, err := st.RecordLinkResult(ctx, gone, store.LinkAnswer{Closed: true, Reason: "gone"}, "", nil); err != nil || current {
 		t.Errorf("a check of a replaced link was stored: %t, %v", current, err)
 	}
 	if job, err := st.CatalogJob(ctx, fresh.ID); err != nil || job.ClosedAt != nil {

@@ -45,7 +45,7 @@ var expectedSections = map[string]string{
 	"account": "users", "sign_in_identities": "user_identities", "sign_up_requests": "pending_signups", "invite_used": "invites", "invites_created": "invites",
 	"email_links": "email_tokens", "agent_tokens": "agent_tokens", "profile": "user_profiles", "work_experiences": "work_experiences", "skills": "skills",
 	"projects": "projects", "profile_repairs": "profile_repairs", "cvs": "cv_documents", "excluded_companies": "company_blacklist", "filters": "filter_presets",
-	"pasted_jobs": "jobs", "job_matches": "job_matches", "job_reports": "job_reports", "applications": "applications", "application_documents": "application_documents",
+	"pasted_jobs": "jobs", "pasted_job_closures": "job_closures", "job_matches": "job_matches", "job_reports": "job_reports", "applications": "applications", "application_documents": "application_documents",
 	"application_events": "application_events", "application_follow_ups": "application_follow_ups", "outbox": "application_outbox", "answers": "answer_bank",
 	"application_history": "external_application_history", "application_history_outcomes": "external_application_outcomes", "job_links_opened": "outbound_clicks", "notifications": "notifications", "ai_answers": "llm_cache",
 	"settings": "discovery_settings", "discovery_sources": "discovery_sources", "discovery_runs": "discovery_runs",
@@ -197,6 +197,12 @@ func TestExportAccountPostgres(t *testing.T) {
 	if added["notifications"], err = pgx.CollectRows(written, pgx.RowTo[string]); err != nil || len(added["notifications"]) != len(waiting) {
 		t.Fatalf("notifications about the entries %q: %q (%v)", waiting, added["notifications"], err)
 	}
+	// Ana's own job was stored closed, which a trigger noted.
+	var closing string
+	if err := st.DB.QueryRow(ctx, `SELECT id::text FROM job_closures WHERE job_id=$1 AND id<>$2`, ana.rows["jobs"], ana.rows["job_closures"]).Scan(&closing); err != nil {
+		t.Fatal(err)
+	}
+	added["pasted_job_closures"] = []string{closing}
 	for section, table := range expectedSections {
 		want := append([]string{ana.rows[table]}, added[section]...)
 		if section == "invite_used" {

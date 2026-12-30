@@ -54,6 +54,7 @@ export async function apiPage<T>(path:string):Promise<{items:T[];total:number}>{
 }
 // jobHref is a job page's address: its readable slug, or its id until it has one.
 export const jobHref=(job:{id:string;slug?:string})=>`/jobs/${job.slug||job.id}`;
+export function hostOf(link:string){try{return new URL(link).hostname.replace(/^www\./,"")}catch{return link}}
 export const split=(value:string)=>value.split(",").map(x=>x.trim()).filter(Boolean);
 export const join=(value:string[]|undefined)=>(value||[]).join(", ");
 

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import {AvailabilityLine} from "@/components/Availability";
 import {JobDescription} from "@/components/JobDescription";
 import {jobHref} from "@/lib/api";
 import {Job} from "@/lib/types";
@@ -14,6 +15,7 @@ export function JobPosting({job}:{job?:Job}){
       <dl className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs">{facts.map(([label,value])=><div key={label} className="flex min-w-0 gap-1"><dt className="text-ink/50">{label}</dt><dd className="min-w-0 break-words font-semibold">{value?.trim()||"not stated"}</dd></div>)}</dl>
       <Link className="font-semibold text-moss underline" href={jobHref(job)}>View job details</Link>
     </div>
+    <p className="mt-1 text-xs text-ink/50"><AvailabilityLine job={job}/></p>
     <details className="mt-2">
       <summary className="cursor-pointer font-semibold">Job description</summary>
       <div className="[overflow-wrap:anywhere]"><JobDescription text={job.description||""}/></div>
