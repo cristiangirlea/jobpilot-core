@@ -738,6 +738,10 @@ Which CV goes out is shown and stays put. An entry names its CV by file: `cv` ca
 
 The CV sent with an earlier application to the same company can be used again. Where one job or application is read, and in the outbox, the `cv` of an `application_history` entry says in `state` what became of that file: `available` (still stored, the same file, approved), `withdrawn`, `changed`, `deleted`, or `unverified` when it was sent before JobPilot recorded files. Only an available one has "Preview previous CV", and "Use this CV" while an application is reviewed; the others are named for information. The page names a newer version and the kind of role each was written for: a later upload, or a later approved tailored CV for the same kind of role. Using one is the same choice as above, with `earlier_application`, the `id` of the history entry: the server compares the stored bytes with what that application was sent with, refuses with 409 when they differ or the CV is not approved, and approves nothing itself. An entry without any CV identity says "CV used: Unknown" and still counts.
 
+**Corrections.** The cover letter and each answer of a prepared application can be corrected without sending anything. `POST /api/outbox/{id}/corrections` stores a proposal: the exact wording, what it rests on (`basis`), and the entry's `version` it was written against. It changes nothing, not even an approval, and shows on the entry under `corrections`. Only the user accepts one, in the web app: the wording then goes into the entry with the source `correction`, an approval is withdrawn, and the version moves on, so an approval given for the earlier text is refused. One proposal waits per text; another replaces it only by naming it in `replaces`. Not open to a correction are an upload, a declaration, a question that takes only the applicant's own saved answer (work authorization, the current employer, whether they live in a named place, one a rule reads only in part), an option the form does not offer, and an application that is being sent, was sent, failed or was cancelled. Preparing the application again keeps an accepted wording, unless the question changed, the form no longer asks it, or the profile was corrected since; a notice then says what was left out. "Stop using it" takes an accepted wording back and blocks approval until the application is prepared again. JobPilot does not check a proposal against the profile: the page says so, shows its basis and asks the user to. A proposal made through MCP is an agent's, also when the MCP server signed in with the user's password. When a wording was accepted stays on record after it is replaced or taken back, and each step names the proposal on the timeline. The form's voluntary personal questions, which JobPilot never answers, are listed under the answers (`form.skipped`, and `left_blank` in MCP).
+
+A profile read wrongly from a CV can hold a section heading, an address or dates where the name, the current title or the latest role belongs. No cover letter is then written, by preparing an application, by `POST /api/jobs/{id}/generate` (409) or by discovery, and the blocker or refusal names the field to correct.
+
 An entry records two separate things:
 
 - **Blockers** stop approval: a CV that is not approved, a job whose kind of role JobPilot cannot tell until its CV is chosen, a required question with no answer, a missing profile email. Approval is refused while any stands, and that check lives in the store rather than the handler, because it is a safety rule rather than a UI concern.
@@ -955,7 +959,7 @@ Browser sessions of the accounts in `ADMIN_EMAILS` only; agent tokens are refuse
 | `GET`, `POST` | `/api/jobs` | List matched jobs or manually import one |
 | `POST`, `DELETE` | `/api/jobs/{id}/report` | Report a posting as no longer available, or take the report back |
 | `GET` | `/api/jobs/{id}` | Job and user-specific match details; `{id}` may also be the job's slug, such as `arbeitnow-remote-python-backend-engineer-berlin-100001` |
-| `POST` | `/api/jobs/{id}/generate` | Generate factual application documents |
+| `POST` | `/api/jobs/{id}/generate` | Generate factual application documents. 409, naming the field, when the profile's name or a title cannot be right (contract 45) |
 | `POST` | `/api/jobs/{id}/outbound` | Record attribution and return allowed apply URL |
 | `GET` | `/api/matches` | List accepted matches |
 | `GET` | `/api/matches/{id}` | Read one match |
@@ -1039,6 +1043,9 @@ go run ./cmd/extract --dry-run
 | `GET` | `/api/outbox/{id}` | One composed application in full |
 | `POST` | `/api/outbox/{id}/approve` | Release an application for sending, naming the `version` it was shown at (422 without one); a browser session only (403 for agent tokens, and for an unverified address while the server sends email), and 409 with the reason while anything holds it back, or with code `outbox_changed` when it was prepared again since (contract 29) |
 | `POST` | `/api/outbox/{id}/cv` | Choose the application's CV: `cv_document_id` and the `version` it was shown at; with `earlier_application`, the `id` of an entry of the job's `application_history`, only if that application was sent with this CV, unchanged since and approved (409 otherwise). A browser session only. Withdraws an approval given with another CV. 409 with code `outbox_changed` when the application changed since, and 409 once it is being sent, sent, failed or cancelled |
+| `POST` | `/api/outbox/{id}/corrections` | Propose wording: `version`, `basis`, and either `cover_letter` or `field` with `answer`; `replaces` names a waiting proposal it takes the place of, and `proposed_by`: `agent` marks one an agent wrote in a user's session. Returns the entry (201). 422 for wording that cannot be used, 409 with code `outbox_changed` for another version, 409 while another proposal waits or the application is past correcting. Requires write scope (contract 45) |
+| `POST` | `/api/outbox/{id}/corrections/{correction}/accept` | Put a proposed wording into the application, naming the `version` it was shown at; withdraws an approval. A browser session only. 409 with code `outbox_changed` for another version |
+| `POST` | `/api/outbox/{id}/corrections/{correction}/decline` | Decline a waiting proposal, or take an accepted one back, which blocks approval until the application is prepared again. A browser session only |
 | `POST` | `/api/outbox/{id}/cancel` | Drop an application from the queue |
 | `GET` | `/api/discovery/suggestions` | Curated employer boards worth following |
 | `POST` | `/api/discovery/detect` | Read a board token out of a pasted careers URL |
@@ -1134,7 +1141,7 @@ claude mcp add --transport http jobpilot http://127.0.0.1:8746/mcp --header "Aut
 
 On startup the server reads `GET /api/health`, and reads it again before a contract-dependent call once the last read is five minutes old, since one `--http` server outlives upgrades and rollbacks of the API. An unreachable API is a warning, not an exit, since it may simply not be up yet. An API whose `contract` is older than the oldest one the server works with safely is also a warning, and the one tool where that would lose data, a status-only `update_application_status`, is refused with instructions to pass the notes explicitly. Against an API that is only older than some tools, those tools say so when they are called: that the API must be updated.
 
-The catalog an agent host downloads at the start of every session is 40,854 bytes for 49 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
+The catalog an agent host downloads at the start of every session is 40,953 bytes for 50 tools. Results are typed and returned as structured content, but per-field output schemas are deliberately not advertised: they were two thirds of a 60 KB catalog, and the semantics that mattered now live in the tool descriptions. `TestCatalogStaysWithinBudget` keeps it that way, with a 40 KB budget (raised from 30 KB in #156 to take the tools of #143).
 
 ### Tools
 
@@ -1190,6 +1197,7 @@ Apply engine:
 | `upload_cv` | write | Upload a `.pdf` or `.docx` from the `JOBPILOT_CV_DIR` folder; stored unapproved, returns the parse and its warnings. The file of an approved CV is refused, as is an API below contract 32, which cannot keep its approval |
 | `approve_cv` | write | Approve a CV for reuse |
 | `tailor_cv_for_job` | write | Keep, reuse, or write a CV for a posting |
+| `propose_outbox_correction` | write | Propose wording for a composed application's cover letter or one answer; the user accepts it in the web app |
 | `compose_application` | write | Assemble a whole application into the outbox for review |
 | `cancel_outbox_entry` | write | Withdraw a composed application; reversible |
 
@@ -1198,6 +1206,7 @@ List tools return summaries without the job description so a page of matches sta
 **Deliberately absent, and worth keeping absent:**
 
 - `approve_outbox_entry`. Approving a composed application is consent to send it, and the product's boundary is that the user releases their own applications. Approving an answer or a CV is different: the agent can show the exact text it is asking about, so the user approves something they have read. Approval is what lets the sender send an application, so the gate belongs with the user, and the REST route enforces it too: it refuses agent tokens.
+- Accepting or declining an outbox correction. `propose_outbox_correction` only proposes; what an employer reads is the user's decision, and the routes refuse agent tokens.
 - `POST /api/outbox/{id}/cv`. Which CV an employer gets is the user's decision; `get_outbox_entry` shows it, and the route refuses agent tokens.
 - `POST /api/jobs/{id}/outbound`, because an agent must not fire attribution clicks.
 - Any other upload, send or delete tool. `upload_cv` is the one exception, chosen by the owner on 2026-10-16: it puts a CV into the user's own JobPilot, where it waits unapproved like a web upload, and sends nothing to an employer. Because the server holds the user's token on their machine, it is off unless `JOBPILOT_CV_DIR` names a folder, and it reads only a `.pdf` or `.docx` within the API's 12 MB limit from inside that folder. The file is opened through Go's `os.Root`, which refuses `..`, symbolic links and Windows junctions that lead out of the folder as it opens, so nothing can be swapped in between a check and the read; a link inside the folder must be relative, since `os.Root` refuses every absolute one. Anything but a regular file (a named pipe, a device) is refused before it is opened, and the file's first bytes must match its extension. A prompt-injected agent can therefore send at most a PDF or DOCX that is in that folder, never an arbitrary file it can name. The host's own file tools are outside this server's reach, so the folder should be one the agent is not also allowed to write to.
@@ -1323,6 +1332,7 @@ PostgreSQL 16 is used in Compose. Migrations are plain, idempotent SQL. `migrati
 | `047_profile_facts_corrected.sql` | Records when a correction last replaced facts of the profile (`facts_corrected_at`) and, on a tailored CV, the correction it was written after (`facts_as_of`), so an older one is not picked by itself |
 | `049_external_outcomes.sql` | Later outcomes of imported applications (`external_application_outcomes`), the latest one worked out from them, and the history rule's view of the import reading it |
 | `050_application_timeline.sql` | The times stored on `application_outbox` as `application_events`, a trigger that records every withdrawn approval with its reason, and when a proposed profile correction was decided (`applied_at`, `closed_at`). Stop an older API first: what it does after this migration is not on the timeline |
+| `051_outbox_corrections.sql` | `outbox_corrections`: wording proposed for the cover letter or one answer of a prepared application, what it is based on, and what the user decided |
 
 Core entities:
 

@@ -181,7 +181,7 @@ func TestApplyToolCatalog(t *testing.T) {
 	for _, want := range []string{
 		"get_ai_status", "list_answers", "resolve_screening_answers", "save_answer", "approve_answer",
 		"list_cvs", "get_cv", "upload_cv", "approve_cv", "tailor_cv_for_job",
-		"compose_application", "list_outbox", "get_outbox_entry", "cancel_outbox_entry",
+		"compose_application", "list_outbox", "get_outbox_entry", "cancel_outbox_entry", "propose_outbox_correction",
 		"detect_board", "list_board_suggestions",
 	} {
 		if !names[want] {
@@ -197,7 +197,7 @@ func TestApplyToolCatalog(t *testing.T) {
 		if name == "upload_cv" {
 			continue
 		}
-		if strings.Contains(name, "approve_outbox") || strings.HasPrefix(name, "send") || strings.HasPrefix(name, "upload") || strings.HasPrefix(name, "delete") {
+		if strings.Contains(name, "approve_outbox") || strings.HasPrefix(name, "accept") || strings.HasPrefix(name, "decline") || strings.HasPrefix(name, "send") || strings.HasPrefix(name, "upload") || strings.HasPrefix(name, "delete") {
 			t.Errorf("%s must not be exposed", name)
 		}
 	}

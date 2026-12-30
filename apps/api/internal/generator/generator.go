@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+// Generate writes the documents from templates. From a profile whose name or
+// titles cannot be right it answers only what does not state them.
 func Generate(p models.Profile, job models.Job, match models.Evaluation) models.Documents {
 	name := clean(p.Name, "Candidate")
 	title := clean(p.CurrentTitle, "professional")
@@ -32,6 +34,12 @@ func Generate(p models.Profile, job models.Job, match models.Evaluation) models.
 		"Notice period.":                       fallbackSentence(notice, "My notice period is best discussed during the interview process."),
 		"Work authorization.":                  fallbackSentence(p.WorkAuthorization, "I’m happy to clarify my work authorization for this location."),
 		"Remote work preference.":              preference(p),
+	}
+	if len(ProfileProblems(p)) > 0 {
+		for _, about := range []string{"Tell us about yourself.", "Why are you interested in this role?", "Why are you a good fit?"} {
+			delete(answers, about)
+		}
+		return models.Documents{Answers: answers}
 	}
 	return models.Documents{RecruiterMessage: recruiter, CoverLetter: cover, CandidateSummary: summary, Answers: answers}
 }

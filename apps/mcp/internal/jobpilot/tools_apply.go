@@ -78,6 +78,16 @@ type outboxInput struct {
 	OutboxID string `json:"outbox_id" jsonschema:"An outbox entry id, from list_outbox"`
 }
 
+type outboxCorrectionInput struct {
+	OutboxID    string `json:"outbox_id" jsonschema:"An outbox entry id"`
+	Version     int64  `json:"version" jsonschema:"The entry's version as you read it"`
+	CoverLetter string `json:"cover_letter,omitempty" jsonschema:"The whole corrected letter"`
+	Field       string `json:"field,omitempty" jsonschema:"The field of the answer to correct"`
+	Answer      string `json:"answer,omitempty" jsonschema:"The corrected answer; for a choice, an option's exact words"`
+	Basis       string `json:"basis" jsonschema:"The stored facts that support it"`
+	Replaces    string `json:"replaces,omitempty" jsonschema:"The id of the pending correction to replace"`
+}
+
 type outboxStatusInput struct {
 	Status string `json:"status,omitempty" jsonschema:"needs_review, ready, approved, sent, failed, or cancelled; omit for all"`
 }
@@ -133,7 +143,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:  "resolve_screening_answers",
 		Title: "Answer screening questions",
 		Description: "Answer a job's screening questions from the profile and the answer bank, falling back to the AI adapter and then to templates. " +
-			"Every resolution says where it came from (source: profile, bank, bank_similar, ai, ai_backup, template, or unanswered) and whether it still needs review. ai_backup: written by the backup model; the user must read and approve it. Anything marked needs_review is a draft: show the user its exact wording before it is used anywhere, and approve it with approve_answer only once they confirm. " +
+			"Every resolution says where it came from (source: profile, bank, bank_similar, ai, ai_backup, template, or unanswered) and whether it still needs review. Anything marked needs_review is a draft: show the user its exact wording before it is used anywhere, and approve it with approve_answer only once they confirm. " +
 			"Questions about protected characteristics are never answered, and declarations the user must make personally are left blank on purpose.",
 		// Drafts are persisted unapproved, which is a write.
 		Annotations: writeTool(false),
@@ -231,7 +241,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_cv",
 		Title: "Get a CV",
-		Description: "Return one CV with its extracted text and the fields read out of it. The parsed warnings list says what could not be read, which is worth telling the user about. " +
+		Description: "Return one CV with its extracted text and the fields read out of it. The parsed warnings list says what could not be read. " +
 			"For a tailored CV, parsed.text_layer reports contact integrity, reading order, and posting keyword coverage; parsed.blockers lists PDF failures that prevent approval. Show the findings to the user. A keyword gap is unsupported by stored facts and must never be added; there is no ATS pass percentage. " +
 			"These facts, with the profile, are the only source for anything written on the user's behalf.",
 		Annotations: readOnly(),
@@ -286,7 +296,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:  "tailor_cv_for_job",
 		Title: "Choose or write a CV for a job",
 		Description: "Choose a CV for a job (decision: base, reused, or generated, with alignment from 0 to 1). Every role, employer, date and bullet is carried over unchanged; only the summary and emphasis differ. " +
-			"Check summary_source for ai_backup: written by the backup model; the user must read and approve it. A newly written CV is unapproved until the user reads it. Refused for rejected jobs.",
+			"summary_source says who wrote the summary. A newly written CV is unapproved until the user reads it. Refused for rejected jobs.",
 		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobInput) (*mcp.CallToolResult, TailoredCV, error) {
 		if strings.TrimSpace(in.JobID) == "" {
@@ -300,7 +310,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 		Name:  "compose_application",
 		Title: "Compose an application into the outbox",
 		Description: "Assemble a complete application for a job into the outbox: a CV decision, a cover letter, and an answer for every field on the employer's form. " +
-			"This does not send anything. The entry waits for the user, who approves and sends it in the web app. " +
+			"Nothing is sent: the user approves and sends it in the web app. " +
 			"Blockers say what stands in the way; show them verbatim. Recomposing replaces the entry and withdraws any approval it had. Refused for rejected jobs.",
 		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobInput) (*mcp.CallToolResult, OutboxDetail, error) {
@@ -334,7 +344,7 @@ func addApplyTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_outbox_entry",
 		Title: "Get a composed application",
-		Description: "Return one composed application in full: the cover letter (cover_letter_source: ai, ai_backup or template), every form answer with where it came from (source: profile, bank, bank_similar, ai, ai_backup, template, cv, cover_letter, declaration, or unanswered), and any blockers or notices. ai_backup: written by the backup model; the user must read and approve it. " +
+		Description: "Return one composed application in full: the cover letter (cover_letter_source: ai, ai_backup, template or correction), every form answer with where it came from (source: also profile, bank, bank_similar, cv, cover_letter, declaration, or unanswered), its corrections, and any blockers or notices. A correction is wording the user accepted; a pending one is not used. " +
 			"Anything marked needs_review is a draft the user must read. Never describe an entry as approved or sent.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in outboxInput) (*mcp.CallToolResult, OutboxDetail, error) {
@@ -342,6 +352,23 @@ func addApplyTools(s *mcp.Server, c *Client) {
 			return nil, OutboxDetail{}, errors.New("outbox_id is required")
 		}
 		entry, err := c.OutboxEntry(ctx, in.OutboxID)
+		if err != nil {
+			return nil, OutboxDetail{}, toolError(err)
+		}
+		return nil, detailOutbox(entry), nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:  "propose_outbox_correction",
+		Title: "Propose corrected wording",
+		Description: "Propose wording for a composed application's cover letter, or for one answer (field and answer), from stored facts only. " +
+			"Nothing changes until the user accepts it in the web app: tell them it waits there. Returns the entry with its corrections.",
+		Annotations: writeTool(false),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in outboxCorrectionInput) (*mcp.CallToolResult, OutboxDetail, error) {
+		if strings.TrimSpace(in.OutboxID) == "" {
+			return nil, OutboxDetail{}, errors.New("outbox_id is required")
+		}
+		entry, err := c.ProposeOutboxCorrection(ctx, in)
 		if err != nil {
 			return nil, OutboxDetail{}, toolError(err)
 		}

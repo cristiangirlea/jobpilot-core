@@ -3,10 +3,11 @@
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {api,token} from "@/lib/api";
-import {backupDraftLabel,CVDocument,HistoryCV,OutboxEntry} from "@/lib/types";
+import {backupDraftLabel,CVDocument,HistoryCV,OutboxCorrection,OutboxEntry} from "@/lib/types";
 import {ApplicationHistory} from "@/components/ApplicationHistory";
 import {JobPosting} from "@/components/JobPosting";
 import {MemberDraftsNote} from "@/components/MemberDrafts";
+import {OutboxCorrections} from "@/components/OutboxCorrections";
 import {Shell} from "@/components/Shell";
 import {Timeline} from "@/components/Timeline";
 import {useMe} from "@/components/useMe";
@@ -22,7 +23,9 @@ const sourceLabel:Record<string,string>={
   profile:"from your profile",bank:"reused answer",bank_similar:"reused from a similar role",
   ai:"drafted by AI",ai_backup:backupDraftLabel,template:"deterministic template",unanswered:"needs you",
   cv:"CV attached",cover_letter:"letter attached",declaration:"you declare this",upload:"you upload this",personal:"only you choose this",
+  correction:"wording you accepted",
 };
+const letterLabel:Record<string,string>={ai:"written by AI from your stored facts",ai_backup:backupDraftLabel,correction:"wording you accepted",template:"deterministic template"};
 
 const refreshEvery=5000;
 // Whether the sender takes, sends or hands back such an application without the
@@ -44,6 +47,8 @@ export default function OutboxPage(){
   const [about,setAbout]=useState("");
   // Raised when the user records something about the application itself, which its timeline then shows.
   const [recorded,setRecorded]=useState(0);
+  // The entries refused decisions were about that could not be read again: no decision is offered on them.
+  const [outdated,setOutdated]=useState<OutboxEntry[]>([]);
   const say=(text:string,id="")=>{setNotice(text);setAbout(id)};
 
   // null when the list could not be read.
@@ -127,6 +132,25 @@ export default function OutboxPage(){
     }finally{setBusy(false)}
   };
 
+  const decide=async(entry:OutboxEntry,correction:OutboxCorrection,accept:boolean)=>{
+    setBusy(true);setError("");setNotice("");
+    try{
+      const updated=await api<OutboxEntry>(`/outbox/${entry.id}/corrections/${correction.id}/${accept?"accept":"decline"}`,{method:"POST",body:JSON.stringify({version:entry.version})});
+      setOpen(shown=>shown?.id===updated.id?updated:shown);await load();
+      setRecorded(n=>n+1);
+      say(accept?`The application now carries that wording.${entry.status==="approved"?" It needs approving again.":""}`
+        :correction.status==="accepted"?"Prepare this application again to replace that wording.":"Declined. The application stays as it was.");
+    }catch(e){
+      setError((e as Error).message);
+      // Decided or replaced elsewhere, it is no longer the one to decide about.
+      const read=await api<OutboxEntry>(`/outbox/${entry.id}`).catch(()=>null);
+      const now=(await load())?.find(item=>item.id===entry.id)??read??entry;
+      if(now===entry)setOutdated(list=>[...list,entry]);
+      setItems(list=>list.map(item=>item.id===entry.id?now:item));
+      setOpen(shown=>shown?.id===entry.id?now:shown);
+    }finally{setBusy(false)}
+  };
+
   // A handed-back application was not sent: the user applies on the
   // employer's form and records it here.
   const appliedByHand=async(entry:OutboxEntry)=>{
@@ -174,21 +198,28 @@ export default function OutboxPage(){
                   {item.blockers.length>0&&` · ${item.blockers.length} to fix`}</p>
               </button>)}
           </div>
-          {open&&<Detail entry={open} busy={busy} recorded={recorded} sending={!!sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand}/>}
+          {open&&<Detail entry={open} busy={busy} recorded={recorded} sending={!!sending} onAct={act} onApproveCV={approveCV} onChooseCV={chooseCV} onApplied={appliedByHand} onDecide={outdated.includes(open)?undefined:decide}/>}
         </div>
       </>}
   </Shell>;
 }
 
-function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onApplied}:{entry:OutboxEntry;busy:boolean;recorded:number;sending:boolean;
-  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string,earlier?:string)=>void;onApplied:(entry:OutboxEntry)=>void}){
+function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onApplied,onDecide}:{entry:OutboxEntry;busy:boolean;recorded:number;sending:boolean;
+  onAct:(entry:OutboxEntry,action:"approve"|"cancel")=>void;onApproveCV:(entry:OutboxEntry)=>void;onChooseCV:(entry:OutboxEntry,id:string,earlier?:string)=>void;onApplied:(entry:OutboxEntry)=>void;
+  onDecide?:(entry:OutboxEntry,correction:OutboxCorrection,accept:boolean)=>void}){
   const blocked=entry.blockers.length>0;
   // Sent, cancelled and in-flight entries take no action; a failed one is
   // prepared again from its job.
   const done=entry.status==="sent"||entry.status==="cancelled"||entry.status==="sending";
+  const corrections=(of:string,field?:string)=>{
+    const own=(entry.corrections??[]).filter(x=>field===undefined?x.target==="cover_letter":x.target==="answer"&&x.field===field);
+    return own.length>0&&<OutboxCorrections corrections={own} of={of} busy={busy} approved={entry.status==="approved"}
+      onDecide={!onDecide||done||entry.status==="failed"?undefined:(x,accept)=>onDecide(entry,x,accept)}/>;
+  };
   // Feed links are not trusted: only a web page becomes a link.
   const link=entry.job?.employer_url||entry.job?.apply_url||"";
   const form=/^https?:\/\//i.test(link)?link:"";
+  const skipped=Array.isArray(entry.form?.skipped)?entry.form.skipped.map(String):[];
   return <div className="card space-y-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
@@ -201,6 +232,8 @@ function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onAppl
           onClick={()=>onAct(entry,"approve")}>{entry.status==="approved"?"Approved":"Approve"}</button>}
       </div>
     </div>
+
+    {!onDecide&&<p className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">This application could not be read again, so what you see may be out of date and its proposed wording cannot be decided here. Reload the page.</p>}
 
     <JobPosting key={`job-${entry.id}`} job={entry.job}/>
     <ApplicationHistory history={entry.job?.application_history}
@@ -246,9 +279,10 @@ function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onAppl
     <div>
       <div className="flex items-baseline justify-between">
         <h3 className="font-semibold">Cover letter</h3>
-        <span className="muted text-xs">{entry.cover_letter_source==="ai_backup"?backupDraftLabel:entry.cover_letter_source==="ai"?"written by AI from your stored facts":"deterministic template"}</span>
+        <span className="muted text-xs">{entry.cover_letter?letterLabel[entry.cover_letter_source]||letterLabel.template:""}</span>
       </div>
-      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/[0.03] p-4 text-sm leading-relaxed">{entry.cover_letter}</pre>
+      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/[0.03] p-4 text-sm leading-relaxed">{entry.cover_letter||"No letter was written."}</pre>
+      {corrections("Cover letter")}
     </div>
 
     {entry.answers.length>0&&<div>
@@ -266,11 +300,18 @@ function Detail({entry,busy,recorded,sending,onAct,onApproveCV,onChooseCV,onAppl
             </div>
             <span className={`shrink-0 rounded-lg px-2 py-0.5 text-[10px] font-semibold ${answer.needs_review?"bg-amber-50 text-amber-700":"bg-black/5 text-ink/50"}`}>
               {sourceLabel[answer.source]||answer.source}</span>
+            {corrections(answer.label,answer.field)}
           </div>)}
       </div>
       <p className="muted mt-3 text-xs">
         Answer anything marked “needs you” on the <Link className="underline" href="/answers">Answers</Link> page, then prepare this application again. Approved answers are reused for similar roles.
       </p>
+    </div>}
+
+    {skipped.length>0&&<div>
+      <h3 className="font-semibold">Left blank for you</h3>
+      <p className="muted mt-1 text-xs">Voluntary questions about you. JobPilot does not answer them, and nobody can propose an answer here.</p>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm [overflow-wrap:anywhere]">{skipped.map((label,i)=><li key={i}>{label}</li>)}</ul>
     </div>}
   </div>;
 }

@@ -263,6 +263,9 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 	if carried.chosenMeanwhile(entry) {
 		return models.OutboxEntry{}, ErrOutboxCVChosen
 	}
+	if err = checkCorrections(ctx, tx, userID, entry.JobID, entry.CorrectionsKnown); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	if notice := carried.changeNotice(entry.CVDocumentID); notice != "" {
 		entry.Notices = append(entry.Notices, notice)
 	}
@@ -298,6 +301,9 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 	if err != nil {
 		return models.OutboxEntry{}, err
 	}
+	if err = settleCorrections(ctx, tx, saved, entry.CorrectionsDropped); err != nil {
+		return models.OutboxEntry{}, err
+	}
 	cv, err := carriedFile(ctx, tx, userID, saved.CVDocumentID)
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -308,7 +314,7 @@ func (s *Store) saveOutboxEntry(ctx context.Context, userID string, entry models
 	if err := tx.Commit(ctx); err != nil {
 		return models.OutboxEntry{}, err
 	}
-	return s.withCV(ctx, userID, saved), nil
+	return s.withCV(ctx, userID, s.withCorrections(ctx, userID, saved)), nil
 }
 
 // OutboxEntries lists the queue. status "" means every entry.
@@ -337,8 +343,16 @@ func (s *Store) OutboxEntries(ctx context.Context, userID, status string) ([]mod
 		return nil, err
 	}
 	// A queue is unreadable without knowing which job each row is for.
-	jobs := []*models.Job{}
+	jobs, ids := []*models.Job{}, []string{}
+	for _, entry := range out {
+		ids = append(ids, entry.ID)
+	}
+	corrections, err := s.correctionsOf(ctx, userID, ids...)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
+		out[i].Corrections = corrections[out[i].ID]
 		out[i].Job = s.outboxJob(ctx, userID, out[i].JobID)
 		jobs = append(jobs, out[i].Job)
 	}
@@ -376,6 +390,11 @@ func (s *Store) OutboxEntry(ctx context.Context, userID, id string) (models.Outb
 	if err != nil {
 		return entry, err
 	}
+	corrections, err := s.correctionsOf(ctx, userID, entry.ID)
+	if err != nil {
+		return entry, err
+	}
+	entry.Corrections = corrections[entry.ID]
 	entry.Job = s.outboxJob(ctx, userID, entry.JobID)
 	s.describeOutboxCVs(ctx, userID, entry.Job)
 	return entry, nil
@@ -607,6 +626,9 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		if own {
 			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in for you, and a question about %s is yours to answer. Prepare this application again.", answer.Label, about)), nil
 		}
+	}
+	if answer.Source == answers.SourceCorrection && ownAnswer(answer) != "" {
+		return OutboxRefusal(fmt.Sprintf("The answer to %q is a corrected wording, and this question takes only your own saved answer. Prepare this application again.", answer.Label)), nil
 	}
 	if answer.Source == answers.SourceBankSimilar && !answers.TakesSimilar(answer.Label) {
 		which := "a question that names a place"
@@ -944,7 +966,7 @@ func (s *Store) CancelOutboxEntry(ctx context.Context, userID, id string) (model
 func (s *Store) withJob(ctx context.Context, userID string, entry models.OutboxEntry) models.OutboxEntry {
 	entry.Job = s.outboxJob(ctx, userID, entry.JobID)
 	s.describeOutboxCVs(ctx, userID, entry.Job)
-	return s.withCV(ctx, userID, entry)
+	return s.withCV(ctx, userID, s.withCorrections(ctx, userID, entry))
 }
 
 // withCV attaches the summary of the CV an entry carries, as the outbox lists

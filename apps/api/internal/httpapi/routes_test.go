@@ -32,6 +32,9 @@ var sessionOnly = map[string]string{
 	"POST /api/outbox/{id}/approve":           "consent",
 	"POST /api/profile/repairs/{id}/decision": "repair",
 	"DELETE /api/profile/repairs/{id}":        "repair",
+	// What an employer reads is the user's to accept.
+	"POST /api/outbox/{id}/corrections/{correction}/accept":  "wording",
+	"POST /api/outbox/{id}/corrections/{correction}/decline": "wording",
 	// Linking a Google identity adds a way into the account.
 	"POST /api/auth/google/link": "session",
 	// Everything stored for the account, and its deletion.

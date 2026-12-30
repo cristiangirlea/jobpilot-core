@@ -169,6 +169,19 @@ func (c *Client) CancelOutboxEntry(ctx context.Context, id string) (OutboxEntry,
 	return out, c.do(ctx, http.MethodPost, "/api/outbox/"+url.PathEscape(id)+"/cancel", nil, &out, c.timeout)
 }
 
+// ProposeOutboxCorrection stores wording for the user to accept in the web app.
+func (c *Client) ProposeOutboxCorrection(ctx context.Context, in outboxCorrectionInput) (OutboxEntry, error) {
+	// Also when this server signed in as the user.
+	body := map[string]any{"version": in.Version, "basis": in.Basis, "proposed_by": "agent"}
+	for name, value := range map[string]string{"cover_letter": in.CoverLetter, "field": in.Field, "answer": in.Answer, "replaces": in.Replaces} {
+		if value != "" {
+			body[name] = value
+		}
+	}
+	var out OutboxEntry
+	return out, c.do(ctx, http.MethodPost, "/api/outbox/"+url.PathEscape(in.OutboxID)+"/corrections", body, &out, c.timeout)
+}
+
 func (c *Client) DetectBoard(ctx context.Context, raw string) (DetectedBoard, error) {
 	var out DetectedBoard
 	body := map[string]string{"url": raw}

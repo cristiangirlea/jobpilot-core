@@ -462,8 +462,45 @@ type OutboxEntry struct {
 	Job               *Job           `json:"job,omitempty"`
 	CV                *OutboxCV      `json:"cv,omitempty"`
 	SentCV            *SentCV        `json:"sent_cv,omitempty"` // of a sent entry only
+	// Corrections are the latest wordings proposed for its letter and answers, the open ones first.
+	Corrections []OutboxCorrection `json:"corrections,omitempty"`
 	// FactsAsOf is Profile.FactsAsOf of the profile an entry being stored was written from.
 	FactsAsOf *time.Time `json:"-"`
+	// CorrectionsKnown and CorrectionsDropped are, of an entry being stored, the
+	// ids of the accepted corrections it was prepared with and of those it left out.
+	CorrectionsKnown   []string `json:"-"`
+	CorrectionsDropped []string `json:"-"`
+}
+
+// Targets and states of an OutboxCorrection.
+const (
+	CorrectionLetter   = "cover_letter"
+	CorrectionAnswer   = "answer"
+	CorrectionPending  = "pending"
+	CorrectionAccepted = "accepted"
+	CorrectionDeclined = "declined"
+)
+
+// OutboxCorrection is wording proposed for the cover letter or one answer of
+// an application, with the wording it was proposed against and what it rests
+// on. It is part of the application only once the user accepts it.
+type OutboxCorrection struct {
+	ID         string    `json:"id"`
+	Target     string    `json:"target"`
+	Field      string    `json:"field,omitempty"`
+	Label      string    `json:"label,omitempty"`
+	Before     string    `json:"before"`
+	Text       string    `json:"text"`
+	Selections []string  `json:"selections,omitempty"`
+	Basis      string    `json:"basis"`
+	ProposedBy string    `json:"proposed_by"` // agent or user
+	Status     string    `json:"status"`      // pending, accepted, declined or replaced
+	Version    int64     `json:"version"`     // of the entry it was proposed for
+	CreatedAt  time.Time `json:"created_at"`
+	// AcceptedAt stays when an accepted wording is later replaced or taken back,
+	// which DecidedAt is then the time of.
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	DecidedAt  *time.Time `json:"decided_at,omitempty"`
 }
 
 // SentCV is the CV file an application was sent with; its fields are empty when

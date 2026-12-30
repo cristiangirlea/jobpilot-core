@@ -88,3 +88,9 @@ test("an answer that comes after the page moved on is dropped",async()=>{
   view.effects[0].run()();await settle();
   assert.deepEqual(view.sets,[]);
 });
+
+test("an event about a proposed wording names the proposal, and an agent without saying how it signed in",()=>{
+  const html=show([event({actor:"agent",kind:"wording_proposed",correction_id:"0123456789abcdef"}),event({id:"e-2",kind:"wording_accepted",correction_id:"fedcba9876543210"})]);
+  assert.match(html,/An assistant · .*Proposal 01234567.*Proposal fedcba98/);
+  assert.doesNotMatch(html,/token/);
+});

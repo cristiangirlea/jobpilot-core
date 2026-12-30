@@ -5,7 +5,7 @@ import {ErrorMessage} from "@/components/UI";
 import {api} from "@/lib/api";
 import type {Timeline as Events,TimelineEvent} from "@/lib/types";
 
-const actors={"":"",user:"You",agent:"An assistant with your token",sender:"JobPilot's sender",jobpilot:"JobPilot",external:"Imported"};
+const actors={"":"",user:"You",agent:"An assistant",sender:"JobPilot's sender",jobpilot:"JobPilot",external:"Imported"};
 // What an event proves, where that is not simply that it was done here.
 const proof={recorded:"",reported:"Reported",attempted:"Attempt",accepted:"Accepted by the form",unconfirmed:"Not confirmed",failed:"Not sent"};
 const tone:Record<string,string>={accepted:"bg-emerald-50 text-emerald-800",unconfirmed:"bg-amber-100 text-amber-900",failed:"bg-red-50 text-red-800"};
@@ -17,6 +17,7 @@ function Event({event}:{event:TimelineEvent}){
     <p className="font-medium">{event.summary}{proof[event.certainty]&&<span className={`ml-2 inline-block rounded-lg px-2 py-0.5 text-xs font-semibold ${tone[event.certainty]||"bg-black/5 text-ink/70"}`}>{proof[event.certainty]}</span>}</p>
     <p className="muted text-xs">{by.join(" · ")}</p>
     {event.detail&&<p className="mt-1">{event.detail}</p>}
+    {event.correction_id&&<p className="muted mt-1 text-xs">Proposal {event.correction_id.slice(0,8)}</p>}
     {event.cv&&<p className="mt-1"><Link className="underline" href={`/cv?open=${encodeURIComponent(event.cv.document_id)}`}>CV{event.cv.fingerprint&&` version ${event.cv.fingerprint.slice(0,8)}`}</Link></p>}
     {event.evidence_kind&&<p className="muted mt-1">Evidence: {event.evidence_kind.replaceAll("_"," ")}. The imported record holds the rest.</p>}
   </li>;

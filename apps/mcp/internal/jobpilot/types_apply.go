@@ -134,42 +134,66 @@ type SentCV struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// OutboxCorrection is wording proposed for the cover letter or one answer.
+type OutboxCorrection struct {
+	ID         string     `json:"id"`
+	Target     string     `json:"target"`
+	Field      string     `json:"field,omitempty"`
+	Label      string     `json:"label,omitempty"`
+	Text       string     `json:"text"`
+	Selections []string   `json:"selections,omitempty"`
+	Basis      string     `json:"basis"`
+	ProposedBy string     `json:"proposed_by"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	DecidedAt  *time.Time `json:"decided_at,omitempty"`
+}
+
 type OutboxDetail struct {
 	OutboxSummary
-	CV                *OutboxCV      `json:"cv,omitempty"`
-	SentCV            *SentCV        `json:"sent_cv,omitempty"`
-	ApplicationID     string         `json:"application_id,omitempty"`
-	CVDocumentID      string         `json:"cv_document_id,omitempty"`
-	CoverLetter       string         `json:"cover_letter"`
-	CoverLetterSource string         `json:"cover_letter_source"`
-	Answers           []OutboxAnswer `json:"answers"`
-	CVPreview         map[string]any `json:"cv_preview,omitempty"`
-	Error             string         `json:"error,omitempty"`
+	// Version names the entry's present content, for a proposed correction.
+	Version           int64              `json:"version"`
+	Corrections       []OutboxCorrection `json:"corrections,omitempty"`
+	CV                *OutboxCV          `json:"cv,omitempty"`
+	SentCV            *SentCV            `json:"sent_cv,omitempty"`
+	ApplicationID     string             `json:"application_id,omitempty"`
+	CVDocumentID      string             `json:"cv_document_id,omitempty"`
+	CoverLetter       string             `json:"cover_letter"`
+	CoverLetterSource string             `json:"cover_letter_source"`
+	Answers           []OutboxAnswer     `json:"answers"`
+	// LeftBlank are the form's voluntary personal questions, which only the
+	// user answers, on the employer's form.
+	LeftBlank []string       `json:"left_blank,omitempty"`
+	CVPreview map[string]any `json:"cv_preview,omitempty"`
+	Error     string         `json:"error,omitempty"`
 }
 
 // OutboxEntry is the wire shape the API returns.
 type OutboxEntry struct {
-	ID                string         `json:"id"`
-	JobID             string         `json:"job_id"`
-	ApplicationID     string         `json:"application_id,omitempty"`
-	Status            string         `json:"status"`
-	Channel           string         `json:"channel"`
-	ATSProvider       string         `json:"ats_provider,omitempty"`
-	CVDocumentID      string         `json:"cv_document_id,omitempty"`
-	CVDecision        string         `json:"cv_decision,omitempty"`
-	CoverLetter       string         `json:"cover_letter"`
-	CoverLetterSource string         `json:"cover_letter_source"`
-	Form              map[string]any `json:"form,omitempty"`
-	Answers           []OutboxAnswer `json:"answers"`
-	Blockers          []string       `json:"blockers"`
-	Notices           []string       `json:"notices"`
-	NeedsReview       int            `json:"needs_review"`
-	Error             string         `json:"error,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
-	Job               *Job           `json:"job,omitempty"`
-	CV                *OutboxCV      `json:"cv,omitempty"`
-	SentCV            *SentCV        `json:"sent_cv,omitempty"`
+	ID                string             `json:"id"`
+	JobID             string             `json:"job_id"`
+	ApplicationID     string             `json:"application_id,omitempty"`
+	Status            string             `json:"status"`
+	Channel           string             `json:"channel"`
+	ATSProvider       string             `json:"ats_provider,omitempty"`
+	CVDocumentID      string             `json:"cv_document_id,omitempty"`
+	CVDecision        string             `json:"cv_decision,omitempty"`
+	CoverLetter       string             `json:"cover_letter"`
+	CoverLetterSource string             `json:"cover_letter_source"`
+	Form              map[string]any     `json:"form,omitempty"`
+	Answers           []OutboxAnswer     `json:"answers"`
+	Blockers          []string           `json:"blockers"`
+	Notices           []string           `json:"notices"`
+	NeedsReview       int                `json:"needs_review"`
+	Error             string             `json:"error,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	UpdatedAt         time.Time          `json:"updated_at"`
+	Job               *Job               `json:"job,omitempty"`
+	CV                *OutboxCV          `json:"cv,omitempty"`
+	SentCV            *SentCV            `json:"sent_cv,omitempty"`
+	Version           int64              `json:"version"`
+	Corrections       []OutboxCorrection `json:"corrections,omitempty"`
 }
 
 func summarizeOutbox(x OutboxEntry) OutboxSummary {
@@ -192,12 +216,19 @@ func detailOutbox(x OutboxEntry) OutboxDetail {
 		OutboxSummary: summarizeOutbox(x), ApplicationID: x.ApplicationID,
 		CVDocumentID: x.CVDocumentID, CV: x.CV, SentCV: x.SentCV, CoverLetter: x.CoverLetter,
 		CoverLetterSource: x.CoverLetterSource, Answers: x.Answers, Error: x.Error,
+		Version: x.Version, Corrections: x.Corrections,
 	}
 	if out.Answers == nil {
 		out.Answers = []OutboxAnswer{}
 	}
 	if preview, ok := x.Form["cv_preview"].(map[string]any); ok {
 		out.CVPreview = preview
+	}
+	skipped, _ := x.Form["skipped"].([]any)
+	for _, label := range skipped {
+		if label, ok := label.(string); ok {
+			out.LeftBlank = append(out.LeftBlank, label)
+		}
 	}
 	return out
 }
