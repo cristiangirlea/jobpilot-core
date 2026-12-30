@@ -8,6 +8,7 @@ deployed commit.
 
 ## [Unreleased]
 
+- Applications: a timeline on the application page and in the outbox shows what happened to an application, in order, and what each event proves: recorded here, reported, attempted, accepted by the employer's form, not confirmed or failed; an attempt without an answer is never called sent, and an unknown date stays unknown; `get_application` returns the newest events; stop the older API before applying migration 050, and update the API, the web app and the MCP server together (#202)
 - Application history: an earlier application says whether the CV it was sent with can still be used, and while you review an application you can preview that CV and use it again; choosing it takes back an approval given with another CV; update the API, the web app and the MCP server together (#199)
 - External history: later outcomes of an imported application (interview, rejected, offer, withdrawn) are added beside the record, which itself never changes; the latest one is shown, or that the evidence leaves it open; MCP has `add_external_outcome` for it; the database needs migration 049, and the API, the web app and the MCP server are updated together (#198)
 - Discovery: scoring new jobs for the other accounts no longer holds up the next run and the link checks (#197)
