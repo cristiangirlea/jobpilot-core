@@ -22,7 +22,7 @@ func (a applicant) fileCV(kind, name, family string) models.CVDocument {
 	a.t.Helper()
 	data := []byte("%PDF-1.4 " + name + a.run)
 	sum := sha256.Sum256(data)
-	doc, err := a.st.SaveCV(a.ctx, a.user.ID, models.CVDocument{Kind: kind, Label: name, Filename: name + ".pdf", Format: "pdf", RoleFamily: family, Fingerprint: hex.EncodeToString(sum[:])}, data)
+	doc, err := a.st.SaveCV(a.ctx, a.user.ID, models.CVDocument{Kind: kind, Label: name, Filename: name + ".pdf", Format: "pdf", RoleFamily: family, Fingerprint: hex.EncodeToString(sum[:]), Parsed: map[string]any{"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}}}}, data)
 	if err == nil {
 		doc, err = a.st.SetCVApproval(a.ctx, a.user.ID, doc.ID, true)
 	}

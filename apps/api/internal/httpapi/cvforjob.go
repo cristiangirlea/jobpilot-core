@@ -57,6 +57,75 @@ type cvDecision struct {
 	CV        models.CVDocument
 	Preview   *cv.Tailored
 	Approved  bool
+	// Refusal is why this application cannot carry an approved CV: the profile
+	// and the uploaded CV no longer back it.
+	Refusal string
+}
+
+// refuseUnbacked holds back a decision for an approved CV that nothing backs
+// now. The CV keeps its approval: other applications may carry it.
+func (s *Server) refuseUnbacked(ctx context.Context, uid string, decision cvDecision) (cvDecision, error) {
+	if !decision.Approved {
+		return decision, nil
+	}
+	refusal, err := s.Store.CVUnbackedBlocker(ctx, uid, decision.CV)
+	if err != nil {
+		return cvDecision{}, err
+	}
+	if refusal != "" {
+		decision.Approved, decision.Refusal, decision.Reason = false, refusal, refusal
+	}
+	return decision, nil
+}
+
+// tailoredFile is a CV written for one job, and what is stored beside it.
+type tailoredFile struct {
+	tailored    cv.Tailored
+	data        []byte
+	text        string
+	parsed      map[string]any
+	fingerprint string
+}
+
+func (s *Server) tailorCV(ctx context.Context, profile models.Profile, job models.JobWithMatch, baseText string) (tailoredFile, error) {
+	tailored := cv.Tailor(ctx, s.llmFor(ctx), profile, job.Job, job.Match, baseText)
+	data, err := cv.RenderPDF(tailored)
+	if err != nil {
+		return tailoredFile{}, err
+	}
+	text, review := cv.ReviewPDF(data, tailored, profile, baseText, job.Job)
+	sum := sha256.Sum256(data)
+	return tailoredFile{tailored, data, text, map[string]any{
+		"tailored": tailoredMap(tailored), "text_layer": review,
+		"blockers": review.Blockers, "warnings": review.Warnings(),
+	}, hex.EncodeToString(sum[:])}, nil
+}
+
+// restoreParts gives a CV the user chose, stored before its parts were kept,
+// the parts of the same file written again. A file that comes out otherwise
+// changes nothing: the choice stays, held back.
+func (s *Server) restoreParts(ctx context.Context, uid string, decision cvDecision, job models.JobWithMatch, profile models.Profile) (cvDecision, error) {
+	base, err := s.Store.LatestBaseCV(ctx, uid)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return cvDecision{}, err
+	}
+	written, err := s.tailorCV(ctx, profile, job, base.ExtractedText)
+	if err != nil {
+		return cvDecision{}, err
+	}
+	if written.fingerprint != decision.CV.Fingerprint {
+		return decision, nil
+	}
+	again := decision.CV
+	again.Parsed, again.ExtractedText, again.FactsAsOf = written.parsed, written.text, profile.FactsAsOf
+	refreshed, err := s.Store.RefreshCVReview(ctx, uid, again)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return decision, nil // deleted or replaced meanwhile
+	}
+	if err != nil {
+		return cvDecision{}, err
+	}
+	return s.refuseUnbacked(ctx, uid, cvDecision{Decision: decision.Decision, Reason: keptChoice, CV: refreshed, Approved: refreshed.Approved})
 }
 
 // decideCV chooses which CV an application should carry, generating one when
@@ -106,18 +175,11 @@ func (s *Server) decideCV(ctx context.Context, uid string, job models.JobWithMat
 	}
 
 	// 3. Build one. It is stored unapproved, so it cannot be sent yet.
-	tailored := cv.Tailor(ctx, s.llmFor(ctx), profile, job.Job, job.Match, baseText)
-	data, err := cv.RenderPDF(tailored)
+	written, err := s.tailorCV(ctx, profile, job, baseText)
 	if err != nil {
 		return cvDecision{}, err
 	}
-	text, review := cv.ReviewPDF(data, tailored, profile, baseText, job.Job)
-	parsed := map[string]any{
-		"tailored": tailoredMap(tailored), "text_layer": review,
-		"blockers": review.Blockers, "warnings": review.Warnings(),
-	}
-	sum := sha256.Sum256(data)
-	fingerprint := hex.EncodeToString(sum[:])
+	tailored, data, text, parsed, fingerprint := written.tailored, written.data, written.text, written.parsed, written.fingerprint
 
 	// An identical file may already be approved from an earlier job; reuse that
 	// approval rather than resetting it by saving over the row.
@@ -132,11 +194,11 @@ func (s *Server) decideCV(ctx context.Context, uid string, job models.JobWithMat
 			return cvDecision{}, err
 		}
 		if err == nil && refreshed.Approved {
-			return cvDecision{
+			return s.refuseUnbacked(ctx, uid, cvDecision{
 				Decision:  decisionReused,
 				Reason:    "This posting produces a CV identical to one you already approved.",
 				Alignment: alignment, CV: refreshed, Approved: true,
-			}, nil
+			})
 		}
 	}
 
@@ -164,11 +226,11 @@ func (s *Server) decideCV(ctx context.Context, uid string, job models.JobWithMat
 		return cvDecision{}, err
 	}
 	if saved.Approved {
-		return cvDecision{
+		return s.refuseUnbacked(ctx, uid, cvDecision{
 			Decision:  decisionReused,
 			Reason:    "This posting produces a CV identical to one you already approved.",
 			Alignment: alignment, CV: saved, Approved: true,
-		}, nil
+		})
 	}
 	var reason string
 	switch {

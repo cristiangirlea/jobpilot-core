@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"jobpilot/core/api/internal/models"
@@ -13,6 +15,21 @@ const answerColumns = `id,question_key,question_text,question_normalized,answer,
 // ErrAnswerScopeNeedsJob is returned when an answer is narrowed to one job
 // without saying which.
 var ErrAnswerScopeNeedsJob = errors.New("An answer for one job only needs the job it is for.")
+
+// ErrAnswerChanged refuses a review of an answer stored again since it was read.
+var ErrAnswerChanged = errors.New("This answer changed since you read it, so nothing was approved. Check it as it is now.")
+
+// ErrDraftMoved refuses the approval of a draft for an application that no
+// longer carries it as it was read.
+var ErrDraftMoved = errors.New("This application changed since you read it, so nothing was approved. Check it as it is now.")
+
+// CarriedIn names a prepared application, the version of it the user read, and
+// the field that carries an answer there.
+type CarriedIn struct {
+	ID      string `json:"id"`
+	Version int64  `json:"version"`
+	Field   string `json:"field"`
+}
 
 // ErrAnswerScopeTaken is returned when the scope an answer is moved to already
 // holds an answer to the same question.
@@ -217,30 +234,67 @@ func (s *Store) ListAnswers(ctx context.Context, userID, status string) ([]model
 // written for. Approved applications carrying the answer follow the change
 // (syncAnswerApproval).
 func (s *Store) UpdateAnswer(ctx context.Context, userID, id, answer string, approved bool, scope, jobID string) (models.AnswerEntry, error) {
-	entry, err := scanAnswer(s.DB.QueryRow(ctx, `UPDATE answer_bank
+	return s.UpdateAnswerAsRead(ctx, userID, id, answer, approved, scope, jobID, nil, nil)
+}
+
+// UpdateAnswerAsRead is UpdateAnswer for the answer as it was stored at asOf,
+// its updated_at when the user read it; ErrAnswerChanged when it is another
+// one by now. With in, that application must still carry the answer as it was
+// read, and stays as it is until the answer is stored; ErrDraftMoved otherwise.
+func (s *Store) UpdateAnswerAsRead(ctx context.Context, userID, id, answer string, approved bool, scope, jobID string, asOf *time.Time, in *CarriedIn) (models.AnswerEntry, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return models.AnswerEntry{}, err
+	}
+	defer tx.Rollback(ctx)
+	var carried models.OutboxAnswer
+	if in != nil {
+		// The application before the answer, as its own approval locks them.
+		carrying, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, in.ID))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return models.AnswerEntry{}, err
+		}
+		at := slices.IndexFunc(carrying.Answers, func(a models.OutboxAnswer) bool { return a.Field == in.Field && a.EntryID == id })
+		if err != nil || carrying.Version != in.Version || at < 0 {
+			return models.AnswerEntry{}, ErrDraftMoved
+		}
+		carried = carrying.Answers[at]
+	}
+	entry, err := scanAnswer(tx.QueryRow(ctx, `UPDATE answer_bank
 		SET answer=COALESCE(NULLIF($3,''),answer), approved=$4, source=CASE WHEN $3='' OR `+sameWording("$3", "$7")+` THEN source ELSE 'human' END,
 			scope=COALESCE(NULLIF($5,''),scope), job_id=COALESCE(NULLIF($6,'')::uuid,job_id), updated_at=now()
 		WHERE user_id=$1 AND id=$2 AND (COALESCE(NULLIF($5,''),scope)<>'job' OR COALESCE(NULLIF($6,'')::uuid,job_id) IS NOT NULL)
-		RETURNING `+answerColumns, userID, id, answer, approved, scope, jobID, spaces))
+			AND ($8::timestamptz IS NULL OR updated_at=$8)
+		RETURNING `+answerColumns, userID, id, answer, approved, scope, jobID, spaces, asOf))
 	if isUniqueViolation(err) {
 		return models.AnswerEntry{}, ErrAnswerScopeTaken
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Either this user has no such answer, or the update refused to narrow
-		// it to a job it does not know.
-		var exists bool
-		if e := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM answer_bank WHERE user_id=$1 AND id=$2)`, userID, id).Scan(&exists); e != nil {
+		// Either this user has no such answer, or it changed, or the update
+		// refused to narrow it to a job it does not know.
+		var exists, changed bool
+		if e := tx.QueryRow(ctx, `SELECT count(*)>0, COALESCE(bool_or(updated_at<>$3), false) FROM answer_bank WHERE user_id=$1 AND id=$2`, userID, id, asOf).Scan(&exists, &changed); e != nil {
 			return models.AnswerEntry{}, e
+		}
+		if changed {
+			return models.AnswerEntry{}, ErrAnswerChanged
 		}
 		if exists {
 			return models.AnswerEntry{}, ErrAnswerScopeNeedsJob
 		}
 		return models.AnswerEntry{}, pgx.ErrNoRows
 	}
-	if err == nil {
-		s.syncAnswerApproval(ctx, userID, entry.ID)
+	if err == nil && in != nil && draftsAnother(entry, carried) {
+		return models.AnswerEntry{}, ErrDraftMoved // stored for another question since
 	}
-	return entry, err
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		return models.AnswerEntry{}, err
+	}
+	s.syncAnswerApproval(ctx, userID, entry.ID)
+	return entry, nil
 }
 
 // DeleteAnswer removes one answer; approved applications carrying it go back

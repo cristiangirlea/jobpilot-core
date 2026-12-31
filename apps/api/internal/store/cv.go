@@ -79,11 +79,24 @@ func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument
 	// The queued applications carrying the CV follow its approval in the same
 	// transaction, as SetCVApproval does: a re-upload clears it, and an entry
 	// already approved with this CV must not stay approved without it.
-	tx, err := s.DB.Begin(ctx)
-	if err != nil {
+	var saved models.CVDocument
+	save := func(tx pgx.Tx) (err error) {
+		saved, err = saveCVIn(ctx, tx, userID, doc, data, parsed, parent, keepApproved)
+		return err
+	}
+	if doc.Kind == "tailored" {
+		err = pgx.BeginFunc(ctx, s.DB, save)
+	} else {
+		// An upload is what tailored CVs are compared with.
+		err = s.withProfileLock(ctx, userID, save)
+	}
+	if err != nil && !errors.Is(err, ErrCVApproved) {
 		return models.CVDocument{}, err
 	}
-	defer tx.Rollback(ctx)
+	return saved, err
+}
+
+func saveCVIn(ctx context.Context, tx pgx.Tx, userID string, doc models.CVDocument, data, parsed []byte, parent any, keepApproved bool) (models.CVDocument, error) {
 	saved, err := scanCV(tx.QueryRow(ctx, `INSERT INTO cv_documents
 		(user_id,kind,label,filename,format,content_type,size_bytes,data,extracted_text,parsed,role_family,technologies,parent_id,fingerprint,approved,facts_as_of)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17)
@@ -93,6 +106,7 @@ func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument
 			extracted_text=EXCLUDED.extracted_text,
 			parsed=CASE WHEN cv_documents.kind='tailored' AND EXCLUDED.kind<>'tailored' THEN cv_documents.parsed ELSE EXCLUDED.parsed END,
 			role_family=EXCLUDED.role_family, technologies=EXCLUDED.technologies,
+			parent_id=CASE WHEN EXCLUDED.kind='tailored' THEN EXCLUDED.parent_id ELSE cv_documents.parent_id END,
 			approved=false, approved_at=NULL, updated_at=now(), facts_as_of=greatest(cv_documents.facts_as_of,EXCLUDED.facts_as_of)
 		WHERE NOT (cv_documents.approved AND ($16 OR cv_documents.kind='tailored' AND EXCLUDED.kind='tailored'))
 		RETURNING `+cvColumns,
@@ -108,15 +122,12 @@ func (s *Store) saveCV(ctx context.Context, userID string, doc models.CVDocument
 		if keepApproved {
 			return saved, ErrCVApproved
 		}
-		return saved, tx.Commit(ctx)
+		return saved, nil
 	}
 	if err != nil {
 		return models.CVDocument{}, err
 	}
-	if err := syncCVBlocker(ctx, tx, userID, saved); err != nil {
-		return models.CVDocument{}, err
-	}
-	return saved, tx.Commit(ctx)
+	return saved, syncCVBlocker(ctx, tx, userID, saved)
 }
 
 // ListCVs lists the user's CVs, approved ones first and then by age, at most
@@ -172,19 +183,46 @@ func (s *Store) CVFile(ctx context.Context, userID, id string) (models.CVDocumen
 
 // SetCVApproval records the user's decision. Approval is what makes a CV
 // eligible to be sent, so it is stored explicitly with its timestamp, and the
-// queued applications carrying the CV follow it in the same transaction.
+// queued applications carrying the CV follow it in the same transaction. It
+// does not look at what the CV says: an approval of the user's is ApproveCV.
 func (s *Store) SetCVApproval(ctx context.Context, userID, id string, approved bool) (models.CVDocument, error) {
-	tx, err := s.DB.Begin(ctx)
+	return s.setCVApproval(ctx, userID, id, approved, false)
+}
+
+// ApproveCV approves a CV, except a tailored one that says what the profile and
+// the uploaded CV do not back, which is refused with a CVRefusal. The profile
+// lock keeps a correction, and an uploaded CV that comes or goes, from landing
+// between that check and the approval.
+func (s *Store) ApproveCV(ctx context.Context, userID, id string) (models.CVDocument, error) {
+	return s.setCVApproval(ctx, userID, id, true, true)
+}
+
+func (s *Store) setCVApproval(ctx context.Context, userID, id string, approved, compare bool) (models.CVDocument, error) {
+	var doc models.CVDocument
+	err := s.withProfileLock(ctx, userID, func(tx pgx.Tx) (err error) {
+		doc, err = setCVApprovalIn(ctx, tx, userID, id, approved, compare)
+		return err
+	})
 	if err != nil {
 		return models.CVDocument{}, err
 	}
-	defer tx.Rollback(ctx)
+	return doc, nil
+}
+
+func setCVApprovalIn(ctx context.Context, tx pgx.Tx, userID, id string, approved, compare bool) (models.CVDocument, error) {
 	current, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id))
 	if err != nil {
 		return models.CVDocument{}, err
 	}
 	if blockers := cvReviewBlockers(current); approved && len(blockers) > 0 {
 		return models.CVDocument{}, fmt.Errorf("%w: %s", ErrCVReviewBlocked, strings.Join(blockers, " "))
+	}
+	if compare {
+		if unbacked, err := (&cvSources{db: tx, userID: userID}).unbacked(ctx, current); err != nil {
+			return models.CVDocument{}, err
+		} else if unbacked != "" {
+			return models.CVDocument{}, CVRefusal("This CV cannot be approved. " + unbacked + " Correct your profile, or upload a corrected CV, then prepare the application again.")
+		}
 	}
 	doc, err := scanCV(tx.QueryRow(ctx, `UPDATE cv_documents
 		SET approved=$3, approved_at=CASE WHEN $3 THEN now() ELSE NULL END, updated_at=now()
@@ -195,13 +233,11 @@ func (s *Store) SetCVApproval(ctx context.Context, userID, id string, approved b
 	if err != nil {
 		return models.CVDocument{}, err
 	}
-	if err := syncCVBlocker(ctx, tx, userID, doc); err != nil {
-		return models.CVDocument{}, err
-	}
-	return doc, tx.Commit(ctx)
+	return doc, syncCVBlocker(ctx, tx, userID, doc)
 }
 
 // RefreshCVReview preserves approved files and the original posting's review.
+// A CV without parts that can be compared gets them, since the file is the same.
 func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.CVDocument) (models.CVDocument, error) {
 	blockers := cvReviewBlockers(doc)
 	if blockers == nil {
@@ -211,14 +247,28 @@ func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.C
 	if err != nil {
 		return models.CVDocument{}, err
 	}
+	var parts []byte
+	if HasParts(doc) {
+		if parts, err = json.Marshal(doc.Parsed["tailored"]); err != nil {
+			return models.CVDocument{}, err
+		}
+	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return models.CVDocument{}, err
 	}
 	defer tx.Rollback(ctx)
+	current, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND id=$2 AND fingerprint=$3 FOR UPDATE`, userID, doc.ID, doc.Fingerprint))
+	if err != nil {
+		return models.CVDocument{}, err
+	}
+	if current.Kind != "tailored" || HasParts(current) {
+		parts = nil
+	}
 	// The same file written from the profile again states the facts of then.
-	current, err := scanCV(tx.QueryRow(ctx, `UPDATE cv_documents SET facts_as_of=greatest(facts_as_of,$4)
-		WHERE user_id=$1 AND id=$2 AND fingerprint=$3 RETURNING `+cvColumns, userID, doc.ID, doc.Fingerprint, doc.FactsAsOf))
+	current, err = scanCV(tx.QueryRow(ctx, `UPDATE cv_documents SET facts_as_of=greatest(facts_as_of,$3),
+			parsed=CASE WHEN $4::jsonb IS NULL THEN parsed ELSE coalesce(nullif(parsed,'null'::jsonb),'{}'::jsonb) || jsonb_build_object('tailored',$4::jsonb) END
+		WHERE user_id=$1 AND id=$2 RETURNING `+cvColumns, userID, doc.ID, doc.FactsAsOf, parts))
 	if err != nil {
 		return models.CVDocument{}, err
 	}
@@ -240,11 +290,10 @@ func (s *Store) RefreshCVReview(ctx context.Context, userID string, doc models.C
 // DeleteCV removes a CV and, as withdrawing its approval does, takes back the
 // approval of every application carrying it that has not been posted.
 func (s *Store) DeleteCV(ctx context.Context, userID, id string) error {
-	tx, err := s.DB.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+	return s.withProfileLock(ctx, userID, func(tx pgx.Tx) error { return deleteCVIn(ctx, tx, userID, id) })
+}
+
+func deleteCVIn(ctx context.Context, tx pgx.Tx, userID, id string) error {
 	var locked string
 	if err := tx.QueryRow(ctx, `SELECT id FROM cv_documents WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, id).Scan(&locked); err != nil {
 		return err
@@ -258,10 +307,8 @@ func (s *Store) DeleteCV(ctx context.Context, userID, id string) error {
 		WHERE user_id=$1 AND cv_document_id=$2 AND `+approvalStands, userID, id, CVDeletedNotice); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := tx.Exec(ctx, `DELETE FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id)
+	return err
 }
 
 // LatestBaseCV returns the user's uploaded CV that applications draw on: the
@@ -269,36 +316,51 @@ func (s *Store) DeleteCV(ctx context.Context, userID, id string) error {
 // supply facts for a tailored CV, which waits for approval itself; only an
 // approved one may be sent as it is.
 func (s *Store) LatestBaseCV(ctx context.Context, userID string) (models.CVDocument, error) {
-	return scanCV(s.DB.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents
+	return latestBaseCV(ctx, s.DB, userID)
+}
+
+func latestBaseCV(ctx context.Context, db profileDB, userID string) (models.CVDocument, error) {
+	return scanCV(db.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents
 		WHERE user_id=$1 AND kind='base' ORDER BY approved DESC, approved_at DESC NULLS LAST, created_at DESC LIMIT 1`, userID))
 }
 
 // ApprovedTailoredCVs returns approved tailored CVs for reuse, the ones written
 // for the same kind of role first. Only approved rows are returned, so an
-// unreviewed draft can never be attached to an application, and none from
-// before the last correction of the profile's facts.
+// unreviewed draft can never be attached to an application, none from before
+// the last correction of the profile's facts, and none that says what the
+// profile and the uploaded CV do not back.
 func (s *Store) ApprovedTailoredCVs(ctx context.Context, userID, roleFamily string, limit int) ([]models.CVDocument, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	rows, err := s.DB.Query(ctx, `SELECT `+cvColumns+` FROM cv_documents
-		WHERE user_id=$1 AND kind='tailored' AND approved
-			AND facts_as_of IS NOT DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1)
-		ORDER BY (role_family=$2) DESC, approved_at DESC NULLS LAST LIMIT $3`, userID, roleFamily, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	sources := cvSources{db: s.DB, userID: userID}
 	out := []models.CVDocument{}
-	for rows.Next() {
-		doc, scanErr := scanCV(rows)
-		if scanErr != nil {
-			return nil, scanErr
+	for offset := 0; ; offset += limit {
+		rows, err := s.DB.Query(ctx, `SELECT `+cvColumns+` FROM cv_documents
+			WHERE user_id=$1 AND kind='tailored' AND approved
+				AND facts_as_of IS NOT DISTINCT FROM (SELECT facts_corrected_at FROM user_profiles WHERE user_id=$1)
+			ORDER BY (role_family=$2) DESC, approved_at DESC NULLS LAST, id LIMIT $3 OFFSET $4`, userID, roleFamily, limit, offset)
+		if err != nil {
+			return nil, err
 		}
-		doc.ExtractedText = ""
-		out = append(out, doc)
+		page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (models.CVDocument, error) { return scanCV(row) })
+		if err != nil {
+			return nil, err
+		}
+		for _, doc := range page {
+			unbacked, err := sources.unbacked(ctx, doc)
+			if err != nil {
+				return nil, err
+			}
+			if unbacked == "" && len(out) < limit {
+				doc.ExtractedText = ""
+				out = append(out, doc)
+			}
+		}
+		if len(page) < limit || len(out) == limit {
+			return out, nil
+		}
 	}
-	return out, rows.Err()
 }
 
 // CVByFingerprint finds a stored CV by its exact bytes. Regenerating a CV that

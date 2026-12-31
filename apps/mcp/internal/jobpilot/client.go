@@ -71,6 +71,10 @@ const appliedFilterContract = 17
 // no file in such an upload; checking first gives the reason in plain words.
 const keepApprovedContract = 32
 
+// An older API approves a tailored CV without checking what it says against
+// the profile and the uploaded CV.
+const checkedCVContract = 49
+
 // contractUnknown means no health check has succeeded yet. Unknown counts as
 // compatible: an API that is unreachable at startup must not disable tools
 // that will work once it is up.
@@ -346,7 +350,8 @@ func (c *Client) send(ctx context.Context, method, path string, body, out any, t
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		if runes := []rune(message); len(runes) > maxErrorMessage {
+		// The API's own reason is never cut: it may name several things to fix.
+		if runes := []rune(message); problem.Error == "" && len(runes) > maxErrorMessage {
 			message = string(runes[:maxErrorMessage]) + "..."
 		}
 		return &APIError{Status: resp.StatusCode, Message: message, Code: problem.Code, NoRoute: noRoute}

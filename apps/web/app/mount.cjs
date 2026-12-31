@@ -11,15 +11,17 @@ const answer=(status,body)=>({ok:status<400,status,headers:{get:()=>null},json:a
 // over a fake fetch, until its effects have settled. strict runs each new effect,
 // its cleanup and the effect again, as React does on the development server.
 function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>true,strict=false,globals:more={},createElement}={}){
-  const modules=new Map(),slots=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
+  const modules=new Map(),slots=new Map(),setters=new Map(),stack=[],sent=[],moved=[];let effects=[],tree;const listeners=new Set(),timers=new Map();
   const hook=make=>{const c=stack.at(-1),k=`${c.key}#${c.n++}`;if(!slots.has(k))slots.set(k,make());return [slots.get(k),k]};
   const same=(a,b)=>a&&b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
   const useMemo=(make,deps)=>{const [s]=hook(()=>({}));if(!("value" in s)||!same(s.deps,deps)){s.value=make();s.deps=deps}return s.value};
   const react={useMemo,useCallback:(f,deps)=>useMemo(()=>f,deps),forwardRef:render=>props=>render(props,null),
-    useState(initial){const [v,k]=hook(()=>typeof initial==="function"?initial():initial);return [v,x=>slots.set(k,typeof x==="function"?x(slots.get(k)):x)]},
+    useState(initial){const [v,k]=hook(()=>typeof initial==="function"?initial():initial);if(!setters.has(k))setters.set(k,x=>slots.set(k,typeof x==="function"?x(slots.get(k)):x));return [v,setters.get(k)]},
     useRef:initial=>hook(()=>({current:initial}))[0],useId:()=>hook(()=>`id-${slots.size}`)[0],
     useEffect(run,deps){const [s]=hook(()=>({}));if(!s.ran||!same(s.deps,deps)){const first=!s.ran;s.ran=true;s.deps=deps;effects.push(()=>{s.clean?.();if(strict&&first)run()?.();const c=run();s.clean=typeof c==="function"?c:null})}}};
-  const location={pathname:"/page",search,hash,href:""},history={replaceState:(_state,_title,to)=>moved.push(to)};
+  const location={pathname:"/page",search,hash,href:""},before=[];
+  const at=to=>{moved.push(to);location.search=/\?[^#]*/.exec(to)?.[0]??""};
+  const history={replaceState:(_state,_title,to)=>at(to),pushState:(_state,_title,to)=>{before.push(location.search);at(to)}};
   const kept={jobpilot_token:"session"},element=(type,props,key)=>({type,props,key});
   let timer=0;
   const listening={addEventListener:(type,run)=>listeners.add({type,run}),removeEventListener:(type,run)=>listeners.forEach(l=>l.type===type&&l.run===run&&listeners.delete(l))};
@@ -56,6 +58,8 @@ function mount(file,respond,{search="",hash="",params={id:"x-1"},confirm=()=>tru
   const leave=()=>slots.forEach(s=>s?.clean?.());
   const render=()=>{effects=[];tree=element(Page,{});return text(tree,"")};
   return {sent,moved,kept,location,fire,timers,leave,
+    // The browser's Back, to the address before the last one pushed.
+    back(){if(!before.length)throw new Error("nothing to go back to");location.search=before.pop();fire("popstate");return this.run()},
     show(seen){page.hidden=!seen;fire("visibilitychange")},
     // Lets that much time pass once: every timer due by then runs.
     async pass(ms){const due=[...timers].filter(([,t])=>t.after<=ms);for(const [id,t] of due){timers.delete(id);t.run()}await settle();return due.length},

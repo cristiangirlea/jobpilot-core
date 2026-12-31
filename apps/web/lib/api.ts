@@ -35,6 +35,13 @@ async function send(path:string,options:RequestInit={}){
   if((options.method||"GET")!=="GET")changed();
   return {data,response};
 }
+// apiAs asks as the account a page shows, or not at all: another tab may have
+// signed in as someone else, also while the answer was on its way.
+export async function apiAs<T>(session:string|null,path:string,options?:RequestInit){
+  const same=()=>{if(token()!==session)throw new Error("This page shows an account that is no longer signed in here. Reload it.")};
+  same();const answer=await api<T>(path,options);same();
+  return answer;
+}
 // notRescored is true for the API's answer when a change was saved but the
 // matches could not be re-scored: its message then says all there is to say.
 export const notRescored=(e:unknown)=>e instanceof Error&&(e as Error&{code?:string}).code==="not_rescored";

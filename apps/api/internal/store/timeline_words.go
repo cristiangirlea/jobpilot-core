@@ -11,7 +11,7 @@ import (
 // is one of JobPilot's own sentences, and evidence is named by its kind.
 
 // ownNotices are the sentences that take an approval back.
-var ownNotices = []string{ApprovalWithdrawnNotice, CVWithdrawnNotice, CVDeletedNotice, CVChoiceNotice, CVOldFactsNotice, cvDeletedReplaced,
+var ownNotices = []string{ApprovalWithdrawnNotice, CVWithdrawnNotice, CVDeletedNotice, CVChoiceNotice, CVOldFactsNotice, cvDeletedReplaced, CVUnbackedNotice,
 	AnswerWithdrawnNotice, ProfileAnswerNotice, SimilarAnswerNotice, SelectionsNotice, factsDuringNotice, factsWithdrawnNotice, CorrectionWithdrawnNotice}
 
 // changedSinceApproval stands for a refusal that names an answer or a posting.

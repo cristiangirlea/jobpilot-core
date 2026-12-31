@@ -46,7 +46,7 @@ func TestApprovingNeedsABrowserSessionAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cv, err := st.SaveCV(ctx, user.ID, models.CVDocument{Kind: "tailored", Filename: "cv.pdf", Format: "pdf", Approved: true, Fingerprint: "consent-" + run}, []byte("%PDF-1.4 test"))
+	cv, err := st.SaveCV(ctx, user.ID, models.CVDocument{Kind: "tailored", Filename: "cv.pdf", Format: "pdf", Approved: true, Fingerprint: "consent-" + run, Parsed: map[string]any{"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}}}}, []byte("%PDF-1.4 test"))
 	if err != nil {
 		t.Fatal(err)
 	}

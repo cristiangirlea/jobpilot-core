@@ -135,7 +135,9 @@ func TestTailoredSummaryTreatsTheTargetRoleAsData(t *testing.T) {
 
 func TestTailoredSummaryFromBackup(t *testing.T) {
 	client := llm.New(&summaryProvider{err: llm.ErrUnavailable}, nil, 0, 0).WithBackup(&summaryProvider{})
-	got := Tailor(t.Context(), client, testProfile(), testJob(), models.Evaluation{}, "")
+	profile := testProfile()
+	profile.Summary += " I build Go services."
+	got := Tailor(t.Context(), client, profile, testJob(), models.Evaluation{}, "")
 	if got.SummarySource != "ai_backup" || got.Summary != "I build Go services." {
 		t.Fatalf("backup summary: %q from %q", got.Summary, got.SummarySource)
 	}

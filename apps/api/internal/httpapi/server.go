@@ -267,7 +267,17 @@ import (
 //	47: a job already applied to, here or by an earlier application to the
 //	   same posting on a known employer board, is not composed, approved or
 //	   sent (409); GET /api/jobs/{id} says why in earlier_application.
-//	48: a question in one of a closed set of German wordings has a key: a
+//	48: an application of a job the user's rules refuse takes no other CV
+//	   (409), as it takes no approval.
+//	49: POST /api/cv/{id}/approve refuses (409) a tailored CV that states
+//	   what neither the profile nor the CV it was written from does, or whose
+//	   dates or years they contradict, or whose parts were not stored;
+//	   approving and sending an application that carries such a CV is
+//	   refused too, it is not reused, and preparing an application with it
+//	   names the reason in blockers. GET /api/cv/{id} says of a tailored CV
+//	   what it changed, line by line with the evidence, in changes. A
+//	   drafted summary keeps only the sentences the facts back.
+//	50: a question in one of a closed set of German wordings has a key: a
 //	   language at a level (language_level, "Sprichst du Deutsch auf B2/C1
 //	   Niveau?"), a location gate (located_in, "Hast du einen festen
 //	   Wohnsitz in Deutschland?") and how the user found the employer
@@ -277,6 +287,17 @@ import (
 //	   "Nein", and an approved "Yes" or "No" takes the option "Ja" or "Nein",
 //	   and the other way round. An answer reused by kind for free text comes
 //	   from a question in the same language, English or German.
+//
+// Additions at contract 48: GET /api/outbox/{id} carries review: the status
+// recorded for the application, whether the job is rejected now, every reason
+// beside its blockers and a closed posting an approval would be refused for,
+// the fields that take only the user's saved answer, how each stored draft
+// stands and when it was last changed, and whether a failed application may
+// have reached the employer. earlier_application is said of an open entry too.
+// PATCH /api/answers/{id} takes updated_at, and is a 409 when the answer
+// changed since; and outbox, the id, version and field of the application a
+// draft is approved from, and is a 409 with code outbox_changed when that
+// application no longer carries it so.
 //
 // Additions at contract 47: GET /api/jobs/{id} names the user's other open
 // listings of the same posting in other_listings.
@@ -326,7 +347,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 48
+const Contract = 50
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

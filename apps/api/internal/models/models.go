@@ -492,15 +492,46 @@ type OutboxEntry struct {
 	SentCV            *SentCV        `json:"sent_cv,omitempty"` // of a sent entry only
 	// Corrections are the latest wordings proposed for its letter and answers, the open ones first.
 	Corrections []OutboxCorrection `json:"corrections,omitempty"`
+	// Review is set when one entry is read by itself.
+	Review *OutboxReview `json:"review,omitempty"`
 	// FactsAsOf is Profile.FactsAsOf of the profile an entry being stored was written from.
 	FactsAsOf *time.Time `json:"-"`
-	// Why a failed entry is not to be finished by hand either.
+	// Why a failed entry is not to be finished by hand either, and, on an open
+	// one read by itself, why it is not to be approved.
 	EarlierApplication string `json:"earlier_application,omitempty"`
 	// CorrectionsKnown and CorrectionsDropped are, of an entry being stored, the
 	// ids of the accepted corrections it was prepared with and of those it left out.
 	CorrectionsKnown   []string `json:"-"`
 	CorrectionsDropped []string `json:"-"`
 }
+
+// OutboxReview is what stands between an entry and its approval now, beyond
+// its blockers and the closing of its posting, which the entry itself says.
+type OutboxReview struct {
+	ApplicationStatus string   `json:"application_status"` // what the user recorded of the application, "" without one
+	Rejected          bool     `json:"rejected"`           // the user's rules refuse the job, so nothing but removing it is left
+	Refusals          []string `json:"refusals"`           // every other reason an approval would be refused
+	OwnAnswers        []string `json:"own_answers"`        // fields that take the user's saved answer, and no proposed wording
+	// Drafts says of each field with a drafted answer how the stored draft
+	// stands: waiting or approved with the wording carried, or changed since.
+	Drafts map[string]OutboxDraft `json:"drafts"`
+	// MayHaveArrived is set on a failed entry nobody confirmed or refused.
+	MayHaveArrived bool `json:"may_have_arrived"`
+}
+
+// OutboxDraft is the stored draft an answer carries. UpdatedAt names it as it
+// is now, for approving exactly that.
+type OutboxDraft struct {
+	State     string    `json:"state"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// States of a drafted answer in OutboxReview.
+const (
+	DraftWaiting  = "waiting"
+	DraftApproved = "approved"
+	DraftChanged  = "changed"
+)
 
 // Targets and states of an OutboxCorrection.
 const (

@@ -543,26 +543,37 @@ func matchRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string) (OutboxR
 // approved now, or "". notice is what to leave on an entry that goes back to
 // review for it.
 func contentRefusal(ctx context.Context, tx pgx.Tx, userID string, entry models.OutboxEntry) (refusal OutboxRefusal, notice string, err error) {
-	if entry.CVDocumentID == "" {
-		return CVDeletedNotice, CVDeletedNotice, nil
-	}
-	var kind string
-	var cvApproved bool
-	err = tx.QueryRow(ctx, `SELECT kind, approved FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, entry.CVDocumentID).Scan(&kind, &cvApproved)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return CVDeletedNotice, CVDeletedNotice, nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	if !cvApproved {
-		return OutboxRefusal(cvBlocker(kind)), CVWithdrawnNotice, nil
+	if refusal, notice, err := cvRefusal(ctx, tx, userID, entry.CVDocumentID); err != nil || refusal != "" {
+		return refusal, notice, err
 	}
 	subject := subjectOnce(ctx, tx, userID, entry.JobID)
 	for _, answer := range entry.Answers {
 		if refusal, err := answerRefusal(ctx, tx, userID, entry.JobID, answer, subject); err != nil || refusal != "" {
 			return refusal, refusalNotice(answer, refusal), err
 		}
+	}
+	return "", "", nil
+}
+
+// cvRefusal is contentRefusal for the CV alone.
+func cvRefusal(ctx context.Context, tx pgx.Tx, userID, id string) (refusal OutboxRefusal, notice string, err error) {
+	if id == "" {
+		return CVDeletedNotice, CVDeletedNotice, nil
+	}
+	doc, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND id=$2`, userID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CVDeletedNotice, CVDeletedNotice, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if !doc.Approved {
+		return OutboxRefusal(cvBlocker(doc.Kind)), CVWithdrawnNotice, nil
+	}
+	if unbacked, err := (&cvSources{db: tx, userID: userID}).blocker(ctx, doc); err != nil {
+		return "", "", err
+	} else if unbacked != "" {
+		return OutboxRefusal(unbacked), CVUnbackedNotice, nil
 	}
 	return "", "", nil
 }
@@ -693,7 +704,7 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 			}
 			return OutboxRefusal(fmt.Sprintf("A required question carries a drafted answer you have not approved: %q. Approve it in the answer bank first.", answer.Label)), nil
 		}
-		if (exact || ownTextOnly(banked.QuestionText)) && !answers.SameQuestion(banked.QuestionText, answer.Label) {
+		if draftsAnother(banked, answer) {
 			return otherQuestionRefusal(answer.Label), nil
 		}
 		// Drafts for several jobs can share one bank entry; approving it for
@@ -701,19 +712,29 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 		if refusal, err := reachRefusal(ctx, tx, jobID, banked, answers.SourceBank, answer.Label); err != nil || refusal != "" {
 			return refusal, err
 		}
-		fitted, selected := banked.Answer, []string(nil)
-		// One prepared before the list existed holds the draft's own text.
-		if len(answer.Selections) > 0 {
-			fitted, selected, _ = answers.Fit(answer.Label, banked.Answer, answer.Options, answer.Type)
-		}
-		if !sameSent(fitted, selected, answer) {
+		if !carriesDraft(banked, answer) {
 			return OutboxRefusal(fmt.Sprintf("You changed your answer to %q after this application was prepared. Prepare it again so it carries the answer you approved.", answer.Label)), nil
-		}
-		if kind, _ := answers.Carries(banked.QuestionText, answer.Label, banked.Answer, fitted, answer.Options); !kind {
-			return otherQuestionRefusal(answer.Label), nil
 		}
 	}
 	return "", nil
+}
+
+// draftsAnother says whether the stored draft is for another question than the
+// one answer is given to, and cannot serve both.
+func draftsAnother(banked models.AnswerEntry, answer models.OutboxAnswer) bool {
+	exact := answers.OwnAnswerOnly(answer.Label, answer.Options) || ownTextOnly(answer.Label) || ownTextOnly(banked.QuestionText)
+	kind, _ := answers.Carries(banked.QuestionText, answer.Label, banked.Answer, answer.Answer, answer.Options)
+	return !kind || exact && !answers.SameQuestion(banked.QuestionText, answer.Label)
+}
+
+// carriesDraft says whether answer still carries the wording of its stored draft.
+func carriesDraft(banked models.AnswerEntry, answer models.OutboxAnswer) bool {
+	fitted, selected := banked.Answer, []string(nil)
+	// One prepared before the list existed holds the draft's own text.
+	if len(answer.Selections) > 0 {
+		fitted, selected, _ = answers.Fit(answer.Label, banked.Answer, answer.Options, answer.Type)
+	}
+	return sameSent(fitted, selected, answer)
 }
 
 // refusalNotice tells the user why a refused answer took an approval back.
@@ -813,8 +834,8 @@ func lockedBankAnswer(ctx context.Context, tx pgx.Tx, userID, id string) (models
 	if id == "" {
 		return banked, false, nil
 	}
-	err := tx.QueryRow(ctx, `SELECT question_text, answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
-		userID, id).Scan(&banked.QuestionText, &banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies)
+	err := tx.QueryRow(ctx, `SELECT question_text, answer, approved, scope, COALESCE(job_id::text,''), role_family, technologies, updated_at FROM answer_bank WHERE user_id=$1 AND id=$2 FOR SHARE`,
+		userID, id).Scan(&banked.QuestionText, &banked.Answer, &banked.Approved, &banked.Scope, &banked.JobID, &banked.RoleFamily, &banked.Technologies, &banked.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return banked, false, nil
 	}

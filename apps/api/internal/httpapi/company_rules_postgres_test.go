@@ -80,6 +80,10 @@ func TestAnExclusionHoldsWhenTheRescoreFailsPostgres(t *testing.T) {
 				t.Errorf("%s %s = %d %s, want 409", x.method, x.path, w.Code, w.Body)
 			}
 		}
+		var held models.OutboxEntry
+		if w := call(t, h, "GET", "/api/outbox/"+p.entry, session, ""); json.Unmarshal(w.Body.Bytes(), &held) != nil || held.Review == nil || !held.Review.Rejected {
+			t.Errorf("the prepared application must say its job is refused, got %s", w.Body)
+		}
 		if got := read(t, other.ID, p.job); got.Match.Rejected || got.Job.ApplyURL == "" {
 			t.Fatalf("another account's match must not change, got %+v", got.Match)
 		}

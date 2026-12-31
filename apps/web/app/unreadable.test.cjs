@@ -58,6 +58,25 @@ test("an opened CV whose details cannot be read says so instead of loading for e
   }
 });
 
+test("a tailored CV is approved only once its details are shown, and says what it changed",async()=>{
+  const tailored={...cv,kind:"tailored",filename:"tailored.pdf"},wording="Builds payment services.";
+  const details={...tailored,parsed:{tailored:{summary:wording,skills:[],experiences:[],education:[],contact:[],certifications:[],languages:[],missing:[],highlighted:[]}},
+    changes:{base:{kind:"cv",id:"b-1",filename:"base.pdf"},proposed:{kind:"cv",id:"x-1",filename:"tailored.pdf"},blockers:[],warnings:[],stale:[],
+      sections:[{title:"Summary",status:"changed",lines:[{kind:"reworded",text:"I build payment services.",before:wording,evidence:[{source:"cv",text:wording}]}]}]}};
+  let arrive;const held=new Promise(resolve=>{arrive=()=>resolve(answer(200,details))});
+  const open=stored=>mount("app/cv/page.tsx",request=>request==="GET /cv"?answer(200,[stored]):request==="GET /cv/x-1"?held:answer(200,admin),{search:"?open=x-1"});
+  const button=(page,label)=>page.find(n=>n.type==="button"&&n.props.children===label);
+  const page=open(tailored),approved=open({...tailored,approved:true});
+  await page.run();await approved.run();
+  assert.equal(button(page,"Approve for sending").props.disabled,true);
+  assert.ok(!button(approved,"Withdraw approval").props.disabled);
+  arrive();await settle();
+  assert.doesNotMatch(await page.run(),/Instead of/);
+  assert.ok(!button(page,"Approve for sending").props.disabled);
+  button(page,"What changed").props.onClick();
+  assert.match(await page.run(),/I build payment services\..*Instead of:.*Builds payment services\..*Based on.*your CV.*Builds payment services\./s);
+});
+
 test("a link to a CV is used up, or says the CV is gone, only when the list was read",async()=>{
   for(const [list,expected] of [[proxyPage(),message],[answer(500,{error:message}),message],[answer(200,[]),"That CV no longer exists."]]){
     const page=mount("app/cv/page.tsx",request=>request==="GET /cv"?list:answer(200,admin),{search:"?open=x-1"});

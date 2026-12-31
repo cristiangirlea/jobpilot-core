@@ -27,7 +27,10 @@ function page(state,respond,real=[]){
   vm.runInNewContext(compile(`${__dirname}/page.tsx`),{exports,JSON,Promise,Object,Error,Math,Date,require(name){
     if(name==="react")return react;
     if(name==="@/lib/api")return client;
-    if(name==="@/components/useMe")return {useMe:()=>null};
+    // Effects do not run here: the account is read, and so is what the application waits for.
+    if(name==="@/components/useMe")return {useMe:()=>({email_verified:true})};
+    if(name==="@/components/useReview")return {isDone:entry=>["sent","cancelled","sending"].includes(entry.status),
+      useReview:entry=>({entry,review:{application_status:"ready",rejected:false,refusals:[],own_answers:[],drafts:{},may_have_arrived:false},current:true,known:true,error:"",retry(){}})};
     if(real.includes(name)){const shown={};vm.runInNewContext(compile(`${__dirname}/../../${name.slice(2)}.tsx`),{exports:shown,require});return shown}
     if(name.startsWith("@/"))return new Proxy({},{get:(_,key)=>key});
     return require(name);

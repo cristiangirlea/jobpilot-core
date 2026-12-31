@@ -53,6 +53,7 @@ func TestOutboxApprovalAgainstPostgres(t *testing.T) {
 	newCV := func(name string, approved bool) models.CVDocument {
 		doc, err := st.SaveCV(ctx, ana.ID, models.CVDocument{
 			Kind: "tailored", Filename: name + ".pdf", Format: "pdf", Approved: approved, Fingerprint: "approval-" + name + "-" + run,
+			Parsed: map[string]any{"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}}},
 		}, []byte("%PDF-1.4 test"))
 		if err != nil {
 			t.Fatal(err)
@@ -570,7 +571,7 @@ func TestOutboxCVSummaryAgainstPostgres(t *testing.T) {
 
 	// A tailored CV: the summary names it and carries its coverage.
 	tailored := saveCV(ana.ID, "tailored", "tailored", map[string]any{
-		"tailored": map[string]any{"alignment": 0.62, "missing": []string{"Rust", "Kafka"}},
+		"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}, "alignment": 0.62, "missing": []string{"Rust", "Kafka"}},
 	})
 	entry := compose("tailored", tailored.ID)
 	cv := read(entry.ID).CV
@@ -631,7 +632,7 @@ func TestOutboxCVSummaryAgainstPostgres(t *testing.T) {
 
 	// Another user's CV never leaks, whatever id the entry holds.
 	theirs := saveCV(bob.ID, "theirs", "tailored", map[string]any{
-		"tailored": map[string]any{"alignment": 0.9, "missing": []string{"Secret"}},
+		"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}, "alignment": 0.9, "missing": []string{"Secret"}},
 	})
 	foreign := compose("foreign", theirs.ID)
 	if cv := read(foreign.ID).CV; cv != nil {
@@ -663,7 +664,7 @@ func TestOutboxCVSummaryAgainstPostgres(t *testing.T) {
 	} {
 		name := "malformed-" + strings.ReplaceAll(c.name, " ", "-")
 		doc := saveApprovedCV(ana.ID, name, "tailored", map[string]any{
-			"tailored": map[string]any{"alignment": c.alignment, "missing": c.missing},
+			"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}, "alignment": c.alignment, "missing": c.missing},
 		}, true)
 		entry := compose(name, doc.ID)
 		want := &models.OutboxCV{ID: doc.ID, Filename: name + ".pdf", Kind: "tailored", Approved: true, Alignment: c.wantAlignment, Missing: c.wantMissing}

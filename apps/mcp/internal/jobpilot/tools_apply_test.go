@@ -62,7 +62,7 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 	})
 	m.HandleFunc("GET /api/cv/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("id") == "cv-text-layer" {
-			send(w, 200, `{"id":"cv-text-layer","kind":"tailored","filename":"synthetic.pdf","format":"pdf","size_bytes":100,"approved":false,"parsed":{"blockers":["PDF text layer: phone is missing."],"warnings":["PDF text layer: phone is missing.","Keyword gap: Rust is not supported by stored facts."],"text_layer":{"blockers":["PDF text layer: phone is missing."],"keywords":[{"technology":"rust","status":"gap","present":false}]}}}`)
+			send(w, 200, `{"id":"cv-text-layer","kind":"tailored","filename":"synthetic.pdf","format":"pdf","size_bytes":100,"approved":false,"changes":{"blockers":["Summary: unsupported."],"sections":[{"title":"Summary","lines":[{"kind":"reworded","evidence":[{"source":"cv","text":"Built it."}]}]}]},"parsed":{"blockers":["PDF text layer: phone is missing."],"warnings":["PDF text layer: phone is missing.","Keyword gap: Rust is not supported by stored facts."],"text_layer":{"blockers":["PDF text layer: phone is missing."],"keywords":[{"technology":"rust","status":"gap","present":false}]}}}`)
 			return
 		}
 		if r.PathValue("id") != "cv-1" {
@@ -110,6 +110,11 @@ func (f *fakeAPI) applyRoutes(m *http.ServeMux, send func(http.ResponseWriter, i
 		f.mu.Lock()
 		f.cvApprovals = append(f.cvApprovals, body)
 		f.mu.Unlock()
+		if r.PathValue("id") == "cv-unbacked" {
+			raw, _ := json.Marshal(map[string]string{"error": unbackedCV})
+			send(w, 409, string(raw))
+			return
+		}
 		approved, _ := body["approved"].(bool)
 		send(w, 200, `{"id":"cv-1","kind":"base","filename":"cv.pdf","format":"pdf","size_bytes":120000,"approved":`+boolJSON(approved)+`,"created_at":"2026-09-01T00:00:00Z","updated_at":"2026-09-02T00:00:00Z"}`)
 	})
@@ -411,6 +416,17 @@ func TestCVTools(t *testing.T) {
 		t.Fatalf("approve_cv must send a body, sent %v", fake.cvApprovals)
 	}
 
+	// An API that would not check what the CV says approves nothing, but can
+	// still take an approval back.
+	older, olderAPI := sessionUnchecked(t, true)
+	olderAPI.apiContract = checkedCVContract - 1
+	if res, text = call(t, older, "approve_cv", map[string]any{"cv_id": "cv-1"}); !res.IsError || !strings.Contains(text, "nothing was approved") || len(olderAPI.cvApprovals) != 0 {
+		t.Fatalf("an older API: %s, sent %v", text, olderAPI.cvApprovals)
+	}
+	if res, text = call(t, older, "approve_cv", map[string]any{"cv_id": "cv-1", "approved": false}); res.IsError || len(olderAPI.cvApprovals) != 1 {
+		t.Fatalf("withdrawing on an older API: %s", text)
+	}
+
 	res, text = call(t, cs, "tailor_cv_for_job", map[string]any{"job_id": "job-a"})
 	tailored := structured[TailoredCV](t, res)
 	if tailored.Decision != "generated" || tailored.Approved || tailored.CV.ParentID != "cv-1" {
@@ -421,6 +437,28 @@ func TestCVTools(t *testing.T) {
 	}
 }
 
+// What the API answers for a CV with several statements nothing backs.
+var unbackedCV = "This CV cannot be approved." + strings.Repeat(" \"Leads a team of twelve engineers in three countries.\" is in neither your profile nor your CV.", 6) + " The dates of Example Works differ. Correct your profile."
+
+func TestApproveCVNamesEveryReasonOfARefusal(t *testing.T) {
+	cs, fake := session(t)
+	res, text := call(t, cs, "approve_cv", map[string]any{"cv_id": "cv-unbacked"})
+	if !res.IsError || len(fake.cvApprovals) != 1 || !strings.Contains(text, unbackedCV) {
+		t.Fatalf("a refusal of %d characters came out as %q", len(unbackedCV), text)
+	}
+}
+
+// The API checks what a tailored CV says since contract 49, whatever the constant holds.
+func TestApproveCVNeedsAnAPIThatChecks(t *testing.T) {
+	for contract, sent := range map[int]int{48: 0, 49: 1} {
+		cs, fake := sessionUnchecked(t, false)
+		fake.apiContract = contract
+		if res, text := call(t, cs, "approve_cv", map[string]any{"cv_id": "cv-1"}); res.IsError != (sent == 0) || len(fake.cvApprovals) != sent {
+			t.Errorf("contract %d: %s, sent %v", contract, text, fake.cvApprovals)
+		}
+	}
+}
+
 func TestGetCVReturnsTextLayerFindings(t *testing.T) {
 	cs, _ := session(t)
 	res, text := call(t, cs, "get_cv", map[string]any{"cv_id": "cv-text-layer"})
@@ -428,13 +466,29 @@ func TestGetCVReturnsTextLayerFindings(t *testing.T) {
 	if res.IsError || got.Parsed["text_layer"] == nil || got.Parsed["blockers"] == nil || !strings.Contains(text, `"gap"`) || !strings.Contains(text, "phone") {
 		t.Fatalf("get_cv lost the PDF review findings: %s", text)
 	}
+	raw, err := json.Marshal(got.Changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes struct {
+		Blockers []string
+		Sections []struct {
+			Lines []struct {
+				Evidence []struct{ Source, Text string }
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &changes); err != nil || len(changes.Blockers) != 1 || len(changes.Sections) != 1 || len(changes.Sections[0].Lines) != 1 ||
+		len(changes.Sections[0].Lines[0].Evidence) != 1 || changes.Sections[0].Lines[0].Evidence[0].Source != "cv" || changes.Sections[0].Lines[0].Evidence[0].Text != "Built it." {
+		t.Errorf("get_cv lost what the CV changed: %v, %s", err, text)
+	}
 	catalog, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range catalog.Tools {
 		if tool.Name == "approve_cv" {
-			for _, want := range []string{"409", "parsed.blockers", "exact words returned"} {
+			for _, want := range []string{"409", "parsed.blockers", "changes.blockers", "exact words returned"} {
 				if !strings.Contains(tool.Description, want) {
 					t.Errorf("approve_cv description must explain %q: %s", want, tool.Description)
 				}

@@ -6,12 +6,12 @@ const ts=require("typescript");
 const {renderToStaticMarkup}=require("react-dom/server");
 
 // mount runs the component once over what it holds, and a fake API client.
-function mount(shown={id:""},api=async()=>({events:[],total:0}),props={applicationId:"app-1",version:"1"}){
+function mount(shown={id:""},api=async()=>({events:[],total:0}),props={applicationId:"app-1",version:"1"},apiAs){
   const effects=[],sets=[],exports={};
   const code=ts.transpileModule(fs.readFileSync(`${__dirname}/Timeline.tsx`,"utf8"),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS}}).outputText;
   vm.runInNewContext(code,{exports,Date,Error,Array,require(name){
     if(name==="react")return {useState:()=>[shown,value=>sets.push(value)],useEffect:(run,deps)=>effects.push({run,deps})};
-    if(name==="@/lib/api")return {api};
+    if(name==="@/lib/api")return {api,apiAs};
     if(name==="next/link")return {default:"a"};
     if(name==="@/components/UI")return {ErrorMessage:({message})=>message||null};
     return require(name);
@@ -93,4 +93,16 @@ test("an event about a proposed wording names the proposal, and an agent without
   const html=show([event({actor:"agent",kind:"wording_proposed",correction_id:"0123456789abcdef"}),event({id:"e-2",kind:"wording_accepted",correction_id:"fedcba9876543210"})]);
   assert.match(html,/An assistant · .*Proposal 01234567.*Proposal fedcba98/);
   assert.doesNotMatch(html,/token/);
+});
+
+test("a page that names its session gets the timeline of that session only",async()=>{
+  const asked=[],of=(session,shown={id:""})=>mount(shown,async()=>{throw new Error("asked without a session")},{applicationId:"app-1",version:"1",session},async(...args)=>{asked.push(args);return {events:[event({})],total:1}});
+  const view=of("one");
+  view.effects[0].run();await settle();
+  assert.deepEqual(asked,[["one","/applications/app-1/timeline?limit=50"]]);
+  const got=view.sets[0];
+  assert.match(of("one",got).html,/Approved for sending/);
+  // Another session asks again, and shows nothing of the first one's meanwhile.
+  assert.doesNotMatch(of("two",got).html,/Approved for sending/);
+  assert.notDeepEqual(Array.from(of("two").effects[0].deps),Array.from(view.effects[0].deps));
 });

@@ -128,8 +128,19 @@ func (s *Server) listCVs(w http.ResponseWriter, r *http.Request) {
 	respond(w, x, e)
 }
 
+// cvDetail is one CV and, for a tailored one, what it changed.
+type cvDetail struct {
+	models.CVDocument
+	Changes *cv.Changes `json:"changes,omitempty"`
+}
+
 func (s *Server) getCV(w http.ResponseWriter, r *http.Request) {
-	x, e := s.Store.CV(r.Context(), auth.UserID(r.Context()), r.PathValue("id"))
+	uid := auth.UserID(r.Context())
+	x := cvDetail{}
+	var e error
+	if x.CVDocument, e = s.Store.CV(r.Context(), uid, r.PathValue("id")); e == nil {
+		x.Changes, e = s.Store.CVChanges(r.Context(), uid, x.CVDocument)
+	}
 	respond(w, x, e)
 }
 
@@ -164,7 +175,18 @@ func (s *Server) approveCV(w http.ResponseWriter, r *http.Request) {
 	if body.Approved != nil {
 		approved = *body.Approved
 	}
-	x, e := s.Store.SetCVApproval(r.Context(), auth.UserID(r.Context()), r.PathValue("id"), approved)
+	uid := auth.UserID(r.Context())
+	if !approved {
+		x, e := s.Store.SetCVApproval(r.Context(), uid, r.PathValue("id"), false)
+		respond(w, x, e)
+		return
+	}
+	x, e := s.Store.ApproveCV(r.Context(), uid, r.PathValue("id"))
+	var refusal store.CVRefusal
+	if errors.As(e, &refusal) {
+		problem(w, 409, refusal.Error())
+		return
+	}
 	respond(w, x, e)
 }
 

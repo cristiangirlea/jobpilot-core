@@ -3,6 +3,7 @@ package cv
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -162,31 +163,23 @@ func withCV(profile models.Profile, baseText string) (models.Profile, []string) 
 
 // mergeRoles keeps every role from both sources, since tailoring never drops
 // one. The profile's roles come first, in its order, and a profile role with
-// no description takes the CV's bullets for the same employer; the CV's other
-// roles follow in the CV's order.
+// no description takes the CV's bullets for the same job; the CV's other
+// roles follow in the CV's order, one at an employer the profile names included.
 func mergeRoles(profile, fromCV []models.WorkExperience) []models.WorkExperience {
 	if len(profile) == 0 {
 		return fromCV
 	}
-	byCompany := map[string]models.WorkExperience{}
-	for _, role := range fromCV {
-		key := strings.ToLower(strings.TrimSpace(role.Company))
-		if _, seen := byCompany[key]; key != "" && !seen {
-			byCompany[key] = role
-		}
-	}
+	matches := matchRoles(profile, fromCV)
+	paired := matched(matches)
 	merged := make([]models.WorkExperience, 0, len(profile)+len(fromCV))
-	used := map[string]bool{}
-	for _, role := range profile {
-		key := strings.ToLower(strings.TrimSpace(role.Company))
-		if match, ok := byCompany[key]; ok && strings.TrimSpace(role.Description) == "" {
-			role.Description = match.Description
+	for i, role := range profile {
+		if matches[i] >= 0 && strings.TrimSpace(role.Description) == "" {
+			role.Description = fromCV[matches[i]].Description
 		}
-		used[key] = true
 		merged = append(merged, role)
 	}
-	for _, role := range fromCV {
-		if key := strings.ToLower(strings.TrimSpace(role.Company)); !used[key] || key == "" {
+	for i, role := range fromCV {
+		if !paired[i] {
 			merged = append(merged, role)
 		}
 	}
@@ -432,7 +425,9 @@ const summarySystemPrompt = `You are rewriting the summary paragraph at the top 
 Hard rules:
 - Use ONLY the candidate facts supplied. Never invent or imply employers, titles, dates, metrics, achievements, or skills.
 - Never claim experience with a technology that is not in the candidate's skills or history.
-- Two or three sentences, first person, plain prose. No markdown, no headings, no preamble.
+- Choose the candidate's own sentences that speak to this role and put them in the best order. Copy each word for word; you may only put "I" in front of one that starts with a verb.
+- You may add one sentence of the form "<title> with <years> of experience." or "<title> with experience in <skill>, <skill> and <skill>.", from the facts. A sentence of any other wording is taken out.
+- Two or three sentences, plain prose. No markdown, no headings, no preamble.
 - Return only the summary text.` + "\n- " + llm.FenceRule
 
 // summarise writes the one part of a tailored CV that is newly worded. With no
@@ -456,7 +451,7 @@ Write the CV summary.`, factSheetFor(profile), llm.Fence(role), listOrNoneText(h
 			Task: "tailor_cv_summary", System: summarySystemPrompt, Prompt: prompt,
 			MaxTokens: 400, Temperature: 0.2,
 		})
-		if summary := strings.TrimSpace(result.Text); err == nil && summary != "" {
+		if summary := supported(result.Text, profile); err == nil && summary != "" {
 			if result.Backup {
 				return summary, answers.SourceAIBackup
 			}
@@ -469,32 +464,56 @@ Write the CV summary.`, factSheetFor(profile), llm.Fence(role), listOrNoneText(h
 // maxSummary keeps the deterministic summary to a CV-sized paragraph.
 const maxSummary = 700
 
+const goesOn = "…"
+
 // deterministicSummary is what a CV carries when no provider is configured:
-// the candidate's own summary, cut at a sentence end if it runs long. The
-// posting's skills already lead the skills section, so the summary is not
+// the candidate's own summary, cut at a sentence end if it runs long, or else
+// between two words, with a mark that the sentence goes on. The posting's skills already lead the skills section, so the summary is not
 // prefixed with them. With no summary at all, it states the title and years.
 func deterministicSummary(profile models.Profile) string {
 	if summary := strings.TrimSpace(profile.Summary); summary != "" {
 		if len(summary) <= maxSummary {
 			return summary
 		}
-		cut := strings.LastIndex(summary[:maxSummary], ". ")
-		if cut < maxSummary/2 {
-			// No sentence end near the limit: cut on a character boundary so
-			// the result stays valid UTF-8.
-			end := maxSummary
-			for end > 0 && !utf8.RuneStart(summary[end]) {
-				end--
+		own := sentences(summary)
+		for cut := strings.LastIndex(summary[:maxSummary], ". "); cut > 0; cut = strings.LastIndex(summary[:cut], ". ") {
+			if kept := sentences(summary[:cut+1]); len(kept) < len(own) && slices.Equal(kept, own[:len(kept)]) {
+				return summary[:cut+1]
 			}
-			return strings.TrimSpace(summary[:end])
 		}
-		return summary[:cut+1]
+		end := maxSummary - len(goesOn)
+		if space := strings.LastIndexAny(summary[:end+1], " \n\t"); space > 0 {
+			end = space
+		}
+		for end > 0 && !utf8.RuneStart(summary[end]) {
+			end--
+		}
+		return strings.TrimSpace(summary[:end]) + goesOn
 	}
-	title := fallbackText(profile.CurrentTitle, "Engineer")
-	if years := profile.YearsText(); years != "" {
+	title := strings.TrimSpace(profile.CurrentTitle)
+	switch years := profile.YearsText(); {
+	case title == "" && years == "":
+		return ""
+	case title == "":
+		return years + " of experience."
+	case years != "":
 		return title + " with " + years + " of experience."
 	}
 	return title + "."
+}
+
+// supported is a drafted summary without the sentences the candidate's facts
+// do not back.
+func supported(draft string, profile models.Profile) string {
+	known := newEvidence(profile, models.Profile{})
+	var out []string
+	for _, sentence := range sentences(draft) {
+		_, backed := known.backs(sentence)
+		if backed && len(overstated(sentence, profile.YearsExperience)) == 0 {
+			out = append(out, sentence)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // factSheetFor renders the facts a provider may draw on. It mirrors the answer

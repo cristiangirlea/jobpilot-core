@@ -32,9 +32,14 @@ func (a applicant) posting(title string) string {
 
 func (a applicant) storedCV(kind, name, family string, approved bool) models.CVDocument {
 	a.t.Helper()
+	profile, err := a.st.Profile(a.ctx, a.user.ID)
+	if err != nil {
+		a.t.Fatal(err)
+	}
 	doc, err := a.st.SaveCV(a.ctx, a.user.ID, models.CVDocument{
 		Kind: kind, Label: name, Filename: name + ".pdf", Format: "pdf", RoleFamily: family, Approved: approved,
 		Technologies: answers.TechnologySignature(20, choicePosting), ExtractedText: "Go PostgreSQL Kafka", Fingerprint: "f0" + name + a.run,
+		Parsed: map[string]any{"tailored": map[string]any{"name": profile.Name, "summary": "", "skills": []string{}, "experiences": []any{}}},
 	}, []byte("%PDF-1.4 "+name))
 	if err != nil {
 		a.t.Fatal(err)
