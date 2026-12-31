@@ -121,3 +121,14 @@ test("a follow-up says who wrote it",()=>{
   assert.doesNotMatch(doc(undefined),/Written/);
   assert.match(doc(undefined),/Thank you for your time\./);
 });
+
+test("a tailored CV offers its changes, and names unsupported statements apart from PDF findings",()=>{
+  const item={id:"synthetic",kind:"tailored",filename:"synthetic.pdf",parsed:{tailored:{summary_source:"deterministic"},blockers:["PDF text layer: phone is missing."]}};
+  const changes={base:{kind:"profile"},proposed:{kind:"cv"},sections:[],warnings:[],stale:[],blockers:["Summary: nothing in your profile or CV says \"I lead.\"."]};
+  const html=detail({...item,changes});
+  assert.match(html,/What changed/);
+  assert.match(html,/PDF findings blocking approval.*phone is missing.*Statements blocking approval.*I lead\./);
+  assert.match(html,/From your profile or CV, not written by AI\./);
+  assert.doesNotMatch(detail(item),/What changed|Statements blocking approval/);
+  assert.doesNotMatch(detail({...item,changes:{...changes,blockers:[]}}),/Statements blocking approval/);
+});

@@ -148,6 +148,16 @@ func (s *Store) chooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	if cvErr != nil && !errors.Is(cvErr, pgx.ErrNoRows) {
 		return models.OutboxEntry{}, cvErr
 	}
+	unbacked := ""
+	if cvErr == nil && cvApproved && kind == "tailored" {
+		doc, err := scanCV(tx.QueryRow(ctx, `SELECT `+cvColumns+` FROM cv_documents WHERE user_id=$1 AND id::text=$2`, userID, cvID))
+		if err != nil {
+			return models.OutboxEntry{}, err
+		}
+		if unbacked, err = (&cvSources{db: tx, userID: userID}).blocker(ctx, doc); err != nil {
+			return models.OutboxEntry{}, err
+		}
+	}
 	entry, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id::text=$2 FOR UPDATE`, userID, id))
 	if err != nil {
 		return models.OutboxEntry{}, err
@@ -185,12 +195,18 @@ func (s *Store) chooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 		if !cvApproved {
 			return models.OutboxEntry{}, OutboxRefusal("That CV is no longer approved, so it was not attached. Approve it on the CV page first if you still want to use it.")
 		}
+		if unbacked != "" {
+			return models.OutboxEntry{}, OutboxRefusal(unbacked)
+		}
 	}
 	blockers := slices.DeleteFunc(slices.Clone(entry.Blockers), func(b string) bool {
-		return b == CVBlocker || b == BaseCVBlocker || b == RoleBlocker
+		return b == CVBlocker || b == BaseCVBlocker || b == RoleBlocker || strings.HasPrefix(b, cvUnbackedPrefix)
 	})
-	if !cvApproved {
+	switch {
+	case !cvApproved:
 		blockers = append(blockers, cvBlocker(kind))
+	case unbacked != "":
+		blockers = append(blockers, unbacked)
 	}
 	notices := slices.DeleteFunc(slices.Clone(entry.Notices), func(n string) bool { return n == CVOldFactsNotice })
 	if oldFacts {

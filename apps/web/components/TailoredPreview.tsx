@@ -44,7 +44,7 @@ export function TailoredPreview({cv:stored}:{cv:TailoredCV}){
         <p className="text-[11px] font-bold uppercase tracking-wide text-ink/40">Summary</p>
         <p className="mt-1">{cv.summary_source==="ai"||cv.summary_source==="ai_backup"
           ?<span className="font-semibold text-amber-700">{cv.summary_source==="ai_backup"?backupDraftLabel:"Drafted by AI from your facts. Read it before approving."}</span>
-          :"Your own summary, unchanged."}</p>
+          :"From your profile or CV, not written by AI."}</p>
       </div>
       <div className="rounded-xl bg-black/[0.03] p-4">
         <p className="text-[11px] font-bold uppercase tracking-wide text-ink/40">The job asks for, and your CV shows</p>

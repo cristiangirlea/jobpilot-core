@@ -241,8 +241,8 @@ func addApplyTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name:  "get_cv",
 		Title: "Get a CV",
-		Description: "Return one CV with its extracted text and the fields read out of it. The parsed warnings list says what could not be read. " +
-			"For a tailored CV, parsed.text_layer reports contact integrity, reading order, and posting keyword coverage; parsed.blockers lists PDF failures that prevent approval. Show the findings to the user. A keyword gap is unsupported by stored facts and must never be added; there is no ATS pass percentage. " +
+		Description: "Return one CV with its text and fields; parsed.warnings says what could not be read. " +
+			"For a tailored CV, parsed.text_layer reports contact integrity, reading order and posting keyword coverage; changes compares it with its source. parsed.blockers and changes.blockers prevent approval. Show them to the user. A keyword gap is not in the stored facts and must never be added; there is no ATS pass percentage. " +
 			"These facts, with the profile, are the only source for anything written on the user's behalf.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cvInput) (*mcp.CallToolResult, CVDocument, error) {
@@ -281,13 +281,16 @@ func addApplyTools(s *mcp.Server, c *Client) {
 	addTool(s, &mcp.Tool{
 		Name:        "approve_cv",
 		Title:       "Approve a CV",
-		Description: "Approve a CV so it can be reused for similar roles. Only call this after the user has reviewed it. A changed file uploads as a new, unapproved CV. A tailored CV with parsed.blockers is refused with 409 naming them; show them to the user in the exact words returned.",
+		Description: "Approve a CV so it can be reused for similar roles. Only call this after the user has reviewed it. A changed file uploads as a new, unapproved CV. A tailored CV with parsed.blockers or changes.blockers is refused with 409 naming them; show them to the user in the exact words returned.",
 		Annotations: writeTool(true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in approveCVInput) (*mcp.CallToolResult, CVDocument, error) {
 		if strings.TrimSpace(in.CVID) == "" {
 			return nil, CVDocument{}, errors.New("cv_id is required")
 		}
 		approved := in.Approved == nil || *in.Approved
+		if approved && !c.supports(ctx, checkedCVContract) {
+			return nil, CVDocument{}, fmt.Errorf("this API does not check what a tailored CV says before it is approved, or its version could not be confirmed, so nothing was approved; update the API to contract %d or later, or approve the CV in the web app", checkedCVContract)
+		}
 		out, err := c.ApproveCV(ctx, in.CVID, approved)
 		return nil, out, toolError(err)
 	})

@@ -87,6 +87,7 @@ func (e *notifyEnv) cv(u models.User, kind, name string, approved bool) models.C
 	e.t.Helper()
 	doc, err := e.st.SaveCV(e.ctx, u.ID, models.CVDocument{
 		Kind: kind, Label: name, Filename: name + ".pdf", Format: "pdf", Approved: approved, Fingerprint: e.tag + "-" + name + "-" + e.run,
+		Parsed: map[string]any{"tailored": map[string]any{"summary": "", "skills": []string{}, "experiences": []any{}}},
 	}, []byte("%PDF-1.4 test"))
 	if err != nil {
 		e.t.Fatal(err)

@@ -120,18 +120,29 @@ func looksLikeList(line string) bool {
 
 var (
 	// "9 years overall experience", "9.5 years of total experience".
-	overallYears = regexp.MustCompile(`(?i)\b(\d{1,2}(?:\.\d+)?)\s*\+?\s*years?\s+(?:of\s+)?(?:overall|total)\s+(?:professional\s+)?experience\b`)
+	overallYears = regexp.MustCompile(`(?i)` + yearsNumber + `\s*\+?\s*years?\s+(?:of\s+)?(?:overall|total)\s+(?:professional\s+)?experience\b`)
 	// "12+ years of experience", "10 years' experience", "8 years of backend
 	// experience"; the words before "experience" may name a technology instead.
-	experienceYears = regexp.MustCompile(`(?i)\b(\d{1,2}(?:\.\d+)?)\s*\+?\s*years?['’]?\s+(?:of\s+)?((?:[\p{L}/+#\-]+(?:\.\p{L}+)*\s+){0,3}?)experience\b`)
+	experienceYears = regexp.MustCompile(`(?i)` + yearsNumber + `\s*\+?\s*years?['’]?\s+(?:of\s+)?((?:[\p{L}/+#\-]+(?:\.\p{L}+)*\s+){0,3}?)experience\b`)
 	// "11+ years building ...", where "of experience" is implied.
-	impliedYears = regexp.MustCompile(`(?i)\b(\d{1,2}(?:\.\d+)?)\s*\+?\s*years?\s+(?:building|developing|delivering|designing|leading|shipping)\b`)
+	impliedYears = regexp.MustCompile(`(?i)` + yearsNumber + `\s*\+?\s*years?\s+` + impliedWork + `\b`)
 	// "... experience in Go" may name a technology: the words up to the next
 	// preposition or clause end decide, so "in software using Go" is general.
 	scopedTenure  = regexp.MustCompile(`(?i)^(?:in|with|using|on)\s+([^.;,]{1,60})`)
 	scopeEnd      = regexp.MustCompile(`(?i)\s+(?:using|with|in|on|for|across|including|working|at|and)\b`)
 	generalTenure = regexp.MustCompile(`(?i)^in\s+(?:the\s+)?(?:software|it|tech|technology|industry|engineering|development|programming)\b`)
 )
+
+// yearsNumber is a count of years with its decimals, "4.9" or "4,9", and never
+// the end of a longer number.
+const yearsNumber = `(?:^|[^\w.,]|[^\d][.,])(\d{1,3}(?:[.,]\d+)?)`
+
+func readYears(number string) (float64, error) {
+	return strconv.ParseFloat(strings.Replace(number, ",", ".", 1), 64)
+}
+
+// impliedWork follows a length of time that is one of experience.
+const impliedWork = `(?:building|developing|delivering|designing|leading|shipping)`
 
 // namesTechnology reports a technology from the vocabulary in text; a
 // practice such as "agile" is a way of working, not a technology.
@@ -175,7 +186,7 @@ func bracketsTechnology(before string) bool {
 func overallExperience(summary string) *float64 {
 	for _, pattern := range []*regexp.Regexp{overallYears, experienceYears, impliedYears} {
 		for _, at := range pattern.FindAllStringSubmatchIndex(summary, -1) {
-			before := strings.TrimSpace(summary[:at[0]])
+			before := strings.TrimSpace(summary[:at[2]])
 			after := strings.TrimSpace(summary[at[1]:])
 			head := ""
 			if scope := scopedTenure.FindStringSubmatch(after); scope != nil {
@@ -188,11 +199,11 @@ func overallExperience(summary string) *float64 {
 			if len(at) >= 6 && at[4] >= 0 {
 				qualifier = summary[at[4]:at[5]]
 			}
-			if pattern != overallYears && (strings.HasSuffix(before, ":") || namesTechnology(qualifier) || bracketsTechnology(before) ||
+			if pattern != overallYears && (strings.HasSuffix(before, ":") || timePassed(qualifier) || namesTechnology(qualifier) || bracketsTechnology(before) ||
 				(head != "" && !generalTenure.MatchString(after) && namesTechnology(head))) {
 				continue
 			}
-			years, err := strconv.ParseFloat(summary[at[2]:at[3]], 64)
+			years, err := readYears(summary[at[2]:at[3]])
 			if err != nil {
 				continue
 			}

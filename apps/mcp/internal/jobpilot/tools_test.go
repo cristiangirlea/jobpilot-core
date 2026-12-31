@@ -307,7 +307,7 @@ func (f *fakeAPI) handler() http.Handler {
 		}
 		contract := f.apiContract
 		if contract == 0 {
-			contract = keepApprovedContract
+			contract = checkedCVContract
 		}
 		send(w, 200, fmt.Sprintf(`{"status":"ok","contract":%d}`, contract))
 	})

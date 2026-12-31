@@ -269,6 +269,14 @@ import (
 //	   sent (409); GET /api/jobs/{id} says why in earlier_application.
 //	48: an application of a job the user's rules refuse takes no other CV
 //	   (409), as it takes no approval.
+//	49: POST /api/cv/{id}/approve refuses (409) a tailored CV that states
+//	   what neither the profile nor the CV it was written from does, or whose
+//	   dates or years they contradict, or whose parts were not stored;
+//	   approving and sending an application that carries such a CV is
+//	   refused too, it is not reused, and preparing an application with it
+//	   names the reason in blockers. GET /api/cv/{id} says of a tailored CV
+//	   what it changed, line by line with the evidence, in changes. A
+//	   drafted summary keeps only the sentences the facts back.
 //
 // Additions at contract 48: GET /api/outbox/{id} carries review: the status
 // recorded for the application, whether the job is rejected now, every reason
@@ -329,7 +337,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 48
+const Contract = 49
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

@@ -56,7 +56,7 @@ func connectTo(t *testing.T, rest http.Handler) *mcp.ClientSession {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "contract": keepApprovedContract})
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "contract": checkedCVContract})
 	})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {

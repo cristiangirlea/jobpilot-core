@@ -60,6 +60,7 @@ type CVDocument struct {
 	SizeBytes     int            `json:"size_bytes"`
 	ExtractedText string         `json:"extracted_text,omitempty"`
 	Parsed        map[string]any `json:"parsed,omitempty"`
+	Changes       map[string]any `json:"changes,omitempty"`
 	RoleFamily    string         `json:"role_family,omitempty"`
 	Technologies  []string       `json:"technologies,omitempty"`
 	Approved      bool           `json:"approved"`

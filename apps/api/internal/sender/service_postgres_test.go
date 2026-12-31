@@ -344,12 +344,25 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 			{"cv-unsynced", "bank", store.CVWithdrawnNotice, func(_ models.AnswerEntry, d models.CVDocument) {
 				exec(`UPDATE cv_documents SET approved=false WHERE id=$1`, d.ID)
 			}},
+			{"cv-unbacked", "bank", store.CVUnbackedNotice, func(_ models.AnswerEntry, d models.CVDocument) {
+				exec(`UPDATE cv_documents SET kind='tailored', parsed='{"tailored":{"summary":"Leads a Kafka team.","skills":[],"experiences":[]}}' WHERE id=$1`, d.ID)
+			}},
+			{"cv-overstated", "bank", store.CVUnbackedNotice, func(_ models.AnswerEntry, d models.CVDocument) {
+				exec(`UPDATE user_profiles SET summary='Engineer with 40 years of experience.', years_experience=4 WHERE user_id=$1`, ana.ID)
+				exec(`UPDATE cv_documents SET kind='tailored', parsed='{"tailored":{"summary":"Engineer with 40 years of experience.","skills":[],"experiences":[]}}' WHERE id=$1`, d.ID)
+			}},
 			{"cv-deleted", "bank", store.CVDeletedNotice, func(_ models.AnswerEntry, d models.CVDocument) {
 				check(st.DeleteCV(ctx, ana.ID, d.ID))
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				entry, banked, doc := prepare(t, tc.name, tc.source)
+				exec(`INSERT INTO job_matches(user_id,job_id,rejected,score) VALUES($1,$2,false,80) ON CONFLICT DO NOTHING`, ana.ID, entry.JobID)
+				application, err := st.CreateApplication(ctx, ana.ID, entry.JobID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exec(`UPDATE application_outbox SET application_id=$2 WHERE id=$1`, entry.ID, application.ID)
 				fake := sweepWhile(formPage, func() { tc.during(banked, doc) })
 				got := stored(entry.ID)
 				if fake.posted() != 0 || attempted(entry.ID) {
@@ -357,6 +370,20 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 				}
 				if got.Status != models.OutboxNeedsReview || got.ApprovedAt != nil || !slices.Contains(got.Notices, tc.notice) {
 					t.Fatalf("want the entry back in review with a notice, got %s, approved at %v, notices %q, error %q", got.Status, got.ApprovedAt, got.Notices, got.Error)
+				}
+				timeline, err := st.ApplicationTimeline(ctx, ana.ID, application.ID, store.MaxTimeline)
+				check(err)
+				withdrawn := ""
+				for _, x := range timeline.Events {
+					if x.Kind == "send_attempted" {
+						t.Errorf("the timeline says that sending began: %+v", x)
+					}
+					if x.Kind == "approval_withdrawn" {
+						withdrawn = x.Detail
+					}
+				}
+				if withdrawn != tc.notice {
+					t.Errorf("the timeline says the approval was withdrawn because of %q, want %q", withdrawn, tc.notice)
 				}
 			})
 		}
@@ -371,6 +398,20 @@ func TestSweepSendsApprovedEntriesAgainstPostgres(t *testing.T) {
 				if got := stored(entry.ID); got.Status != models.OutboxNeedsReview || got.Error != "" || fake.posted() != 0 {
 					t.Fatalf("%s: want it in review without a send error, got %s: %q", name, got.Status, got.Error)
 				}
+			}
+		})
+
+		t.Run("a CV that nothing backs before the claim is not taken", func(t *testing.T) {
+			entry, _, doc := prepare(t, "unbacked-before", "bank")
+			exec(`UPDATE cv_documents SET kind='tailored', parsed='{"tailored":{"summary":"Leads a Kafka team.","skills":[],"experiences":[]}}' WHERE id=$1`, doc.ID)
+			var asked atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); w.WriteHeader(http.StatusNotFound) }))
+			defer server.Close()
+			service := New(st, NewGreenhouse(server.URL), 0)
+			service.onlyUser = ana.ID
+			service.Sweep(ctx)
+			if got := stored(entry.ID); got.Status != models.OutboxFailed || !strings.Contains(got.Error, "Leads a Kafka team.") || asked.Load() != 0 || attempted(entry.ID) {
+				t.Errorf("%s: %q, the employer was asked %d times", got.Status, got.Error, asked.Load())
 			}
 		})
 

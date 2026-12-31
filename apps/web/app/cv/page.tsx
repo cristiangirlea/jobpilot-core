@@ -8,6 +8,7 @@ import {Shell} from "@/components/Shell";
 import {useMe} from "@/components/useMe";
 import {CVImport} from "@/components/CVImport";
 import {TailoredPreview} from "@/components/TailoredPreview";
+import {CVChanges} from "@/components/CVChanges";
 import {ApprovalChip,Empty,ErrorMessage,Header,Notice} from "@/components/UI";
 
 const API=process.env.NEXT_PUBLIC_API_URL||"http://localhost:8080/api";
@@ -139,7 +140,7 @@ function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVD
   const [error,setError]=useState("");
   const [importing,setImporting]=useState(false);
   // A tailored CV opens on its preview; a base CV on what was read from it.
-  const [tab,setTab]=useState<"preview"|"parsed"|"text">(item.kind==="tailored"?"preview":"parsed");
+  const [tab,setTab]=useState<"preview"|"changes"|"parsed"|"text">(item.kind==="tailored"?"preview":"parsed");
   useEffect(()=>{
     // A slower answer for the document open before must not land on this one.
     let current=true;
@@ -152,9 +153,9 @@ function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVD
   const tailored=parsed?.tailored;
   // A tailored CV made before previews existed has only its text to show.
   const legacyTailored=item.kind==="tailored"&&!!full&&!tailored;
-  const tabs:readonly ("preview"|"parsed"|"text")[]=tailored?["preview","text"]:item.kind==="tailored"?["text"]:["parsed","text"];
+  const tabs:readonly ("preview"|"changes"|"parsed"|"text")[]=tailored?(full?.changes?["preview","changes","text"]:["preview","text"]):item.kind==="tailored"?["text"]:["parsed","text"];
   const shown=tabs.includes(tab)?tab:tabs[0];
-  const tabLabel={preview:"Preview",parsed:"What was read",text:"Extracted text"};
+  const tabLabel={preview:"Preview",changes:"What changed",parsed:"What was read",text:"Extracted text"};
 
   return <div className="card">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -165,7 +166,7 @@ function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVD
         <a className="btn-secondary !py-2" href={`${API}/cv/${item.id}/file`} target="_blank" rel="noreferrer"
           onClick={e=>{e.preventDefault();downloadCV(item)}}>Download</a>
         {item.kind==="base"&&<button className="btn-secondary !py-2" disabled={busy||importing} onClick={()=>setImporting(true)}>Import into profile</button>}
-        <button className={item.approved?"btn-secondary !py-2":"btn-primary !py-2"} disabled={busy}
+        <button className={item.approved?"btn-secondary !py-2":"btn-primary !py-2"} disabled={busy||!item.approved&&!full}
           onClick={()=>onApprove(item,!item.approved)}>{item.approved?"Withdraw approval":"Approve for sending"}</button>
         <button className="btn-secondary !py-2 !text-red-700" disabled={busy} onClick={()=>onDelete(item)}>Delete</button>
       </div>
@@ -177,6 +178,12 @@ function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVD
       <div className="mt-5 rounded-xl bg-red-50 px-4 py-3 text-red-800">
         <p className="text-sm font-semibold">PDF findings blocking approval</p>
         <ul className="mt-1 space-y-0.5 text-sm">{parsed.blockers.map(blocker=><li key={blocker}>· {blocker}</li>)}</ul>
+      </div>}
+    {!!full?.changes?.blockers.length&&
+      <div className="mt-5 rounded-xl bg-red-50 px-4 py-3 text-red-800">
+        <p className="text-sm font-semibold">Statements blocking approval</p>
+        <ul className="mt-1 space-y-0.5 text-sm [overflow-wrap:anywhere]">{full.changes.blockers.map((blocker,i)=><li key={i}>· {blocker}</li>)}</ul>
+        <p className="mt-2 text-sm">Correct your profile, or upload a corrected CV, then prepare the application again.</p>
       </div>}
     {!!parsed?.text_layer?.keywords?.length&&
       <div className="mt-5 rounded-xl bg-black/[0.03] px-4 py-3">
@@ -206,6 +213,8 @@ function CVDetail({item,known=null,busy,onApprove,onImported,onDelete}:{item:CVD
       </div>
       {shown==="preview"&&tailored
         ? <TailoredPreview cv={tailored}/>
+        : shown==="changes"&&full.changes
+        ? <CVChanges changes={full.changes}/>
         : shown==="text"
         ? <pre className="mt-4 max-h-[30rem] overflow-auto whitespace-pre-wrap rounded-xl bg-black/[0.03] p-4 text-xs leading-relaxed">{full.extracted_text||"(no text)"}</pre>
         : parsed&&<div className="mt-4 space-y-5">
