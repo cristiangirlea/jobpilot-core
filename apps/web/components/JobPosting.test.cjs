@@ -10,7 +10,8 @@ const record={application:{id:"a-1",job_id:"j-1",status:"draft",notes:"",created
 // Each review page showing one application for this job.
 const reviews={
   async outbox(shown,change={}){
-    const page=mount("app/outbox/page.tsx",request=>answer(200,request==="GET /outbox"?[{...outbox,job:shown,...change}]:{}));
+    const page=mount("app/outbox/page.tsx",request=>answer(200,request==="GET /outbox"?[{...outbox,job:shown,...change}]
+      :request==="GET /outbox/o-1"?{...outbox,job:shown,...change,review:{application_status:"ready",rejected:false,refusals:[],own_answers:[],drafts:{},may_have_arrived:false}}:{}));
     await page.run();page.find(n=>n.type==="button"&&n.key==="o-1").props.onClick();
     return {page,text:await page.run()};
   },

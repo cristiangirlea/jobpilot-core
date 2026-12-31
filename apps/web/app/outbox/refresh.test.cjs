@@ -5,6 +5,7 @@ const {mount,answer,settle}=require("../mount.cjs");
 const job={id:"j-1",title:"Engineer",company:"Example",apply_url:"https://jobs.example.test/1"};
 const entry=(id,status,extra)=>({id,job_id:"j-1",status,channel:"ats_form",ats_provider:"greenhouse",cover_letter:`Letter of ${id}.`,cover_letter_source:"template",answers:[],blockers:[],notices:[],needs_review:0,version:1,job,...extra});
 const me={admin:true,agent_tokens:"write",email_verified:true};
+const review={application_status:"ready",rejected:false,refusals:[],own_answers:[],drafts:{},may_have_arrived:false};
 const handedBack="The form asks for a CAPTCHA, which JobPilot does not solve.";
 
 // The page over a server whose outbox the test changes.
@@ -13,13 +14,16 @@ async function outbox(list,{health={sending:true},post,hidden=false}={}){
   const page=mount("app/outbox/page.tsx",async request=>{
     if(request==="GET /health")return server.health?answer(200,server.health):answer(500,{error:"down"});
     if(request==="GET /outbox"){const now=server.failing?answer(500,{error:"down"}):answer(200,[...server.list]);if(server.held)await server.held;return now}
-    if(request.startsWith("POST /outbox/"))return post(server);
+    if(request.startsWith("POST /outbox/")){const done=await post(server);server.last=await done.json();return done}
+    // One application by itself, as the server has it: what an action left, unless the list says more.
+    const one=/^GET \/outbox\/(.+)$/.exec(request)?.[1];
+    if(one){const now=!server.failing&&server.list.find(e=>e.id===one)||server.last;return now?.id===one?answer(200,{...now,review}):answer(404,{error:"Not found."})}
     return answer(200,request==="GET /me"?me:[]);
   });
   if(hidden)page.show(false);
   await page.run();
   const reads=()=>page.sent.filter(request=>request==="GET /outbox").length;
-  const press=async match=>{page.find(n=>n.type==="button"&&match(n)).props.onClick();await settle();return page.run()};
+  const press=async match=>{const button=page.find(n=>n.type==="button"&&match(n));assert.ok(button&&!button.props.disabled,"it cannot be pressed");button.props.onClick();await settle();return page.run()};
   return {page,server,reads,press,open:id=>press(n=>n.key===id),click:label=>press(n=>n.props.children===label),
     later:async()=>{await page.pass(5000);return page.run()}};
 }

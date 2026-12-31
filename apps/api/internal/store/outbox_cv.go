@@ -164,6 +164,11 @@ func (s *Store) chooseOutboxCV(ctx context.Context, userID, id, cvID string, ver
 	if entry.Version != version {
 		return models.OutboxEntry{}, ErrOutboxCVStale
 	}
+	if refusal, err := matchRefusal(ctx, tx, userID, entry.JobID); err != nil {
+		return models.OutboxEntry{}, err
+	} else if refusal != "" {
+		return models.OutboxEntry{}, refusal
+	}
 	if cvErr != nil {
 		return models.OutboxEntry{}, ErrCVNotFound
 	}
