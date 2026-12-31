@@ -145,8 +145,9 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 var ErrAnswerKept = errors.New("an approved answer with other wording is kept")
 
 // SaveDraftAnswer is SaveAnswer for a generated draft, which decides nothing
-// for the user: wording already stored keeps its approval, and an approved
-// answer of other wording stays as it is (ErrAnswerKept).
+// for the user: wording already stored keeps its approval and the question it
+// was approved for, and an approved answer of other wording stays as it is
+// (ErrAnswerKept).
 func (s *Store) SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
 	return s.saveAnswer(ctx, userID, entry, true)
 }
@@ -170,8 +171,8 @@ func (s *Store) saveAnswer(ctx context.Context, userID string, entry models.Answ
 		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,$9,$10,$11)
 		ON CONFLICT (user_id,question_normalized,scope_key) DO UPDATE SET
 			answer=EXCLUDED.answer,
-			question_text=EXCLUDED.question_text,
-			question_key=EXCLUDED.question_key,
+			question_text=CASE WHEN $12 AND answer_bank.approved THEN answer_bank.question_text ELSE EXCLUDED.question_text END,
+			question_key=CASE WHEN $12 AND answer_bank.approved THEN answer_bank.question_key ELSE EXCLUDED.question_key END,
 			role_family=EXCLUDED.role_family,
 			job_id=COALESCE(EXCLUDED.job_id,answer_bank.job_id),
 			technologies=EXCLUDED.technologies,
