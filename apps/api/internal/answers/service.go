@@ -107,6 +107,9 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 	// only their approved answer to this exact question is reused.
 	gated := OwnAnswerOnly(text, question.Options)
 
+	// So is one whose answer the stored statement takes back or limits.
+	unsettled := statementUnsettled(key, subject.Profile)
+
 	// Which options an answer selects cannot be said when none are known, but
 	// a name is one of them.
 	if question.Kind == multiSelect && len(question.Options) == 0 && key != KeyCurrentEmployer {
@@ -143,7 +146,7 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 			// hides none.
 			another := !SameQuestion(entry.QuestionText, text)
 			alike := another && (EmployerQuestion(entry.QuestionText) || EmployerQuestion(text))
-			veryText := gated || !TakesSimilar(text) || !TakesSimilar(entry.QuestionText)
+			veryText := gated || unsettled || !TakesSimilar(text) || !TakesSimilar(entry.QuestionText)
 			if another && (alike || veryText) {
 				if own, ok := s.answerTo(ctx, userID, text, normalized, family, subject.Job.ID); ok || alike {
 					entry, found = own, ok
@@ -168,6 +171,13 @@ func (s *Service) Resolve(ctx context.Context, userID string, question Question,
 				return resolution, nil
 			}
 		}
+	}
+
+	// No similar answer, draft or template wording settles what the statement
+	// leaves open.
+	if unsettled {
+		resolution.Source, resolution.NeedsReview = SourceUnanswered, true
+		return resolution, nil
 	}
 
 	// What the user stored or approved is no less their answer for not fitting
@@ -520,11 +530,8 @@ func profileAnswer(key string, p models.Profile) (string, bool) {
 		// Only an explicit statement counts. Inferring "no sponsorship needed"
 		// from a citizenship alone would answer for the wrong jurisdiction: an
 		// EU citizen still needs sponsorship for a role based in the US.
-		authorization := strings.ToLower(p.WorkAuthorization)
-		for _, phrase := range []string{"no sponsorship", "without sponsorship", "not require sponsorship", "no visa required", "no work permit required"} {
-			if strings.Contains(authorization, phrase) {
-				return "No", true
-			}
+		if outright, _ := unsponsoredPhrases.says(p.WorkAuthorization); outright {
+			return "No", true
 		}
 	case KeyEmail:
 		return nonEmpty(p.Email)
@@ -558,12 +565,8 @@ func profileAnswer(key string, p models.Profile) (string, bool) {
 		// stored on the profile; the caller maps this onto the form's options.
 		// Only an explicit statement counts, for the same reason sponsorship
 		// does: a citizenship says nothing about the role's jurisdiction.
-		authorization := strings.ToLower(p.WorkAuthorization)
-		for _, phrase := range []string{"authorized to work", "authorised to work", "eligible to work",
-			"right to work", "no sponsorship", "no visa required", "no work permit required"} {
-			if strings.Contains(authorization, phrase) {
-				return "Yes", true
-			}
+		if outright, _ := authorizedPhrases.says(p.WorkAuthorization); outright {
+			return "Yes", true
 		}
 		return nonEmpty(p.WorkAuthorization)
 	case KeyLinkedIn:
