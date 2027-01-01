@@ -277,6 +277,16 @@ import (
 //	   names the reason in blockers. GET /api/cv/{id} says of a tailored CV
 //	   what it changed, line by line with the evidence, in changes. A
 //	   drafted summary keeps only the sentences the facts back.
+//	50: a question in one of a closed set of German wordings has a key: a
+//	   language at a level (language_level, "Sprichst du Deutsch auf B2/C1
+//	   Niveau?"), a location gate (located_in, "Hast du einen festen
+//	   Wohnsitz in Deutschland?") and how the user found the employer
+//	   (referral_source). The first is answered yes or no from a level the
+//	   profile states for that language, or from the answer approved for its
+//	   very text. A stored yes or no to a German question is worded "Ja" or
+//	   "Nein", and an approved "Yes" or "No" takes the option "Ja" or "Nein",
+//	   and the other way round. An answer reused by kind for free text comes
+//	   from a question in the same language, English or German.
 //
 // Additions at contract 48: GET /api/outbox/{id} carries review: the status
 // recorded for the application, whether the job is rejected now, every reason
@@ -337,7 +347,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 49
+const Contract = 50
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

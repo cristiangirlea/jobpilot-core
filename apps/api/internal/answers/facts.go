@@ -80,8 +80,8 @@ func City(location string) string {
 }
 
 // affirmative and negative cover the wordings option lists actually use.
-var affirmative = []string{"yes", "true", "y"}
-var negative = []string{"no", "false", "n", "none"}
+var affirmative = []string{"yes", "true", "y", "ja"}
+var negative = []string{"no", "false", "n", "none", "nein"}
 
 // MatchOption maps a known answer onto a form's own option list, returning the
 // option verbatim so it can be submitted as-is.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"jobpilot/core/api/internal/answers"
 	"jobpilot/core/api/internal/models"
 )
 
@@ -393,5 +394,45 @@ func TestARejectedJobTakesNoOtherCVPostgres(t *testing.T) {
 	}
 	if got := f.reviewed(t, entry.ID); got.CVDocumentID != entry.CVDocumentID || got.Version != entry.Version {
 		t.Errorf("the entry changed: CV %s, version %d", got.CVDocumentID, got.Version)
+	}
+}
+
+// A draft stored since for another question, though the two compare alike, is
+// not what the application shows, so it is not approved from there.
+func TestADraftStoredForAnotherQuestionIsNotApprovedPostgres(t *testing.T) {
+	const plain, more = "Wie hast du von uns erfahren?", "Wie hast du von uns <und der Konkurrenz> erfahren?"
+	for name, x := range map[string]struct {
+		shown, stored string
+		want          error
+	}{"less": {more, plain, ErrDraftMoved}, "more": {plain, more, ErrDraftMoved}, "same": {plain, plain, nil}} {
+		t.Run(name, func(t *testing.T) {
+			f := newOutboxFixture(t, "review-other-"+name)
+			save := func(question string) models.AnswerEntry {
+				stored, err := f.st.SaveAnswer(f.ctx, f.user, models.AnswerEntry{QuestionKey: answers.Classify(question), QuestionText: question, QuestionNormalized: answers.Normalize(question),
+					Answer: "LinkedIn", Scope: models.AnswerScopeGlobal, Source: "ai"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return stored
+			}
+			first := save(x.shown)
+			entry := f.composed(t, models.OutboxAnswer{Field: "source", Label: x.shown, Type: "text", Required: true, Answer: first.Answer, Source: "ai", NeedsReview: true, EntryID: first.ID})
+			now := save(x.stored)
+			if now.ID != first.ID {
+				t.Fatal("the questions are stored apart")
+			}
+			state := map[bool]string{true: models.DraftWaiting, false: models.DraftChanged}[x.want == nil]
+			if got := f.reviewed(t, entry.ID).Review.Drafts["source"]; got.State != state {
+				t.Errorf("the draft is %q, want %q", got.State, state)
+			}
+			_, err := f.st.UpdateAnswerAsRead(f.ctx, f.user, now.ID, "", true, "", "", &now.UpdatedAt, &CarriedIn{entry.ID, entry.Version, "source"})
+			if !errors.Is(err, x.want) {
+				t.Errorf("approved: %v, want %v", err, x.want)
+			}
+			list, err := f.st.ListAnswers(f.ctx, f.user, "approved")
+			if err != nil || len(list) != map[bool]int{true: 1}[x.want == nil] {
+				t.Errorf("approved answers %+v, %v", list, err)
+			}
+		})
 	}
 }

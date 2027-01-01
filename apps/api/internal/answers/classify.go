@@ -52,6 +52,7 @@ const (
 	KeyYearsExperience   = "years_experience"
 	KeyTechExperience    = "technology_experience"
 	KeyEnglishLevel      = "english_level"
+	KeyLanguageLevel     = "language_level"
 	KeyReferralSource    = "referral_source"
 	KeyConsent           = "data_consent"
 	KeyStrengths         = "strengths"
@@ -222,7 +223,7 @@ var (
 func AnswersFromProfile(label string) bool {
 	key := Classify(label)
 	_, ok := wholeForms[key]
-	return ok || wholeInNarrowed[key] || wholeInTemplates[key]
+	return ok || wholeInNarrowed[key] || wholeInTemplates[key] || key == KeyLanguageLevel
 }
 
 // LosesKey reports whether the fragment rules give the label a key that its
@@ -281,6 +282,12 @@ func classify(question string) (key string, inPart bool) {
 }
 
 func classifyWhole(question string) (key string, inPart bool) {
+	if key = germanKey(question); key != "" {
+		return key, false
+	}
+	if germanInPart(question) {
+		return "", true
+	}
 	normalized := Normalize(question)
 	key = firstKey(normalized)
 	if whole, ok := narrowed[key]; ok && !whole.MatchString(normalized) {
@@ -385,8 +392,12 @@ func DroppedTextOnly(label string) bool {
 	return wholeInNarrowed[key] && key != KeyLocatedIn && narrowed[key].MatchString(normalized) && dropsText(label)
 }
 
-// looseKey is the key of the first rule a fragment of the question matches.
+// looseKey is the key of a German wording, or of the first rule a fragment of
+// the question matches.
 func looseKey(question string) string {
+	if key := germanKey(question); key != "" || germanInPart(question) {
+		return key
+	}
 	return firstKey(Normalize(question))
 }
 

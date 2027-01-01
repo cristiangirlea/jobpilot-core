@@ -158,3 +158,35 @@ func TestUnfitApprovedAnswerOutlivesADraftAgainstPostgres(t *testing.T) {
 		t.Fatalf("the refused draft changed nothing, got %+v", kept)
 	}
 }
+
+// A draft worded like an approved answer does not take its approval over to
+// another question, though the two compare alike.
+func TestADraftTakesNoApprovalFromAnotherQuestionPostgres(t *testing.T) {
+	const plain, more = "Wie hast du von uns erfahren?", "Wie hast du von uns <und der Konkurrenz> erfahren?"
+	f := newOutboxFixture(t, "draft-other")
+	job, err := f.st.CreateDiscoveredJob(f.ctx, f.user, "", "", "", "", "draft-other-"+f.name, models.JobInput{
+		Title: "Backend Engineer", Company: "Draft Other " + f.name, Description: "Build services in Go.", ApplyURL: "https://example.test/draft-other-" + f.name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := f.st.SaveAnswer(f.ctx, f.user, models.AnswerEntry{QuestionKey: answers.Classify(more), QuestionText: more, QuestionNormalized: answers.Normalize(more),
+		Answer: "LinkedIn", Scope: models.AnswerScopeJob, JobID: job.ID, Source: "human", Approved: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &answers.Service{Bank: f.st, LLM: llm.New(fixedProvider("LinkedIn"), nil, 0, 0)}
+	for _, question := range []string{plain, "Woher kennst du uns?", plain} {
+		got, err := service.Resolve(f.ctx, f.user, answers.Question{Text: question, Kind: "text"}, answers.Subject{Job: job})
+		if err != nil || got.Approved || !got.NeedsReview || got.Source != answers.SourceAI {
+			t.Errorf("%s: %+v, %v", question, got, err)
+		}
+		if question == plain && got.EntryID != approved.ID {
+			t.Errorf("the draft names entry %q, want the one it was stored over", got.EntryID)
+		}
+	}
+	list, err := f.st.ListAnswers(f.ctx, f.user, "approved")
+	if err != nil || len(list) != 1 || list[0].ID != approved.ID || list[0].QuestionText != more || list[0].QuestionKey != approved.QuestionKey {
+		t.Errorf("approved answers %+v, %v", list, err)
+	}
+}

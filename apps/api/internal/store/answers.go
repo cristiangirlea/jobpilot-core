@@ -96,7 +96,10 @@ func (s *Store) ApprovedAnswers(ctx context.Context, userID, normalized, roleFam
 // approved rows are returned, so an unreviewed draft can never be reused, and
 // an answer for one job only is returned for that job alone. The limit applies
 // to each scope separately, the role family's own answers first, so many
-// answers in one scope cannot crowd out another.
+// answers in one scope cannot crowd out another. An answer to a German question
+// about how the candidate found the employer may have been saved without a key,
+// before such wordings were read; those all come along, outside the limit, since
+// the resolver decides from their text.
 func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleFamily, jobID string, limit int) ([]models.AnswerEntry, error) {
 	if questionKey == "" {
 		return nil, nil
@@ -105,10 +108,10 @@ func (s *Store) CandidateAnswers(ctx context.Context, userID, questionKey, roleF
 		limit = 25
 	}
 	rows, err := s.DB.Query(ctx, `SELECT `+answerColumns+` FROM (
-			SELECT *, row_number() OVER (PARTITION BY scope ORDER BY role_family=$5 DESC, usage_count DESC, updated_at DESC) AS n
+			SELECT *, row_number() OVER (PARTITION BY scope, question_key='' ORDER BY role_family=$5 DESC, usage_count DESC, updated_at DESC) AS n
 			FROM answer_bank
-			WHERE user_id=$1 AND question_key=$2 AND approved AND (scope<>'job' OR job_id::text=$4)) candidates
-		WHERE n <= $3 ORDER BY usage_count DESC, updated_at DESC`, userID, questionKey, limit, jobID, roleFamily)
+			WHERE user_id=$1 AND (question_key=$2 OR question_key='' AND $2='referral_source' AND question_normalized ~ '^(wo|wie|wodurch|woher) (bist|sind|hast|haben|kennst|kennen) (du|sie) .*(uns|geworden|erfahren|geh.{0,2}rt)$') AND approved AND (scope<>'job' OR job_id::text=$4)) candidates
+		WHERE n <= $3 OR question_key='' ORDER BY usage_count DESC, updated_at DESC`, userID, questionKey, limit, jobID, roleFamily)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +145,9 @@ func (s *Store) SaveAnswer(ctx context.Context, userID string, entry models.Answ
 var ErrAnswerKept = errors.New("an approved answer with other wording is kept")
 
 // SaveDraftAnswer is SaveAnswer for a generated draft, which decides nothing
-// for the user: wording already stored keeps its approval, and an approved
-// answer of other wording stays as it is (ErrAnswerKept).
+// for the user: wording already stored keeps its approval and the question it
+// was approved for, and an approved answer of other wording stays as it is
+// (ErrAnswerKept).
 func (s *Store) SaveDraftAnswer(ctx context.Context, userID string, entry models.AnswerEntry) (models.AnswerEntry, error) {
 	return s.saveAnswer(ctx, userID, entry, true)
 }
@@ -167,8 +171,8 @@ func (s *Store) saveAnswer(ctx context.Context, userID string, entry models.Answ
 		VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,$9,$10,$11)
 		ON CONFLICT (user_id,question_normalized,scope_key) DO UPDATE SET
 			answer=EXCLUDED.answer,
-			question_text=EXCLUDED.question_text,
-			question_key=EXCLUDED.question_key,
+			question_text=CASE WHEN $12 AND answer_bank.approved THEN answer_bank.question_text ELSE EXCLUDED.question_text END,
+			question_key=CASE WHEN $12 AND answer_bank.approved THEN answer_bank.question_key ELSE EXCLUDED.question_key END,
 			role_family=EXCLUDED.role_family,
 			job_id=COALESCE(EXCLUDED.job_id,answer_bank.job_id),
 			technologies=EXCLUDED.technologies,
@@ -244,15 +248,18 @@ func (s *Store) UpdateAnswerAsRead(ctx context.Context, userID, id, answer strin
 		return models.AnswerEntry{}, err
 	}
 	defer tx.Rollback(ctx)
+	var carried models.OutboxAnswer
 	if in != nil {
 		// The application before the answer, as its own approval locks them.
 		carrying, err := scanOutbox(tx.QueryRow(ctx, `SELECT `+outboxColumns+` FROM application_outbox WHERE user_id=$1 AND id::text=$2 FOR SHARE`, userID, in.ID))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return models.AnswerEntry{}, err
 		}
-		if err != nil || carrying.Version != in.Version || !slices.ContainsFunc(carrying.Answers, func(a models.OutboxAnswer) bool { return a.Field == in.Field && a.EntryID == id }) {
+		at := slices.IndexFunc(carrying.Answers, func(a models.OutboxAnswer) bool { return a.Field == in.Field && a.EntryID == id })
+		if err != nil || carrying.Version != in.Version || at < 0 {
 			return models.AnswerEntry{}, ErrDraftMoved
 		}
+		carried = carrying.Answers[at]
 	}
 	entry, err := scanAnswer(tx.QueryRow(ctx, `UPDATE answer_bank
 		SET answer=COALESCE(NULLIF($3,''),answer), approved=$4, source=CASE WHEN $3='' OR `+sameWording("$3", "$7")+` THEN source ELSE 'human' END,
@@ -277,6 +284,9 @@ func (s *Store) UpdateAnswerAsRead(ctx context.Context, userID, id, answer strin
 			return models.AnswerEntry{}, ErrAnswerScopeNeedsJob
 		}
 		return models.AnswerEntry{}, pgx.ErrNoRows
+	}
+	if err == nil && in != nil && draftsAnother(entry, carried) {
+		return models.AnswerEntry{}, ErrDraftMoved // stored for another question since
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

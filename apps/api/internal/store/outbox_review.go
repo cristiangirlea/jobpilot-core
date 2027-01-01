@@ -103,7 +103,7 @@ func (s *Store) reviewOutbox(ctx context.Context, userID string, entry *models.O
 		}
 		draft := models.OutboxDraft{State: models.DraftWaiting, UpdatedAt: banked.UpdatedAt}
 		switch {
-		case !carriesDraft(banked, answer):
+		case !carriesDraft(banked, answer) || draftsAnother(banked, answer):
 			draft.State = models.DraftChanged
 		case banked.Approved:
 			draft.State = models.DraftApproved
