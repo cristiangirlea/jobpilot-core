@@ -183,40 +183,50 @@ func extractDOCX(data []byte) (string, error) {
 	return out.String(), nil
 }
 
-var multiSpace = regexp.MustCompile(`[ \t\x{00a0}]+`)
 var manyBlankLines = regexp.MustCompile(`\n{3,}`)
+
+// plainSigns is built once: Clean runs on every line that is compared.
+var plainSigns = strings.NewReplacer(
+	"\r\n", "\n", "\r", "\n",
+	"ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl",
+	"‘", "'", "’", "'", "“", `"`, "”", `"`,
+	"–", "-", "—", "-", "•", "- ", "·", "- ",
+)
 
 // Clean normalises extracted text: consistent line endings, no runs of blank
 // lines, and the ligatures and private-use glyphs PDF fonts commonly emit.
 func Clean(text string) string {
-	text = strings.NewReplacer(
-		"\r\n", "\n", "\r", "\n",
-		"ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl",
-		"‘", "'", "’", "'", "“", `"`, "”", `"`,
-		"–", "-", "—", "-", "•", "- ", "·", "- ",
-	).Replace(text)
+	text = plainSigns.Replace(text)
 
+	// A run of spaces is collapsed here, not by an expression: see plainSigns.
 	var b strings.Builder
+	spaced := false
 	for _, r := range text {
 		switch {
-		case r == '\n' || r == '\t':
+		case r == '\n':
 			b.WriteRune(r)
-		case unicode.Is(unicode.Co, r): // private-use glyphs from subset fonts
-			b.WriteRune(' ')
+			spaced = false
+		case r == ' ' || r == '\u00a0' || unicode.IsControl(r), // a tab is a control
+			unicode.Is(unicode.Co, r): // private-use glyphs from subset fonts
+			if !spaced {
+				b.WriteByte(' ')
+			}
+			spaced = true
 		case unicode.Is(unicode.Cf, r): // BOM, zero-width and other format marks
 			continue
-		case unicode.IsControl(r):
-			b.WriteRune(' ')
 		default:
 			b.WriteRune(r)
+			spaced = false
 		}
 	}
-	text = multiSpace.ReplaceAllString(b.String(), " ")
 
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(b.String(), "\n")
 	for i, line := range lines {
 		lines[i] = strings.TrimSpace(line)
 	}
 	text = strings.Join(lines, "\n")
-	return strings.TrimSpace(manyBlankLines.ReplaceAllString(text, "\n\n"))
+	if strings.Contains(text, "\n\n\n") {
+		text = manyBlankLines.ReplaceAllString(text, "\n\n")
+	}
+	return strings.TrimSpace(text)
 }
