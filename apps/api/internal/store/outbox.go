@@ -637,6 +637,16 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	if !own && answers.EmployerQuestion(answer.Label) {
 		own, about = true, "your current employer"
 	}
+	// So is one the profile's work authorization statement leaves open today,
+	// but for the statement itself as its answer, which ProfileGives looks up.
+	open := false
+	if !own && answers.AsksWorkStatement(answer.Label) {
+		stored, err := subject()
+		if err != nil {
+			return "", err
+		}
+		open = answers.StatementLeavesOpen(answer.Label, stored.Profile)
+	}
 	switch answer.Source {
 	case "cv", "cover_letter":
 		// An upload takes the document itself; a text box asks a question.
@@ -644,7 +654,7 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 			return OutboxRefusal(fmt.Sprintf("Your CV or cover letter was put in for %q, and a question about your current employer is yours to answer. Prepare this application again.", answer.Label)), nil
 		}
 	case answers.SourceProfile, answers.SourceBankSimilar, answers.SourceTemplate:
-		if own {
+		if own || open && answer.Source != answers.SourceProfile {
 			return OutboxRefusal(fmt.Sprintf("The answer to %q was filled in for you, and a question about %s is yours to answer. Prepare this application again.", answer.Label, about)), nil
 		}
 	}
@@ -676,6 +686,7 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 	}
 	// The user's own question, one that names a place, and one a rule reads
 	// only in part, take a bank answer saved for that very text only.
+	own = own || open
 	exact := own || !answers.TakesSimilar(answer.Label)
 	if answer.Source == answers.SourceBank || answer.Source == answers.SourceBankSimilar {
 		return reusedRefusal(ctx, tx, userID, jobID, answer, exact)
@@ -720,9 +731,10 @@ func answerRefusal(ctx context.Context, tx pgx.Tx, userID, jobID string, answer 
 }
 
 // draftsAnother says whether the stored draft is for another question than the
-// one answer is given to, and cannot serve both.
+// one answer is given to, and cannot serve both. What the work authorization
+// statement may leave open takes no draft for other text, whatever it says now.
 func draftsAnother(banked models.AnswerEntry, answer models.OutboxAnswer) bool {
-	exact := answers.OwnAnswerOnly(answer.Label, answer.Options) || ownTextOnly(answer.Label) || ownTextOnly(banked.QuestionText)
+	exact := answers.OwnAnswerOnly(answer.Label, answer.Options) || answers.AsksWorkStatement(answer.Label) || ownTextOnly(answer.Label) || ownTextOnly(banked.QuestionText)
 	kind, _ := answers.Carries(banked.QuestionText, answer.Label, banked.Answer, answer.Answer, answer.Options)
 	return !kind || exact && !answers.SameQuestion(banked.QuestionText, answer.Label)
 }

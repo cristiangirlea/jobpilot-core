@@ -294,6 +294,13 @@ import (
 //	   "Yes". Such a statement leaves a question with options to the user or
 //	   to their approved answer to its very text, and an outbox entry
 //	   prepared earlier with that answer is refused (409) as at 36.
+//	52: a work authorization statement that denies or limits anything leaves
+//	   the sponsorship question to the user too ("Requires sponsorship"),
+//	   and one about the present ("Currently, no sponsorship required") says
+//	   nothing of the future. An outbox entry that carries an answer to a
+//	   similar question is refused (409) while the statement leaves its
+//	   question open, and a draft to an authorization or sponsorship
+//	   question is approved for its very text only.
 //
 // Additions at contract 48: GET /api/outbox/{id} carries review: the status
 // recorded for the application, whether the job is rejected now, every reason
@@ -354,7 +361,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 51
+const Contract = 52
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.

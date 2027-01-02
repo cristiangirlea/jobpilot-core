@@ -401,10 +401,12 @@ func TestARejectedJobTakesNoOtherCVPostgres(t *testing.T) {
 // not what the application shows, so it is not approved from there.
 func TestADraftStoredForAnotherQuestionIsNotApprovedPostgres(t *testing.T) {
 	const plain, more = "Wie hast du von uns erfahren?", "Wie hast du von uns <und der Konkurrenz> erfahren?"
+	const sponsored = "Do you need sponsorship"
 	for name, x := range map[string]struct {
 		shown, stored string
 		want          error
-	}{"less": {more, plain, ErrDraftMoved}, "more": {plain, more, ErrDraftMoved}, "same": {plain, plain, nil}} {
+	}{"less": {more, plain, ErrDraftMoved}, "more": {plain, more, ErrDraftMoved}, "same": {plain, plain, nil},
+		"statement": {sponsored + "?", sponsored, ErrDraftMoved}, "statement same": {sponsored, sponsored, nil}} {
 		t.Run(name, func(t *testing.T) {
 			f := newOutboxFixture(t, "review-other-"+name)
 			save := func(question string) models.AnswerEntry {

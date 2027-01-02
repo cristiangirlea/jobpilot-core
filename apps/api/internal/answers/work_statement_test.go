@@ -115,6 +115,17 @@ var doubtedStatements = []string{
 	"I am not able to work without sponsorship",
 	"I can work without sponsorship until June",
 	"I can work without sponsorship for a year",
+	"Right to work on hold",
+	"RIGHT TO WORK  ON HOLD",
+	"Authorized to work with my employer",
+	"Authorized to work at my employer",
+	"Authorized to work within my employer",
+	"Currently, no sponsorship required",
+	"Currently: no visa required",
+	"I currently do not require sponsorship",
+	"I don't require sponsorship currently",
+	"No sponsorship required in Portugal currently",
+	"No sponsorship required currently in Portugal",
 }
 
 // settledStatements say the phrase outright; what they deny is a need.
@@ -172,6 +183,27 @@ var settledStatements = []string{
 	"Eligible to work in New York",
 	"Eligible to work throughout the Schengen area",
 	"Right to work and employment authorization in Portugal",
+	"Currently based in Portugal, no visa required",
+	"Authorized to work in Lucknow without sponsorship",
+	"I currently have the right to work in the EU",
+	"Currently authorized to work in the EU, no sponsorship required",
+}
+
+// contraryStatements deny or limit something and say none of the phrases that
+// would answer a sponsorship question.
+var contraryStatements = []string{
+	"Requires sponsorship to be authorized to work",
+	"REQUIRES  SPONSORSHIP",
+	"I need sponsorship",
+	"Will need a visa",
+	"Student visa until June",
+	"No work permit yet",
+	"Not authorized to work",
+	"Cannot work in the EU",
+	"Authorized to work in Portugal only",
+	"Work authorization tied to my current employer",
+	"Employer-specific work authorization",
+	"On a working holiday",
 }
 
 func statedBy(statement string) Subject {
@@ -228,6 +260,54 @@ func TestADoubtedStatementDecidesNothing(t *testing.T) {
 				t.Errorf("%q, %q: %d provider calls, saved %v, touched %v", statement, c.question, provider.calls, bank.saved, bank.touched)
 			}
 		}
+	}
+}
+
+// A statement that speaks against an answer keeps an answer to a similar
+// question and the provider from giving it, and the user's own answer stands.
+func TestAContraryStatementTakesNoSimilarAnswer(t *testing.T) {
+	entry := func(id, text, answer string) models.AnswerEntry {
+		return models.AnswerEntry{ID: id, QuestionKey: KeySponsorship, QuestionText: text, QuestionNormalized: Normalize(text),
+			Answer: answer, RoleFamily: "backend", Scope: models.AnswerScopeGlobal, Approved: true}
+	}
+	for _, statement := range contraryStatements {
+		bank := &fakeBank{entries: []models.AnswerEntry{entry("similar", "Do you need visa sponsorship?", "No")}}
+		service, provider := withProvider(bank)
+		for _, options := range [][]string{yesNo, nil} {
+			leftForReview(t, resolveOne(t, service, asked(sponsorshipAsked, options), statedBy(statement)), options)
+		}
+		right := entry("right", "Do you have the right to work?", "Yes")
+		right.QuestionKey = KeyAuthorization
+		bank.entries = append(bank.entries, right)
+		s := statedBy(statement)
+		s.Documents.Answers = map[string]string{"Work authorization.": "Yes"}
+		leftForReview(t, resolveOne(t, service, asked(authorizedHere, yesNo), s), yesNo)
+		leftForReview(t, resolveOne(t, withoutProvider(nil), asked(authorizedHere, yesNo), s), yesNo)
+		if provider.calls != 0 || len(bank.saved) != 0 || len(bank.touched) != 0 {
+			t.Errorf("%q: %d provider calls, saved %v, touched %v", statement, provider.calls, bank.saved, bank.touched)
+		}
+		bank.entries = append(bank.entries, entry("own", sponsorshipAsked, "Yes"))
+		if r := resolveOne(t, service, asked(sponsorshipAsked, yesNo), statedBy(statement)); r.Answer != "Yes" || r.EntryID != "own" || !r.Approved {
+			t.Errorf("%q: want the user's own Yes, got %+v", statement, r)
+		}
+	}
+	for _, statement := range []string{"", "EU citizen", "Swiss citizen living in Portugal", "Authorized to work in Portugal"} {
+		bank := &fakeBank{entries: []models.AnswerEntry{entry("similar", "Do you need visa sponsorship?", "No")}}
+		if r := resolveOne(t, withoutProvider(bank), asked(sponsorshipAsked, yesNo), statedBy(statement)); r.Answer != "No" || r.Source != SourceBankSimilar {
+			t.Errorf("%q: want the similar answer, got %+v", statement, r)
+		}
+	}
+}
+
+// What holds today answers a question about today, and none about the future.
+func TestAPresentStatementAnswersOnlyThePresent(t *testing.T) {
+	for _, statement := range []string{"I am currently authorized to work without sponsorship", "Currently eligible to work in the EU without visa sponsorship",
+		"Currently authorized to work in the U.S. without sponsorship", "Currently authorized to work in Portugal and require no sponsorship"} {
+		service := withoutProvider(&fakeBank{})
+		if r := resolveOne(t, service, asked(authorizedHere, yesNo), statedBy(statement)); r.Answer != "Yes" || !r.Approved {
+			t.Errorf("%q: want Yes, got %+v", statement, r)
+		}
+		leftForReview(t, resolveOne(t, service, asked(sponsorshipAsked, yesNo), statedBy(statement)), yesNo)
 	}
 }
 
