@@ -208,6 +208,133 @@ func TestLocationGateTakesNoSimilarAnswerAgainstPostgres(t *testing.T) {
 	}
 }
 
+// An answer to a similar question stands only while the work authorization
+// statement does not speak against it: an application prepared before it did is
+// refused at approval, at the sender's claim and before the post, and one that
+// carries the user's answer to the very question is not.
+func TestAStatementTakesBackASimilarAnswerAgainstPostgres(t *testing.T) {
+	f := newOutboxFixture(t, "statement-similar")
+	ctx, st := f.ctx, f.st
+	yesNo := []string{"Yes", "No"}
+	const why, other = "is yours to answer", "was saved for a question worded differently"
+	state := func(statement string) {
+		t.Helper()
+		p := janeProfile()
+		p.WorkAuthorization = statement
+		if err := st.SaveProfile(ctx, f.user, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ asked, saved, answer, before, after string }{
+		{"Are you authorized to work here?", "Do you have the right to work?", "Yes", "EU citizen", "Not authorized to work"},
+		{"Will you now or in the future require sponsorship for a visa?", "Do you need visa sponsorship?", "No", "EU citizen", "Requires sponsorship"},
+	} {
+		save := func(text, answer string) string {
+			t.Helper()
+			saved, err := st.SaveAnswer(ctx, f.user, models.AnswerEntry{
+				QuestionKey: answers.Classify(text), QuestionText: text, QuestionNormalized: answers.Normalize(text),
+				Answer: answer, RoleFamily: answers.RoleFamily("Backend Engineer"), Scope: models.AnswerScopeGlobal, Source: "human", Approved: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return saved.ID
+		}
+		similar := models.OutboxAnswer{Field: "q", Label: c.asked, Type: "select", Options: yesNo, Required: true, Answer: c.answer, Source: answers.SourceBankSimilar, EntryID: save(c.saved, c.answer)}
+		own := similar
+		own.Source, own.EntryID = answers.SourceBank, save(c.asked, c.answer)
+
+		state(c.before)
+		entry := f.composed(t, similar)
+		if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); err != nil {
+			t.Errorf("%q, %q: approving: %v", c.asked, c.before, err)
+		}
+		if _, err := st.CancelOutboxEntry(ctx, f.user, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		state(c.after)
+		entry = f.composed(t, similar)
+		var refusal OutboxRefusal
+		if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), why) {
+			t.Errorf("%q: approving: want a refusal containing %q, got %v", c.asked, why, err)
+		}
+		if _, err := st.CancelOutboxEntry(ctx, f.user, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		entry = f.approved(t, similar)
+		got, ok, err := st.ClaimOutboxEntry(ctx, 0, false, f.user)
+		if err != nil || !ok || got.Entry.ID != entry.ID || !strings.Contains(got.Refused, why) || got.Entry.Status != models.OutboxFailed {
+			t.Fatalf("%q: the claim: want it failed with %q, got %+v, %v, %v", c.asked, why, got, ok, err)
+		}
+
+		entry = f.approved(t, own)
+		got, ok, err = st.ClaimOutboxEntry(ctx, 0, false, f.user)
+		if err != nil || !ok || got.Entry.ID != entry.ID || got.Refused != "" {
+			t.Fatalf("%q: want the user's own answer taken for sending, got %+v, %v, %v", c.asked, got, ok, err)
+		}
+		f.carry(t, entry.ID, similar)
+		if err := st.RecordSubmitAttempt(ctx, got, nil); !errors.Is(err, ErrSendStopped) {
+			t.Errorf("%q: the post: want the send stopped, got %v", c.asked, err)
+		}
+
+		// The user's own answer goes all the way, and a draft stands only when
+		// it was approved for this very text.
+		entry = f.composed(t, own)
+		if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); err != nil {
+			t.Errorf("%q: approving the user's own answer: %v", c.asked, err)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE application_outbox SET approved_at=approved_at-interval '1 minute' WHERE id=$1`, entry.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = st.ClaimOutboxEntry(ctx, 0, false, f.user)
+		if err != nil || !ok || got.Entry.ID != entry.ID || got.Refused != "" {
+			t.Fatalf("%q: want the user's own answer taken for sending, got %+v, %v, %v", c.asked, got, ok, err)
+		}
+		if err := st.RecordSubmitAttempt(ctx, got, nil); err != nil {
+			t.Errorf("%q: the post of the user's own answer: %v", c.asked, err)
+		}
+		for _, required := range []bool{true, false} {
+			draft := own
+			draft.Source, draft.NeedsReview, draft.Required = answers.SourceAI, true, required
+			entry = f.composed(t, draft)
+			if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); err != nil {
+				t.Errorf("%q: a draft approved for this text (required %v): %v", c.asked, required, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, f.user, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+			if moved := save(strings.TrimSuffix(c.asked, "?"), c.answer); moved != own.EntryID {
+				t.Fatal("the two wordings are stored apart")
+			}
+			entry = f.composed(t, draft)
+			if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), other) {
+				t.Errorf("%q: a draft approved for another text (required %v): want a refusal containing %q, got %v", c.asked, required, other, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, f.user, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+			save(c.asked, c.answer)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE answer_bank SET approved=false WHERE id=$1`, own.EntryID); err != nil {
+			t.Fatal(err)
+		}
+		draft := own
+		draft.Source, draft.NeedsReview, draft.Required = answers.SourceAI, true, false
+		for _, id := range []string{own.EntryID, "", "00000000-0000-4000-8000-000000000000"} {
+			draft.EntryID = id
+			entry = f.composed(t, draft)
+			if _, err := st.ApproveOutboxEntry(ctx, f.user, entry.ID, entry.Version); !errors.As(err, &refusal) || !strings.Contains(err.Error(), "drafted for you") {
+				t.Errorf("%q: an optional draft not approved (entry %q): want a refusal, got %v", c.asked, id, err)
+			}
+			if _, err := st.CancelOutboxEntry(ctx, f.user, entry.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // A profile write and a decision that reads the profile wait for each other:
 // approving, recording the post and carrying an answer's change into an
 // approved entry wait for an open write and then see it, the sender's claim

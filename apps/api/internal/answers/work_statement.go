@@ -15,7 +15,7 @@ import (
 var (
 	authorizedPhrases = phrasesOf("authorized to work", "authorised to work", "eligible to work", "right to work",
 		"no sponsorship", "no visa required", "no work permit required")
-	unsponsoredPhrases = phrasesOf("no sponsorship", "without sponsorship", "not require sponsorship", "no visa required", "no work permit required")
+	unsponsoredPhrases = phrasesOf("no sponsorship", "without sponsorship", "not require sponsorship", "no visa required", "no work permit required").lasting()
 )
 
 // deniedNeed is what a statement may deny without taking anything back: a
@@ -42,9 +42,19 @@ var deniedNeed = func() *regexp.Regexp {
 	}, "|") + `)(?: ` + always + `)?\b`)
 }()
 
-// denied stands where deniedNeed was: a word right beside it may still say
-// that it holds for now only.
+// denied stands where deniedNeed was.
 const denied = "§"
+
+// presentNeed is a denied need called a current one right beside it.
+var presentNeed = regexp.MustCompile(`(?i)\bcurrently\P{L}*` + denied + `|` + denied + `\P{L}*currently\b`)
+
+// A statement about the present says nothing of the future that a sponsorship
+// question may ask about, unless it opens with where the candidate is or may
+// work today and goes on to something else.
+var (
+	present = regexp.MustCompile(`(?i)\bcurrently\b`)
+	opening = regexp.MustCompile(`(?i)^(?:i am |i'm )?currently (?:(?:based|living|located|resident|authori[sz]ed to work|eligible to work) )?in [\p{L} ]+[,;] `)
+)
 
 // harmless is what limits nothing as a whole, though a word of it alone could:
 // "for any employer" is open, "for my employer" is not.
@@ -53,6 +63,8 @@ var harmless = regexp.MustCompile(`(?i)\b(?:` + strings.Join([]string{
 	`(?:for|at|with) (?:any |all |every )?(?:employers?|compan(?:y|ies)|jobs?|roles?|positions?)`,
 	`(?:for|in) (?:me|work|employment|any employment)`,
 	`(?:eligible|entitled) for (?:work|employment)`,
+	`currently (?:(?:legally|lawfully|fully) )?(?:authori[sz]ed|eligible|entitled|permitted|allowed|based|living|located|working in|resident|in|an?)`,
+	`currently (?:have|hold) (?:the|a|full) (?:full )?(?:legal )?right`,
 	`employment (?:authori[sz]ation|eligibility)`,
 	`full[- ]time|green card`,
 	`(?:the rest|the whole|all|this part) of (?:the )?(?:eu|eea|european union|europe|uk|country|world)`,
@@ -65,11 +77,11 @@ var heldCitizenship = regexp.MustCompile(`\p{Lu}[\p{L}\p{M}]*(?:(?: and | or |/|
 // doubt is a word that denies, limits or postpones what stands beside it,
 // however it is capitalised. Which phrase it is about is not read: any of them
 // leaves the statement to the candidate.
-var doubt = regexp.MustCompile(`(?i)\?|(?:now|currently|today|presently) ` + denied + `|` + denied + ` (?:right )?(?:now|currently|today|presently)|\b(?:` + strings.Join([]string{
+var doubt = regexp.MustCompile(`(?i)\?|\b(?:` + strings.Join([]string{
 	`no|not|nor|never|neither|none|nobody|nothing|without|cannot|unable|impossible|illegal(?:ly)?`,
 	`(?:ca|wo|do|does|did|is|are|have|has)nt`,
 	`(?:un|non)[- ]?authori[sz]ed|ineligible|(?:un|in|non)[- ]eligible`,
-	`lost|lose|lacks?|lacking|denied|refused|rejected|revoked|withdrawn|cancell?ed|suspended|paused|invalid|prohibited|forbidden|barred`,
+	`lost|lose|lacks?|lacking|denied|refused|rejected|revoked|withdrawn|cancell?ed|suspended|paused|on hold|invalid|prohibited|forbidden|barred`,
 	`restrict(?:ed|ions?)|limit(?:s|ed|ations?)?|conditions?|conditional(?:ly)?|provisional(?:ly)?|subject|provided|only|except|excluding`,
 	`expire[sd]?|expiring|end(?:s|ed|ing)|pending|await(?:ing)?|waiting|applied|applying`,
 	`until|till|unless|if|once|when|while|after|before|later|yet|soon|start(?:s|ing)?|temporar(?:y|ily)|interim|part[- ]time|(?:hour|day|week|month|year)s?`,
@@ -84,16 +96,17 @@ const dates = `spring|summer|autumn|winter|easter|christmas|jan(?:uary)?|feb(?:r
 // plainWords are the words a statement may hold beside the phrase and still
 // decide, with the countries the software knows and names where a name stands.
 // No list of doubts is complete, so any other word leaves it to the candidate,
-// and so do "for", "contract" and the like outside harmless: they set a limit.
+// and so do "for", "currently", "employer" and the like outside harmless: they
+// set a limit.
 var plainWords = func() map[string]bool {
 	out := map[string]bool{}
 	for _, word := range strings.Fields(`
 		yes i m ve am is are have has hold holds holder do does and or also both as well by with on to of the a an any all every it my this that
 		in within across throughout inside anywhere everywhere wherever where here there live based living located born from at
 		authorized authorised authorization authorisation eligible eligibility entitled allowed permitted right rights status work working
-		legal legally full fully lawful lawfully valid currently already permanent permanently unrestricted unlimited indefinite indefinitely
+		legal legally full fully lawful lawfully valid already permanent permanently unrestricted unlimited indefinite indefinitely
 		citizen citizens citizenship national nationality dual passport resident residence residency card born settled leave remain
-		employer employers country countries state states member region area location whole european economic eu eea non u s k e`) {
+		country countries state states member region area location whole european economic eu eea non u s k e`) {
 		out[word] = true
 	}
 	for country := range knownCountries {
@@ -155,41 +168,60 @@ var contracted = regexp.MustCompile(`(?i)n't\b`)
 type phrases struct {
 	all   []string
 	whole *regexp.Regexp
+	// later is set when the question may ask about the future too.
+	later bool
 }
 
 func phrasesOf(all ...string) phrases {
-	return phrases{all, regexp.MustCompile(`(?i)\b(?:` + strings.Join(all, "|") + `)\b`)}
+	return phrases{all: all, whole: regexp.MustCompile(`(?i)\b(?:` + strings.Join(all, "|") + `)\b`)}
+}
+
+func (p phrases) lasting() phrases {
+	p.later = true
+	return p
 }
 
 // says reports whether the stored work authorization statement says one of the
 // phrases outright: as it stands, in whole words, with nothing else in it that
 // denies or limits it. doubted says that it holds one, however spaced, and
-// does not say it outright.
+// does not say it outright, or holds none and is not plain.
 func (p phrases) says(statement string) (outright, doubted bool) {
 	holds := func(text string) bool {
 		return slices.ContainsFunc(p.all, func(phrase string) bool { return strings.Contains(strings.ToLower(text), phrase) })
 	}
-	text := strings.Join(strings.Fields(statement), " ")
-	if !holds(text) {
-		return false, false
-	}
-	text = contracted.ReplaceAllString(apostrophes.Replace(text), " not")
-	said := p.whole.FindAllString(text, -1)
-	rest := harmless.ReplaceAllString(deniedNeed.ReplaceAllString(text, denied), "·")
-	if len(said) == 0 || doubt.MatchString(rest) {
+	spaced := strings.Join(strings.Fields(statement), " ")
+	text := contracted.ReplaceAllString(apostrophes.Replace(spaced), " not")
+	rest := deniedNeed.ReplaceAllString(text, denied)
+	if presentNeed.MatchString(rest) || p.later && strings.Contains(rest, denied) && present.MatchString(opening.ReplaceAllString(rest, "")) {
 		return false, true
 	}
+	rest = harmless.ReplaceAllString(rest, "·")
+	said := p.whole.FindAllString(text, -1)
 	// In a heading or in capitals, every word looks like a name.
 	named := !slices.ContainsFunc(said, func(phrase string) bool { return strings.ToLower(phrase[1:]) != phrase[1:] })
-	if !plain(heldCitizenship.ReplaceAllString(rest, "·"), named) {
+	if doubt.MatchString(rest) || !plain(heldCitizenship.ReplaceAllString(rest, "·"), named) {
 		return false, true
 	}
-	return holds(statement), false
+	return len(said) > 0 && holds(statement), len(said) == 0 && holds(spaced)
+}
+
+// StatementLeavesOpen reports a question whose answer the profile's work
+// authorization statement leaves to the candidate: only their answer to that
+// very question stands.
+func StatementLeavesOpen(question string, p models.Profile) bool {
+	return statementUnsettled(Classify(question), p)
+}
+
+// AsksWorkStatement reports a question the work authorization statement is
+// about.
+func AsksWorkStatement(question string) bool {
+	key := Classify(question)
+	return key == KeyAuthorization || key == KeySponsorship
 }
 
 // statementUnsettled reports an authorization or sponsorship question whose
-// answer the statement mentions without saying it outright. Only the
-// candidate can settle it.
+// answer the statement speaks of or against without giving it outright. Only
+// the candidate can settle it.
 func statementUnsettled(key string, p models.Profile) bool {
 	doubted := false
 	switch key {
