@@ -287,6 +287,13 @@ import (
 //	   "Nein", and an approved "Yes" or "No" takes the option "Ja" or "Nein",
 //	   and the other way round. An answer reused by kind for free text comes
 //	   from a question in the same language, English or German.
+//	51: the stored work authorization statement answers "Yes" to an
+//	   authorization question, and "No" to a sponsorship question, only
+//	   when nothing else in it denies or limits that, or is a word the
+//	   software does not know there: "Not authorized to work" answered
+//	   "Yes". Such a statement leaves a question with options to the user or
+//	   to their approved answer to its very text, and an outbox entry
+//	   prepared earlier with that answer is refused (409) as at 36.
 //
 // Additions at contract 48: GET /api/outbox/{id} carries review: the status
 // recorded for the application, whether the job is rejected now, every reason
@@ -347,7 +354,7 @@ import (
 // expose quiet_application_days. GET /api/application-history and POST
 // /api/application-history/import read and add private external history.
 // These routes and fields do not raise Contract.
-const Contract = 50
+const Contract = 51
 
 // FilterChangedCode is the code of the 409 a filter save gets when the preset
 // changed after the version it names.
