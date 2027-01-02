@@ -1,6 +1,6 @@
 {
   "name": "jobpilot-core-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {"dev":"next dev","build":"next build","start":"next start","lint":"eslint . --max-warnings 0","typecheck":"tsc --noEmit","test":"node --test components/CVChanges.test.cjs lib/api.test.cjs app/unreadable.test.cjs app/width.test.cjs app/badge.test.cjs components/useMe.test.cjs app/cv/list.test.cjs app/cv/import.test.cjs app/cv/page.test.cjs app/discovery/page.test.cjs components/ExternalHistory.test.cjs components/ApplicationHistory.test.cjs components/JobList.test.cjs components/JobRequirements.test.cjs components/AuthForm.test.cjs components/ProfileRepairReview.test.cjs components/MemberDrafts.test.cjs components/Shell.test.cjs components/JobPosting.test.cjs components/Timeline.test.cjs components/Availability.test.cjs app/jobs/detail.test.cjs app/profile/repairs/page.test.cjs app/profile/repairs/delete.test.cjs app/profile/setup/page.test.cjs app/profile/skills/page.test.cjs app/profile/experience/page.test.cjs app/settings/page.test.cjs app/privacy/page.test.cjs components/YourData.test.cjs app/filters/page.test.cjs app/answers/page.test.cjs app/notifications/page.test.cjs app/outbox/page.test.cjs app/outbox/refresh.test.cjs app/outbox/workspace.test.cjs app/applications/page.test.cjs eslint.config.test.cjs"},
   "dependencies": {"next":"16.4.6","react":"19.2.4","react-dom":"19.2.4"},

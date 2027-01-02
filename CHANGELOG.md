@@ -8,6 +8,15 @@ deployed commit.
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
+Update the API, the web app and the MCP server together. Stop the older API first, then back up the
+database, then update: 19 migrations run, up to 054. To go back to 0.1.0, stop the API and restore
+that backup into an empty database: `pg_restore --clean` over the updated one fails, since new tables
+refer to old ones, and leaves a mix of both. The backup does not know of an application sent after
+it, and going back could send that one again: leave `OUTBOX_SENDER_ENABLED` off until the update has
+proven itself.
+
 - Answers: a work authorization statement in your profile that speaks against an answer, covers only today or your employer, or holds other unfamiliar wording leaves authorization and sponsorship questions to you: no answer to a similar question, draft or template wording fills them, only your own answer to that very question, and an application prepared earlier with an answer to a similar question has to be prepared again; a draft to such a question is approved for exactly the question shown (#214)
 - Answers: a work authorization statement such as "Not authorized to work" or "Cannot work without sponsorship" no longer answers an employer's question with an approved "Yes", or with "No" to needing sponsorship; your profile answers only when nothing in the statement denies or limits it, and an application prepared earlier with such an answer has to be prepared again (#213)
 - Answers: a German form's questions about a language at a level, about living in a country, and about how you found the employer are read, and answered from your profile or your approved answers as their English equivalents are, with "Ja" or "Nein" where the form asks for it; any other German question still waits for you; a draft written for you no longer takes over the approval of an answer to another question (#205)
@@ -202,5 +211,6 @@ deployed commit.
 
 The first release this log records. Earlier history is in `git log`.
 
-[Unreleased]: https://github.com/cristiangirlea/jobpilot-core/compare/v0.1.0...master
+[Unreleased]: https://github.com/cristiangirlea/jobpilot-core/compare/v0.2.0...master
+[0.2.0]: https://github.com/cristiangirlea/jobpilot-core/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/cristiangirlea/jobpilot-core/compare/4a35dd7...v0.1.0
